@@ -189,6 +189,81 @@ func TestTaskGitLabWriteRequiresProjectRoleExactBranchAndNoClosedMR(t *testing.T
 	}
 }
 
+func TestTaskMergeRequiresExactMRAndCheckedHeadAfterSourceDeletion(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var response string
+	target := proof
+	o, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case single:
+			fmt.Fprint(w, row)
+		case head:
+			fmt.Fprint(w, target)
+		case single + "/merge_requests/17":
+			fmt.Fprint(w, response)
+		default:
+			t.Error("source branch is gone")
+			w.WriteHeader(404)
+		}
+	})
+	c, _, err := domain.ObserveSourceConnectionHealth(c, c.Metadata.ResourceVersion, domain.SourceConnectionHealthObservation{Health: devops.SourceConnectionReady, Reason: devops.SourceConnectionReasonObserved}, c.Metadata.CreatedAt.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := TaskWriter{taskCredential{o.credentials.(*identity)}, o.trust}
+	b := bind(t, c, candidate(c))
+	route := domain.DevelopmentRoute{Tenant: c.Metadata.Scope.TenantID, Project: b.ProjectID, Owner: "dev", Source: c.Metadata.ID, Repository: b.Spec.ExternalRepositoryID, Workflow: "flow-" + strings.Repeat("b", 32), Digest: domain.ContentDigest([]byte("flow"))}
+	d, err := domain.NewDevelopmentTask(route, b, c, domain.DevelopmentCommand{Action: "CREATE", Title: "Review"}, 0, domain.ContentDigest([]byte("create")), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, tip := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for i, v := range []string{base, base, tip, tip} {
+		var iid uint64
+		if i == 3 {
+			iid = 17
+		}
+		d, err = d.Advance(v, base, iid, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	merged := fmt.Sprintf(`{"iid":17,"project_id":9007199254740993,"source_project_id":9007199254740993,"target_project_id":9007199254740993,"state":"merged","source_branch":%q,"target_branch":"release/stable","sha":%q,"merge_commit_sha":%q,"merged_at":"2027-03-06T08:00:00+08:00"}`, d.Branch, tip, strings.Repeat("c", 40))
+	response = merged
+	m, err := w.Merged(t.Context(), c, d)
+	if err != nil || m == nil || !d.ConfirmedBy(*m) || m.MergedAt.Hour() != 0 {
+		t.Fatal("valid merge", err)
+	}
+	ff := strings.Replace(merged, `"merge_commit_sha":"`+strings.Repeat("c", 40)+`"`, `"merge_commit_sha":null,"squash":false,"squash_commit_sha":null`, 1)
+	response = ff
+	if m, err := w.Merged(t.Context(), c, d); m != nil || err == nil {
+		t.Fatal("accepted fast-forward without target proof")
+	}
+	target = strings.Replace(proof, strings.Repeat("1", 40), tip, 1)
+	if m, err := w.Merged(t.Context(), c, d); err != nil || m == nil || m.Commit != tip {
+		t.Fatal("fast-forward", m, err)
+	}
+	for _, invalid := range []string{strings.Replace(ff, "false", "true", 1), strings.Replace(ff, "false", "null", 1), strings.Replace(ff, `"squash_commit_sha":null`, `"squash_commit_sha":"`+tip+`"`, 1)} {
+		response = invalid
+		if m, err := w.Merged(t.Context(), c, d); m != nil || err == nil {
+			t.Fatal("unproven fast-forward")
+		}
+	}
+	target = proof
+	for _, v := range []string{"closed", "opened"} {
+		response = strings.Replace(merged, `"merged"`, `"`+v+`"`, 1)
+		if m, err := w.Merged(t.Context(), c, d); m != nil || err != nil {
+			t.Fatal(v, m, err)
+		}
+	}
+	for before, after := range map[string]string{`"iid":17`: `"iid":18`, `"source_project_id":9007199254740993`: `"source_project_id":3`, `"target_project_id":9007199254740993`: `"target_project_id":3`, tip: base, d.Branch: "other", "release/stable": "main", strings.Repeat("c", 40): base, "merged_at": "missing"} {
+		response = strings.Replace(merged, before, after, 1)
+		if m, err := w.Merged(t.Context(), c, d); m != nil || err == nil {
+			t.Fatal("accepted mismatch", before, m)
+		}
+	}
+}
+
 func TestProjectDiscoveryConfirmationAndBinding(t *testing.T) {
 	o, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {

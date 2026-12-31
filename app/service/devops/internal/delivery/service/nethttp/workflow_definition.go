@@ -59,7 +59,9 @@ func (v *handler) developmentTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	var result any
 	var err error
-	if write {
+	if write && cmd.Planning() {
+		result, err = v.config.Development.Plan(r.Context(), project, a, cmd, key, authorize)
+	} else if write {
 		result, err = v.config.Development.Change(r.Context(), project, a, cmd, key, authorize)
 	} else {
 		result, err = v.config.Development.Read(r.Context(), project, a, id, authorize)

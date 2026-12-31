@@ -19,6 +19,7 @@ var developmentSHA = regexp.MustCompile("^[a-f0-9]{40}$")
 // An operator grants a specific Matrix member a single project repository and
 // an executable change workflow. No client-supplied URL, ref or commit.
 type DevelopmentRoute struct {
+	CanPlan    bool              `json:"canPlan,omitempty"`
 	Tenant     devops.TenantID   `json:"tenantId"`
 	Project    devops.ResourceID `json:"projectId"`
 	Owner      string            `json:"ownerId"`
@@ -28,6 +29,9 @@ type DevelopmentRoute struct {
 	Digest     string            `json:"workflowDigest"`
 }
 
+// Execution authority never inherits a coordinator's planning permission.
+func (r DevelopmentRoute) Execution() DevelopmentRoute { r.CanPlan = false; return r }
+
 func (r DevelopmentRoute) Valid() bool {
 	return devops.ValidateResourceScope(devops.ResourceScope{TenantID: r.Tenant}) == nil && devops.ValidateID("project", string(r.Project)) == nil &&
 		validProjectText(r.Owner, 128, false) && devops.ValidateID("source", string(r.Source)) == nil &&
@@ -36,21 +40,35 @@ func (r DevelopmentRoute) Valid() bool {
 }
 
 type DevelopmentCommand struct {
-	Action             string `json:"action"`
-	ID                 string `json:"id,omitempty"`
-	Expected           uint64 `json:"expectedVersion,omitempty"`
-	Title              string `json:"title,omitempty"`
-	Requirement        string `json:"requirementId,omitempty"`
-	RequirementVersion uint64 `json:"requirementVersion,omitempty"`
+	Assignee           string  `json:"assigneeId,omitempty"`
+	PlanVersion        *uint64 `json:"expectedPlanVersion,omitempty"`
+	Iteration          string  `json:"iterationId,omitempty"`
+	Start              string  `json:"startDate,omitempty"`
+	End                string  `json:"endDate,omitempty"`
+	Action             string  `json:"action"`
+	ID                 string  `json:"id,omitempty"`
+	Expected           uint64  `json:"expectedVersion,omitempty"`
+	Title              string  `json:"title,omitempty"`
+	Requirement        string  `json:"requirementId,omitempty"`
+	RequirementVersion uint64  `json:"requirementVersion,omitempty"`
 }
 
 func ValidDevelopmentID(id string) bool { return developmentID.MatchString(id) }
 func (c DevelopmentCommand) Valid() bool {
+	if c.PlanVersion != nil && *c.PlanVersion > devops.MaximumContractInteger {
+		return false
+	}
+	if c.Planning() {
+		return c.validPlanChange()
+	}
+	if c.Iteration != "" || c.Start != "" || c.End != "" {
+		return false
+	}
 	switch c.Action {
 	case "CREATE":
-		return c.ID == "" && c.Expected == 0 && validProjectText(c.Title, 120, false) && (c.Requirement == "" && c.RequirementVersion == 0 || ValidRequirementID(c.Requirement) && c.RequirementVersion > 0 && c.RequirementVersion <= devops.MaximumContractInteger)
+		return (c.Assignee == "" || validProjectText(c.Assignee, 128, false)) && (c.PlanVersion == nil || c.Requirement != "") && c.ID == "" && c.Expected == 0 && validProjectText(c.Title, 120, false) && (c.Requirement == "" && c.RequirementVersion == 0 || ValidRequirementID(c.Requirement) && c.RequirementVersion > 0 && c.RequirementVersion <= devops.MaximumContractInteger)
 	case "START", "SUBMIT":
-		return developmentID.MatchString(c.ID) && c.Title == "" && c.Requirement == "" && c.RequirementVersion == 0 && (c.Action == "START" && c.Expected == 1 || c.Action == "SUBMIT" && c.Expected == 3)
+		return c.Assignee == "" && c.PlanVersion == nil && developmentID.MatchString(c.ID) && c.Title == "" && c.Requirement == "" && c.RequirementVersion == 0 && (c.Action == "START" && c.Expected == 1 || c.Action == "SUBMIT" && c.Expected == 3)
 	}
 	return false
 }
@@ -64,6 +82,7 @@ const (
 )
 
 type DevelopmentTask struct {
+	AssignedBy string `json:"assignedBy,omitempty"`
 	DevelopmentRoute
 	ID                 string            `json:"id"`
 	Title              string            `json:"title"`
@@ -86,16 +105,16 @@ type DevelopmentTask struct {
 func NewDevelopmentTask(r DevelopmentRoute, b devops.RepositoryBinding, source devops.SourceConnection, c DevelopmentCommand, reqVersion uint64, key string, at time.Time) (DevelopmentTask, error) {
 	body, _ := json.Marshal([]any{"task-v1", r.Tenant, r.Project, r.Owner, key})
 	id := "task-" + ContentDigest(body)[7:39]
-	d := DevelopmentTask{DevelopmentRoute: r, ID: id, Title: c.Title, Requirement: c.Requirement, RequirementVersion: reqVersion,
+	d := DevelopmentTask{DevelopmentRoute: r.Execution(), ID: id, Title: c.Title, Requirement: c.Requirement, RequirementVersion: reqVersion,
 		Binding: b.Metadata.ID, BindingDigest: b.ContentDigest, SourceDigest: SourceSpecDigest(source.Spec), Path: b.Spec.RepositoryPath, Target: b.Spec.TrustedDefaultBranch,
 		Branch: "feat/devops-candidates/" + id, State: TaskTodo, Version: 1, Updated: at}
-	if !c.Valid() || c.Action != "CREATE" || !d.Valid() || c.RequirementVersion != reqVersion || !d.Matches(r, b, source) || devops.ValidateDigest("key", key) != nil {
+	if c.Assignee != "" && c.Assignee != r.Owner || !c.Valid() || c.Action != "CREATE" || !d.Valid() || c.RequirementVersion != reqVersion || !d.Matches(r, b, source) || devops.ValidateDigest("key", key) != nil {
 		return DevelopmentTask{}, ErrDevelopment
 	}
 	return d, nil
 }
 func (d DevelopmentTask) Matches(r DevelopmentRoute, b devops.RepositoryBinding, source devops.SourceConnection) bool {
-	return d.DevelopmentRoute == r && source.Metadata.Scope.TenantID == d.Tenant && source.Metadata.ID == d.Source && d.SourceDigest == SourceSpecDigest(source.Spec) && d.Binding == b.Metadata.ID && d.BindingDigest == b.ContentDigest &&
+	return d.DevelopmentRoute == r.Execution() && source.Metadata.Scope.TenantID == d.Tenant && source.Metadata.ID == d.Source && d.SourceDigest == SourceSpecDigest(source.Spec) && d.Binding == b.Metadata.ID && d.BindingDigest == b.ContentDigest &&
 		b.Metadata.Scope.TenantID == r.Tenant && b.ProjectID == r.Project && b.Spec == d.Spec()
 }
 func (d DevelopmentTask) Spec() devops.RepositoryBindingSpec {
@@ -103,7 +122,7 @@ func (d DevelopmentTask) Spec() devops.RepositoryBindingSpec {
 }
 func validTip(s string) bool { return developmentSHA.MatchString(s) && strings.Trim(s, "0") != "" }
 func (d DevelopmentTask) Valid() bool {
-	if !d.DevelopmentRoute.Valid() || !developmentID.MatchString(d.ID) || d.Updated.IsZero() || !validProjectText(d.Title, 120, false) ||
+	if d.CanPlan || d.AssignedBy != "" && (d.AssignedBy == d.Owner || !validProjectText(d.AssignedBy, 128, false)) || !d.DevelopmentRoute.Valid() || !developmentID.MatchString(d.ID) || d.Updated.IsZero() || !validProjectText(d.Title, 120, false) ||
 		(d.Requirement != "" && (!ValidRequirementID(d.Requirement) || d.RequirementVersion == 0)) || d.Requirement == "" && d.RequirementVersion != 0 ||
 		devops.ValidateDigest("sourceDigest", d.SourceDigest) != nil || devops.ValidateID("binding", string(d.Binding)) != nil || devops.ValidateDigest("bindingDigest", d.BindingDigest) != nil ||
 		devops.ValidateRepositoryBindingSpec(d.Spec()) != nil || d.Branch != "feat/devops-candidates/"+d.ID || d.Branch == d.Target || devops.ValidateTrustedDefaultBranch(d.Target) != nil || devops.ValidateTrustedDefaultBranch(d.Branch) != nil {

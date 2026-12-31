@@ -7,19 +7,20 @@ import { Alert, Badge, Button, CreateButton, FormField, Input, PageHeader, Selec
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
-import { developmentTasks, type Task, type TaskCommand, type TaskPage } from "../repositories/developmentTasks";
+import { developmentTasks, plannedIteration, type PlanCommand, type Task, type TaskCommand, type TaskPage } from "../repositories/developmentTasks";
 import { requirementsClient, type RequirementSummary } from "../repositories/requirements";
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./DevelopmentTasks.module.css";
 
 type Props = {
+  requirement?: RequirementSummary;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; subjectId?: string;
   salesClosed: boolean; backLabel: string; onBack(): void; onExpired(): void;
 };
 type Failure = "denied" | "changed" | "unavailable" | "unchanged";
 function tone(state: string) {
-  if (state === "SUCCEEDED") return "success";
+  if (state === "SUCCEEDED" || state === "MERGED") return "success";
   if (["FAILED", "BLOCKED"].includes(state)) return "danger";
   if (["CANCELLED", "MR_PENDING", "BRANCH_PENDING"].includes(state)) return "warning";
   if (["RUNNING", "DEVELOPING", "IN_REVIEW"].includes(state)) return "info";
@@ -37,13 +38,18 @@ export default function DevelopmentTasks(props: Props) {
   const [problem, fail] = useState<Failure>();
   const [busy, setBusy] = useState(false);
   const [title, name] = useState("");
-  const [link, associate] = useState<RequirementSummary>();
+  const [linked, associate] = useState<RequirementSummary>();
+  const link = props.requirement ?? linked;
+  const [assignee, assign] = useState("");
+  const [filter, filterBy] = useState("");
+  const [notice, announce] = useState<"iterationSaved" | "scheduled">();
   const [anchor, remember] = useState<string>();
   const origin = useRef<HTMLButtonElement>(null);
   const write = useRef<AbortController>(undefined);
   const retry = useRef<{ body: string; key: string }>(undefined);
   const creating = selection === "new";
-  const id = creating ? undefined : selection;
+  const scheduling = selection === "plan";
+  const id = creating || scheduling ? undefined : selection;
   const load = useMemo(() => (signal: AbortSignal) => api.read(signal, id), [api, id]);
   const first = useProjectRead(load, onExpired, undefined, 0, revision);
   const [update, publish] = useState<{ source: typeof first; value: NonNullable<typeof first> }>();
@@ -51,7 +57,7 @@ export default function DevelopmentTasks(props: Props) {
   const expire = useEffectEvent(onExpired);
   useEffect(() => {
     const initial = first?.data?.items[0];
-    if (!id || !initial || !["PENDING", "RUNNING"].includes(initial.workflowState ?? "")) return;
+    if (!id || !initial || initial.merge || !["PENDING", "RUNNING", "SUCCEEDED"].includes(initial.workflowState ?? "")) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function follow() {
@@ -60,12 +66,16 @@ export default function DevelopmentTasks(props: Props) {
         if (controller.signal.aborted) return;
         const current = data.items[0];
         if (!current || current.headCommit !== initial?.headCommit || current.mergeRequest !== initial?.mergeRequest ||
-          current.workflowDigest !== initial?.workflowDigest || current.sourceDigest !== initial?.sourceDigest ||
+          current.baseCommit !== initial?.baseCommit || current.workflowId !== initial?.workflowId ||
+          current.ownerId !== initial?.ownerId || current.requirementId !== initial?.requirementId ||
+          current.requirementVersion !== initial?.requirementVersion || current.workflowDigest !== initial?.workflowDigest || current.sourceDigest !== initial?.sourceDigest ||
           current.bindingDigest !== initial?.bindingDigest || initial?.instanceId && current.instanceId !== initial.instanceId) {
           publish({ source: first, value: { error: "changed" } }); return;
         }
         publish({ source: first, value: { data } });
-        if (["PENDING", "RUNNING"].includes(current.workflowState ?? "")) timer = setTimeout(follow, 5000);
+        if (!current.merge && ["PENDING", "RUNNING", "SUCCEEDED"].includes(current.workflowState ?? "")) {
+          timer = setTimeout(follow, current.workflowState === "SUCCEEDED" ? 15000 : 5000);
+        }
       } catch (e) {
         if (controller.signal.aborted) return;
         const status = e instanceof HttpProblem ? e.status : 0;
@@ -90,12 +100,12 @@ export default function DevelopmentTasks(props: Props) {
   function navigate(to?: string) {
     if (write.current) return;
     if (selection && !to) remember(selection);
-    name(""); associate(undefined); fail(undefined);
+    name(""); associate(undefined); assign(""); announce(undefined); fail(undefined);
     retry.current = undefined;
     open(to);
     refresh(v => v + 1);
   }
-  async function change(cmd: TaskCommand) {
+  async function change(cmd: TaskCommand | PlanCommand) {
     if (write.current || salesClosed || !page) return;
     const controller = new AbortController();
     write.current = controller;
@@ -104,10 +114,19 @@ export default function DevelopmentTasks(props: Props) {
     setBusy(true); fail(undefined);
     const deadline = setTimeout(() => controller.abort(), 30000);
     try {
-      const next = await api.change(controller.signal, cmd, retry.current.key);
+      if (cmd.action === "CREATE_ITERATION" || cmd.action === "SCHEDULE") {
+        await api.plan(controller.signal, cmd, retry.current.key, page.ownerId);
+        if (write.current !== controller || controller.signal.aborted) return;
+        retry.current = undefined;
+        announce(cmd.action === "CREATE_ITERATION" ? "iterationSaved" : "scheduled");
+        if (cmd.action === "SCHEDULE") { remember("plan"); open(undefined); filterBy(cmd.iterationId ?? "backlog"); search.onChange(""); reset(); }
+        refresh(v => v + 1);
+        return;
+      }
+      const next = await api.change(controller.signal, cmd, retry.current.key, page.ownerId);
       if (write.current !== controller || controller.signal.aborted) return;
       retry.current = undefined;
-      if (creating) { search.onChange(""); reset(); }
+      if (creating) { search.onChange(""); filterBy(""); reset(); }
       refresh(v => v + 1);
       open(next.id);
     } catch (e) {
@@ -124,23 +143,28 @@ export default function DevelopmentTasks(props: Props) {
   const columns = Table.columns({
     name: { label: t("task"), shape: "identity", compact: "main" },
     requirement: { label: t("requirement"), shape: "text" },
-    repo: { label: t("repo"), shape: "text" },
+    iteration: { label: t("iteration"), shape: "text" },
+    assignee: { label: t("owner"), shape: "text" },
     mr: { label: t("mr"), shape: "text" },
     status: { label: t("state"), shape: "status", compact: "status" },
     updated: { label: t("updated"), shape: "date" }
   });
   const warning = error && <Alert status="warning"><span role="alert">{t(error)}</span></Alert>;
-  const action = task && task.version < 5 ? task.version < 3 ? "start" : "submit" : undefined;
-  const valid = title.trim() && [...title.trim()].length <= 120;
+  const action = task && task.ownerId === page?.ownerId && task.version < 5 ? task.version < 3 ? "start" : "submit" : undefined;
+  const placement = page && plannedIteration(page, { requirementId: link?.id, requirementVersion: link?.version });
+  const stale = page?.plan.requirements.some(r => r.requirementId === link?.id && r.requirementVersion !== link?.version);
+  const valid = !stale && title.trim() && [...title.trim()].length <= 120;
   return <section data-development-tasks={project.id} className={styles.page} aria-label={t("title")}>
-    <PageHeader title={creating ? t("new") : task?.title ?? t("title")} context={project.name} focus
+    <PageHeader title={creating ? t("new") : scheduling ? t("plan") : task?.title ?? t("title")} context={props.requirement?.title ?? project.name} focus
       scrollKey={selection ?? "task-management"}
       back={{ label: selection ? t("back") : props.backLabel, disabled: busy, onClick: () => selection ? navigate() : props.onBack() }}
       search={!selection && page ? search : undefined}
       refresh={!creating || error ? { action: "refresh-tasks", label: t("refresh"), disabled: busy, refreshing: !result,
         onClick: () => { fail(undefined); refresh(v => v + 1); } } : undefined}
       actions={!salesClosed && page && (!selection ?
-        <CreateButton ref={anchor === "new" ? origin : undefined} data-action="create-task" label={t("new")} onClick={() => navigate("new")} /> :
+        <>
+          {page.canPlan && <Button ref={anchor === "plan" ? origin : undefined} data-action="plan-iteration" variant="secondary" onClick={() => navigate("plan")}>{t("plan")}</Button>}
+          <CreateButton ref={anchor === "new" ? origin : undefined} data-action="create-task" label={t("new")} onClick={() => navigate("new")} /></> :
         creating ? <Button type="submit" form="new-development-task" disabled={!valid || busy} loading={busy}>{t("save")}</Button> :
         task && action && <Button data-action={action === "start" ? "start-development" : "submit-mr"} disabled={busy} loading={busy}
           onClick={() => void change(action === "start" ? { action: "START", id: task.id, expectedVersion: 1 } :
@@ -148,8 +172,18 @@ export default function DevelopmentTasks(props: Props) {
           {action === "start" ? <GitBranch aria-hidden /> : <GitPullRequest aria-hidden />}
           {t(task.version % 2 ? action : "retry")}</Button>)} />
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
+    {page && notice && <span className={styles.inline} role="status">{t(notice)}</span>}
+    {page && !selection && page.plan.iterations.length > 0 && <div className={styles.filter}>
+      <Select name="iteration-filter" aria-label={t("iteration")} value={filter}
+        options={[{ value: "", label: t("all") }, { value: "backlog", label: t("backlog") },
+          ...page.plan.iterations.map(i => ({ value: i.id, label: i.title, description: i.startDate + " – " + i.endDate }))]}
+        onValueChange={v => { filterBy(v); reset(); }} />
+    </div>}
     {!selection ? <DirectoryTable aria-label={t("title")} columns={columns}
-      page={paginate(page?.items.filter(row => matches(row.title, row.id, row.sourceBranch, row.requirementId ?? "",
+      page={paginate(page?.items.filter(row =>
+        (!props.requirement || row.requirementId === props.requirement.id && row.requirementVersion === props.requirement.version) &&
+        (!filter || filter === (plannedIteration(page, row)?.id ?? "backlog")) &&
+        matches(row.title, row.id, row.ownerId, row.sourceBranch, row.requirementId ?? "",
         row.mergeRequest ? "!" + row.mergeRequest : "")) ?? [])}
       loading={!result} error={warning}
       empty={search.value.trim() ? empty : { title: t("empty"), icon: <ListChecks aria-hidden />, description: t("hint") }}>
@@ -159,20 +193,30 @@ export default function DevelopmentTasks(props: Props) {
         <td {...columns.cell("name")}><Table.PrimaryAction ref={anchor === row.id ? origin : undefined}
           onClick={() => navigate(row.id)}>{row.title}</Table.PrimaryAction></td>
         <td {...columns.cell("requirement")}>{row.requirementId ?? "—"}</td>
-        <td {...columns.cell("repo")}><bdi>{row.repositoryPath}</bdi></td>
+        <td {...columns.cell("iteration")}>{page && plannedIteration(page, row)?.title || t("backlog")}</td>
+        <td {...columns.cell("assignee")}><bdi>{row.ownerId}</bdi></td>
         <td {...columns.cell("mr")}>{row.mergeRequest ? "!" + row.mergeRequest : "—"}</td>
-        <td {...columns.cell("status")}><Badge status={tone(row.state)}>{t(row.state)}</Badge></td>
-        <td {...columns.cell("updated")}><UtcTimestamp value={row.updatedAt} precision="minute" /></td>
+        <td {...columns.cell("status")}><Badge status={tone(row.merge ? "MERGED" : row.state)}>{t(row.merge ? "MERGED" : row.state)}</Badge></td>
+        <td {...columns.cell("updated")}><UtcTimestamp value={row.merge?.mergedAt ?? row.updatedAt} precision="minute" /></td>
       </Table.Row>}
     </DirectoryTable> : <>
       {warning}
       {!result && <Spinner />}
+      {scheduling && page?.canPlan && !salesClosed && <div className={styles.fields}>
+        {!props.requirement && <RequirementChoice {...props} busy={busy} value={link} pick={associate} />}
+        <PlanEditor key={JSON.stringify([link?.id, page.plan.version])} page={page} link={link} busy={busy} change={change} />
+      </div>}
       {creating && page && !salesClosed && <form id="new-development-task" className={styles.fields}
         onSubmit={e => { e.preventDefault(); if (valid) void change({ action: "CREATE", title: title.trim(),
-          ...(link && { requirementId: link.id, requirementVersion: link.version }) }); }}>
+          ...(assignee && assignee !== page.ownerId && { assigneeId: assignee }),
+          ...(link && { requirementId: link.id, requirementVersion: link.version, expectedPlanVersion: page.plan.version }) }); }}>
         <FormField label={t("task")}><Input required name="task-title" autoComplete="off" value={title} maxLength={120}
           disabled={busy} placeholder={t("placeholder")} onChange={e => name(e.currentTarget.value)} /></FormField>
-        <RequirementChoice {...props} busy={busy} value={link} pick={associate} />
+        {!props.requirement && <RequirementChoice {...props} busy={busy} value={link} pick={associate} />}
+        {link && <span role="status">{stale ? t("stale") : placement?.title ?? t("backlog")}</span>}
+        <FormField label={t("owner")}><Select name="task-owner" value={assignee || page.ownerId}
+          disabled={busy || page.assigneeIds.length === 1} options={page.assigneeIds.map(id => ({ value: id, label: id }))}
+          onValueChange={assign} /></FormField>
         <Context page={page} />
       </form>}
       {task && page && <TaskDetails key={task.id} page={page} task={task} />}
@@ -208,17 +252,20 @@ function Context({ page }: { page: TaskPage }) {
   const t = useTranslations("DevelopmentTasks");
   return <div className={styles.inline}>
     <GitBranch aria-hidden /><bdi title={t("repo")}>{page.repositoryPath}</bdi><ArrowRight aria-hidden /><bdi title={t("target")}>{page.targetBranch}</bdi>
-    <Workflow aria-hidden /><span title={t("flow")}>{page.workflowName}</span><span>{page.ownerId}</span>
+    <Workflow aria-hidden /><span title={t("flow")}>{page.workflowName}</span>
   </div>;
 }
 
 function TaskDetails({ task, page }: { task: Task; page: TaskPage }) {
   const t = useTranslations("DevelopmentTasks");
   return <div data-task-detail={task.id} className={styles.detail}>
-    <div className={styles.inline}><Badge status={tone(task.state)}>{t(task.state)}</Badge>
+    <div className={styles.inline}><Badge status={tone(task.merge ? "MERGED" : task.state)}>{t(task.merge ? "MERGED" : task.state)}</Badge>
+      <span>{t("owner")} · <bdi>{task.ownerId}</bdi></span>
+      {task.assignedBy && <span>{t("assignedBy")} · <bdi>{task.assignedBy}</bdi></span>}
+      <span>{plannedIteration(page, task)?.title ?? t("backlog")}</span>
       <Table.Identifier value={task.id} />
       {task.requirementId && <span>{t("requirement")} · {task.requirementId} v{task.requirementVersion}</span>}
-      <UtcTimestamp value={task.updatedAt} precision="minute" /></div>
+      <UtcTimestamp value={task.merge?.mergedAt ?? task.updatedAt} precision="minute" /></div>
     <Context page={page} />
     {task.version > 1 && <div className={styles.block}>
       <h3>{t("branch")}</h3>
@@ -227,12 +274,15 @@ function TaskDetails({ task, page }: { task: Task; page: TaskPage }) {
       {task.mergeRequest && task.headCommit && <div className={styles.inline}>
         <GitPullRequest aria-hidden />{t("mr")} !{task.mergeRequest}
         <span>{t("commit")}</span><Table.Identifier value={task.headCommit} /></div>}
+      {task.merge && <div data-task-merge={task.merge.mergeCommit} className={styles.inline}>
+        <strong>{t("mergeCommit")}</strong><Table.Identifier value={task.merge.mergeCommit} />
+      </div>}
       {task.version < 5 && <small>{t(task.version === 3 ? "development" : "pending")}</small>}
     </div>}
     {task.workflowState && <div className={styles.block} data-task-workflow={task.workflowState}>
       <div className={styles.inline}><h3>{t("flow")}</h3><Badge status={tone(task.workflowState)}>{t(task.workflowState)}</Badge>
         {task.instanceId && <Table.Identifier value={task.instanceId} />}</div>
-      <span role="status">{t(task.workflowState === "PENDING" ? "waiting" : task.workflowState === "RUNNING" ? "running" :
+      <span role="status">{t(task.merge ? "confirmed" : task.workflowState === "PENDING" ? "waiting" : task.workflowState === "RUNNING" ? "running" :
         task.workflowState === "SUCCEEDED" ? "success" : "error")}</span>
       {task.runs && <ol aria-label={t("run")}>{task.runs.map(run => <li key={run.nodeId} data-task-node={run.nodeId}>
         <strong>{run.nodeId}</strong><bdi>{run.pipelineId}</bdi>
@@ -240,5 +290,53 @@ function TaskDetails({ task, page }: { task: Task; page: TaskPage }) {
         {run.runId && <Table.Identifier value={run.runId} />}
       </li>)}</ol>}
     </div>}
+  </div>;
+}
+function PlanEditor({ page, link, busy, change }: { page: TaskPage; link?: RequirementSummary; busy: boolean;
+  change(cmd: PlanCommand): void }) {
+  const t = useTranslations("DevelopmentTasks");
+  const [draft, edit] = useState(false);
+  const [title, name] = useState("");
+  const [start, from] = useState("");
+  const [end, to] = useState("");
+  const existing = page.plan.requirements.find(r => r.requirementId === link?.id);
+  const current = existing?.iterationId ?? "";
+  const [iteration, choose] = useState(current);
+  const stale = existing && existing.requirementVersion !== link?.version;
+  const creating = draft || !page.plan.iterations.length;
+  const expectedPlanVersion = page.plan.version;
+  const invalid = !title.trim() || !start || !end || end < start || end >= String(Number(start.slice(0, 4)) + 1).padStart(4, "0") + start.slice(4);
+  if (creating) return <form className={styles.fields} data-iteration-editor="" onSubmit={e => {
+    e.preventDefault();
+    if (!invalid) change({ action: "CREATE_ITERATION", expectedPlanVersion, title: title.trim(), startDate: start, endDate: end });
+  }}>
+    <FormField label={t("iterationName")}><Input autoComplete="off" required name="iteration-title" value={title} maxLength={64}
+      disabled={busy} onChange={e => name(e.target.value)} /></FormField>
+    <div className={styles.dates}>
+      <FormField label={t("startDate")}><Input required name="iteration-start" type="date" value={start}
+        disabled={busy} onChange={e => from(e.target.value)} /></FormField>
+      <FormField label={t("endDate")}><Input required name="iteration-end" type="date" value={end} min={start}
+        disabled={busy} onChange={e => to(e.target.value)} /></FormField>
+    </div>
+    {start && end && title.trim() && invalid && <small role="alert">{t("dates")}</small>}
+    <div className={styles.inline}>
+      <Button type="submit" data-action="save-iteration" loading={busy} disabled={busy || invalid}>{t("createIteration")}</Button>
+      {draft && <Button type="button" variant="ghost" disabled={busy} onClick={() => edit(false)}>{t("cancel")}</Button>}
+    </div>
+  </form>;
+  return <div className={styles.fields}>
+    <FormField label={t("iteration")}>
+      <Select name="planned-iteration" value={iteration} disabled={busy}
+        options={[{ value: "", label: t("backlog") }, ...page.plan.iterations.map(i => ({
+          value: i.id, label: i.title, description: i.startDate + " – " + i.endDate
+        }))]} onValueChange={choose} />
+    </FormField>
+    {stale && <span role="status">{t("stale")}</span>}
+    <div className={styles.inline}>
+      <Button data-action="schedule-requirement" loading={busy} disabled={busy || !link || !stale && current === iteration}
+        onClick={() => link && change({ action: "SCHEDULE", expectedPlanVersion, requirementId: link.id,
+          requirementVersion: link.version, ...(iteration && { iterationId: iteration }) })}>{t("savePlan")}</Button>
+      <Button data-action="create-iteration" variant="ghost" disabled={busy} onClick={() => edit(true)}>{t("createIteration")}</Button>
+    </div>
   </div>;
 }

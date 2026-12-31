@@ -15,9 +15,11 @@ func (t *admissionTransaction) DevelopmentRecords(ctx context.Context, route dom
 	if route.Tenant != t.tenantID {
 		return nil, domain.ErrPublicationDenied
 	}
-	rows, err := t.tx.Query(ctx, `SELECT task_id,version,key_digest,request_digest,document FROM delivery.development_tasks
- WHERE tenant_id=$1 AND project_id=$2 AND owner_id=$3 AND ($4='' OR task_id=$4)
- ORDER BY task_id,version`, t.tenantID, route.Project, route.Owner, id)
+	rows, err := t.tx.Query(ctx, `SELECT d.task_id,d.version,d.key_digest,d.request_digest,d.document,m.evidence,coalesce(m.instance_id,'')
+ FROM delivery.development_tasks d LEFT JOIN delivery.development_merges m
+ ON (d.tenant_id,d.project_id,d.owner_id,d.task_id,d.version)=(m.tenant_id,m.project_id,m.owner_id,m.task_id,m.task_version)
+ WHERE d.tenant_id=$1 AND d.project_id=$2 AND (d.owner_id=$3 OR ($5 AND d.document->>'assignedBy'=$3)) AND ($4='' OR d.task_id=$4)
+ ORDER BY d.task_id,d.version`, t.tenantID, route.Project, route.Owner, id, route.CanPlan)
 	if err != nil {
 		return nil, err
 	}
@@ -27,13 +29,21 @@ func (t *admissionTransaction) DevelopmentRecords(ctx context.Context, route dom
 		var k string
 		var v uint64
 		var rec runadmission.DevelopmentRecord
-		var raw []byte
-		if err := rows.Scan(&k, &v, &rec.Key, &rec.Request, &raw); err != nil {
+		var raw, merge []byte
+		var instance string
+		if err := rows.Scan(&k, &v, &rec.Key, &rec.Request, &raw, &merge, &instance); err != nil {
 			return nil, err
 		}
 		d := &rec.Task
-		if decodeDocument("DevelopmentTask", raw, d) != nil || !d.Valid() || d.ID != k || d.Version != v || d.Tenant != t.tenantID || d.Project != route.Project || d.Owner != route.Owner {
+		if decodeDocument("DevelopmentTask", raw, d) != nil || !d.Valid() || d.ID != k || d.Version != v || d.Tenant != t.tenantID || d.Project != route.Project || d.Owner != route.Owner && (!route.CanPlan || d.AssignedBy != route.Owner) {
 			return nil, domain.ErrFlowConflict
+		}
+		if merge != nil {
+			var m domain.TaskMerge
+			if decodeDocument("TaskMerge", merge, &m) != nil || !d.ConfirmedBy(m) || instance != d.InstanceID() {
+				return nil, domain.ErrFlowConflict
+			}
+			rec.Merge = &m
 		}
 		if v > 1 {
 			if len(out) == 0 {
@@ -74,4 +84,43 @@ func (t *admissionTransaction) DevelopmentRequirement(ctx context.Context, r dom
 		return 0, domain.ErrFlowConflict
 	}
 	return v, err
+}
+func (t *admissionTransaction) AppendTaskMerge(ctx context.Context, d domain.DevelopmentTask, m domain.TaskMerge) error {
+	if d.Tenant != t.tenantID || !d.ConfirmedBy(m) {
+		return domain.ErrFlowConflict
+	}
+	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.development_merges(tenant_id,project_id,owner_id,task_id,instance_id,evidence) VALUES ($1,$2,$3,$4,$5,$6)`, t.tenantID, d.Project, d.Owner, d.ID, d.InstanceID(), m)
+	return err
+}
+
+func (t *admissionTransaction) PlanEntries(ctx context.Context, r domain.DevelopmentRoute) ([]runadmission.PlanEntry, error) {
+	if t.tenantID != r.Tenant {
+		return nil, domain.ErrPublicationDenied
+	}
+	rows, err := t.tx.Query(ctx, `SELECT version,actor_id,key_digest,command FROM delivery.development_plans WHERE tenant_id=$1 AND project_id=$2 ORDER BY version`, t.tenantID, r.Project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []runadmission.PlanEntry
+	for rows.Next() {
+		var e runadmission.PlanEntry
+		var raw []byte
+		if err := rows.Scan(&e.Version, &e.Actor, &e.Key, &raw); err != nil {
+			return nil, err
+		}
+		if decodeDocument("DevelopmentCommand", raw, &e.Command) != nil {
+			return nil, domain.ErrFlowConflict
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+func (t *admissionTransaction) AppendPlan(ctx context.Context, r domain.DevelopmentRoute, e runadmission.PlanEntry, decision string) error {
+	if t.tenantID != r.Tenant || !r.CanPlan || e.Actor != r.Owner || !e.Command.Planning() || !e.Command.Valid() {
+		return domain.ErrPublicationDenied
+	}
+	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.development_plans(tenant_id,project_id,version,actor_id,decision_id,key_digest,requirement_id,revision,command)
+ VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),nullif($8::bigint,0),$9)`, r.Tenant, r.Project, e.Version, e.Actor, decision, e.Key, e.Command.Requirement, e.Command.RequirementVersion, e.Command)
+	return err
 }

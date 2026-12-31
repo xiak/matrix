@@ -105,6 +105,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		"GRANT UPDATE (document) ON delivery.development_tasks TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.development_tasks TO matrix_devops_worker",
 		"ALTER TABLE delivery.development_tasks NO FORCE ROW LEVEL SECURITY",
+		"ALTER TABLE delivery.development_plans NO FORCE ROW LEVEL SECURITY",
+		"GRANT UPDATE (command) ON delivery.development_plans TO matrix_devops_api",
+		"GRANT SELECT (evidence) ON delivery.development_merges TO matrix_devops_worker",
+		"GRANT DELETE ON delivery.development_merges TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.workflow_definitions TO matrix_devops_worker",
 		"GRANT DELETE ON delivery.workflow_node_events TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.workflow_instances TO matrix_devops_worker",
@@ -4295,11 +4299,15 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 }
 
 type developmentProvider struct {
+	merged   *domain.TaskMerge
 	fail     bool
 	number   uint64
 	observed domain.DevelopmentTask
 }
 
+func (p *developmentProvider) Merged(context.Context, devopsv1.SourceConnection, domain.DevelopmentTask) (*domain.TaskMerge, error) {
+	return p.merged, nil
+}
 func (p *developmentProvider) Prepare(_ context.Context, _ devopsv1.SourceConnection, d domain.DevelopmentTask) (string, string, error) {
 	if d.State == domain.TaskTodo {
 		return strings.Repeat("1", 40), strings.Repeat("1", 40), nil
@@ -4631,6 +4639,130 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			t.Fatal("result", done)
 		}
 
+		if get().Merge != nil {
+			t.Fatal("checks alone are not a merge")
+		}
+		provider.merged = &domain.TaskMerge{MR: review.MR, Head: strings.Repeat("b", 40), Commit: strings.Repeat("2", 40), MergedAt: time.Now().UTC().Truncate(time.Millisecond)}
+		if e := tasks.Poll(ctx); !errors.Is(e, domain.ErrFlowConflict) || get().Merge != nil {
+			t.Fatal("accepted other head", e)
+		}
+		provider.merged.Head = review.Head
+		if e := tasks.Poll(ctx); e != nil {
+			t.Fatal("merge", e)
+		}
+		tasks = restart()
+		if e := tasks.Poll(ctx); e != nil {
+			t.Fatal("repeated merge", e)
+		}
+		if done := get(); done.Merge == nil || *done.Merge != *provider.merged || done.Instance != running.Instance || done.Runs[1].Run != next.Run {
+			t.Fatal("missing merge evidence", done)
+		}
+		provider.merged = nil
+		lead := route
+		lead.CanPlan = true
+		peer := route
+		peer.Owner = another.Subject.ID
+		team, e := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{lead, peer}, provider, provider)
+		if e != nil {
+			t.Fatal(e)
+		}
+		asPeer := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			d := authorize(a, k, id)
+			d.Subject = another.Subject
+			return d, nil
+		}
+		cycle := domain.DevelopmentCommand{Action: "CREATE_ITERATION", Title: "March checkout", Start: "2027-03-01", End: "2027-03-10", PlanVersion: &zero}
+		if _, e := team.Plan(ctx, project, another, cycle, "no-plan", asPeer); !errors.Is(e, port.ErrPermissionDenied) {
+			t.Fatal("peer planned", e)
+		}
+		if receipt, e := team.Plan(ctx, project, actor, cycle, "march", permit); e != nil || receipt.Version != 1 {
+			t.Fatal("create iteration", e)
+		}
+		page, e := team.Read(ctx, project, actor, "", permit)
+		if e != nil || len(page.Plan.Iterations) != 1 || len(page.Assignees) != 2 || !page.CanPlan {
+			t.Fatal("team planning", e)
+		}
+		v1 := uint64(1)
+		place := domain.DevelopmentCommand{Action: "SCHEDULE", Requirement: "address", RequirementVersion: 1, Iteration: page.Plan.Iterations[0].ID, PlanVersion: &v1}
+		foreign := place
+		foreign.RequirementVersion++
+		if _, e := team.Plan(ctx, project, actor, foreign, "old", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("scheduled different revision", e)
+		}
+		if receipt, e := team.Plan(ctx, project, actor, place, "schedule", permit); e != nil || receipt.Version != 2 {
+			t.Fatal("schedule", e)
+		}
+		if _, e := team.Plan(ctx, project, actor, place, "stale", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("stale editor", e)
+		}
+		if receipt, e := team.Plan(ctx, project, actor, cycle, "march", permit); e != nil || receipt.Version != 1 {
+			t.Fatal("iteration replay", e)
+		}
+		if _, e := team.Plan(ctx, project, actor, place, "march", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("reused plan intent", e)
+		}
+		assigned := create
+		assigned.Assignee = peer.Owner
+		assigned.PlanVersion = &v1
+		if _, e := team.Change(ctx, project, actor, assigned, "assigned", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("stale creation", e)
+		}
+		v2 := uint64(2)
+		assigned.PlanVersion = &v2
+		assigned.Assignee = "stranger"
+		if _, e := team.Change(ctx, project, actor, assigned, "assigned", permit); !errors.Is(e, port.ErrPermissionDenied) {
+			t.Fatal("unrouted developer", e)
+		}
+		assigned.Assignee = peer.Owner
+		delegated, e := team.Change(ctx, project, actor, assigned, "assigned", permit)
+		if e != nil || delegated.AssignedBy != lead.Owner || delegated.Owner != peer.Owner || delegated.CanPlan {
+			t.Fatal("assignment", e)
+		}
+		if dup, e := team.Change(ctx, project, actor, assigned, "assigned", permit); e != nil || dup != delegated {
+			t.Fatal("reassigned replay", e)
+		}
+		forSelf := assigned
+		forSelf.Assignee = ""
+		if _, e := team.Change(ctx, project, actor, forSelf, "assigned", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("changed assignment with the original key", e)
+		}
+		if _, e := team.Change(ctx, project, actor, domain.DevelopmentCommand{Action: "START", Expected: 1, ID: delegated.ID}, "impersonate", permit); !errors.Is(e, domain.ErrFlowConflict) {
+			t.Fatal("acted as another member", e)
+		}
+		member, e := team.Read(ctx, project, another, "", asPeer)
+		if e != nil || len(member.Items) != 1 || member.Items[0].ID != delegated.ID || len(member.Plan.Requirements) != 1 || member.CanPlan || len(member.Assignees) != 1 {
+			t.Fatal("assignee scope", e)
+		}
+		if mine, e := team.Read(ctx, project, actor, delegated.ID, permit); e != nil || len(mine.Items) != 1 {
+			t.Fatal("planner visibility", e)
+		}
+		if _, e := tasks.Read(ctx, project, actor, delegated.ID, permit); !errors.Is(e, runadmission.ErrPreconditionFailed) {
+			t.Fatal("coordinator grant revoked", e)
+		}
+		backlog := place
+		backlog.Iteration = ""
+		backlog.PlanVersion = &v2
+		if _, e := team.Plan(ctx, project, actor, backlog, "backlog", permit); e != nil {
+			t.Fatal("move to backlog", e)
+		}
+		if mine, e := team.Read(ctx, project, another, "", asPeer); e != nil || len(mine.Plan.Requirements) != 0 || len(mine.Items) != 1 || mine.Items[0].ID != delegated.ID {
+			t.Fatal("moved task lost", e)
+		}
+		v3 := uint64(3)
+		place.PlanVersion = &v3
+		outcomes := make(chan error, 2)
+		for _, key := range []string{"one-editor", "other-editor"} {
+			go func() { _, e := team.Plan(ctx, project, actor, place, key, permit); outcomes <- e }()
+		}
+		left, right := <-outcomes, <-outcomes
+		if !(left == nil && errors.Is(right, domain.ErrFlowConflict) || right == nil && errors.Is(left, domain.ErrFlowConflict)) {
+			t.Fatal("concurrent scheduling", left, right)
+		}
+		v4 := uint64(4)
+		backlog.PlanVersion = &v4
+		if _, e := team.Plan(ctx, project, actor, backlog, "unassign", permit); e != nil {
+			t.Fatal("unschedule", e)
+		}
 		// A fetch timeout must terminate this task's check, not borrow a
 		// previous success or dispatch its successor.
 		provider.number = 24

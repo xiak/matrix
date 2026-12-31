@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil } from "lucide-react";
 import {
@@ -27,6 +27,8 @@ import { PipelineEvidence, WorkflowTrace } from "./WorkflowRun";
 import { WorkflowVerification } from "./WorkflowVerification";
 import { useProjectRead, type ProjectReadResult } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
+
+const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; linked?: ChangeReference;
@@ -89,7 +91,7 @@ export default function ProjectRequirements({ routes, tenant, credential, projec
           browse([]);
           reload(revision + 1);
         }} /> :
-        <RecordPage key={JSON.stringify(selection)} client={client} source={source} selection={selection}
+        <RecordPage project={project} key={JSON.stringify(selection)} client={client} source={source} selection={selection}
           salesClosed={salesClosed} subjectId={subjectId} open={open} />}
   </section>;
 }
@@ -162,7 +164,8 @@ function Directory({ client, source, linked, result, pages, browse, initial, rem
   </>;
 }
 
-function RecordPage({ client, source, selection, salesClosed, subjectId, open }: {
+function RecordPage({ client, source, selection, salesClosed, subjectId, open, project }: {
+  project: ResourceChoice;
   client: Client; source: Source; selection: Selection | "new"; salesClosed: boolean; subjectId?: string;
   open(selection?: Selection): void;
 }) {
@@ -174,6 +177,8 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
     if (error === "denied") source.onDenied();
   }, 0, revision);
   const [receipt, setReceipt] = useState<Requirement>();
+  const [tasks, showTasks] = useState(false);
+  const taskText = useTranslations("DevelopmentTasks");
   const item = receipt ?? result?.data;
   const history = selection !== "new" && selection.version !== undefined;
   const [editing, edit] = useState(selection === "new");
@@ -243,6 +248,12 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
   }
   const editable = editing && !salesClosed && !history;
   const latest = history ? selection.latest : item?.version;
+  if (item && tasks) return <Suspense fallback={<Spinner />}>
+    <DevelopmentTasks project={project} credential={source.credential} tenant={source.tenant} routes={source.routes}
+      subjectId={subjectId} requirement={item} salesClosed={salesClosed || item.state === "ACCEPTED" || item.state === "DEFERRED"}
+      onExpired={source.onExpired} backLabel={taskText("backRequirement")}
+      onBack={() => { showTasks(false); refresh(); }} />
+  </Suspense>;
   if (item && evidence) return <ChangeDetails source={source} reference={evidence} onBack={() => inspect(undefined)} />;
   return <article className={styles.record} data-requirement-state={item?.state} data-requirement-version={item?.version}
     data-history={history || undefined}>
@@ -253,6 +264,9 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open }:
         action: "refresh-requirement", label: t("refresh"), refreshing: !result && !item, disabled: busy, onClick: refresh
       } : undefined}
       actions={(!editable || (item && problem)) && <>
+        {item && !history && !editing && !problem &&
+          <Button size="small" variant="ghost" data-action="requirement-tasks" disabled={busy}
+            onClick={() => showTasks(true)}>{taskText("related")}</Button>}
         {item && latest && <>
           <Button size="small" disabled={busy || item.version <= 1} variant="ghost" data-action="previous-version"
             aria-label={t("previous")} title={t("previous")}

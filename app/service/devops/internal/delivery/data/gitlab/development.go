@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
@@ -188,4 +189,55 @@ func (w TaskWriter) Apply(ctx context.Context, c devops.SourceConnection, d doma
 		return "", 0, domain.ErrFlowConflict
 	}
 	return tip, iid, nil
+}
+
+// Merged uses only the project-scoped task credential and a GET. The
+// source ref can be gone and the target can have advanced since acceptance.
+func (w TaskWriter) Merged(ctx context.Context, c devops.SourceConnection, d domain.DevelopmentTask) (*domain.TaskMerge, error) {
+	if d.State != domain.TaskInReview {
+		return nil, domain.ErrFlowConflict
+	}
+	s, err := w.open(ctx, c, d)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	target, status := s.verifyProject(ctx, d.Spec(), 20)
+	if status != domain.SourceReadable {
+		return nil, taskSourceError(status)
+	}
+	var mr struct {
+		IID          uint64    `json:"iid"`
+		Project      int64     `json:"project_id"`
+		Source       int64     `json:"source_project_id"`
+		Target       int64     `json:"target_project_id"`
+		State        string    `json:"state"`
+		Branch       string    `json:"source_branch"`
+		Into         string    `json:"target_branch"`
+		Head         string    `json:"sha"`
+		Commit       string    `json:"merge_commit_sha"`
+		Squash       *bool     `json:"squash"`
+		SquashCommit string    `json:"squash_commit_sha"`
+		MergedAt     time.Time `json:"merged_at"`
+	}
+	status, _ = s.get(ctx, "projects/"+string(d.Repository)+"/merge_requests/"+strconv.FormatUint(d.MR, 10), &mr, 0)
+	if status != domain.SourceReadable {
+		return nil, taskSourceError(status)
+	}
+	if mr.IID != d.MR || strconv.FormatInt(mr.Project, 10) != string(d.Repository) || mr.Source != mr.Project || mr.Target != mr.Project || mr.Branch != d.Branch || mr.Into != d.Target || mr.Head != d.Head {
+		return nil, domain.ErrFlowConflict
+	}
+	if mr.State == "opened" || mr.State == "closed" {
+		return nil, nil
+	}
+	// GitLab can omit merge_commit_sha for fast-forward merges. Without
+	// a merge SHA, require a non-squashed MR and direct proof at the target.
+	if mr.State == "merged" && mr.Commit == "" && mr.Squash != nil && !*mr.Squash && mr.SquashCommit == "" && target == d.Head {
+		mr.Commit = target
+	}
+	m := domain.TaskMerge{MR: mr.IID, Head: mr.Head, Commit: mr.Commit, MergedAt: mr.MergedAt.UTC()}
+	if mr.State != "merged" || !d.ConfirmedBy(m) {
+		return nil, domain.ErrFlowConflict
+	}
+	return &m, nil
 }

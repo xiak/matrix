@@ -7,19 +7,30 @@ const phases = ["TODO", "BRANCH_PENDING", "DEVELOPING", "MR_PENDING", "IN_REVIEW
 const steps = ["WAITING", "READY", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "SKIPPED", "BLOCKED"] as const;
 const outcomes = ["PENDING", "RUNNING", "SUCCEEDED", "FAILED"] as const;
 type Check = { nodeId: string; pipelineId: string; state: typeof steps[number]; runId?: string };
+export type Iteration = { id: string; title: string; startDate: string; endDate: string };
+type Plan = {
+  version: number; iterations: Iteration[];
+  requirements: { requirementId: string; requirementVersion: number; iterationId: string }[];
+};
+export type PlanCommand = { expectedPlanVersion: number } & (
+  { action: "CREATE_ITERATION"; title: string; startDate: string; endDate: string } |
+  { action: "SCHEDULE"; requirementId: string; requirementVersion: number; iterationId?: string });
+type PlanReceipt = { scope: { tenantId: string }; projectId: string; actorId: string; version: number };
 type RequirementLink = { requirementId?: string; requirementVersion?: number };
 export type Task = RequirementLink & {
+  assignedBy?: string;
+  merge?: { mergeRequest: number; headCommit: string; mergeCommit: string; mergedAt: string };
   id: string; title: string; state: typeof phases[number]; version: number; updatedAt: string;
   tenantId: string; projectId: string; ownerId: string; sourceConnectionId: string; externalRepositoryId: string;
   repositoryPath: string; targetBranch: string; sourceBranch: string; bindingId: string; bindingDigest: string;
   sourceDigest: string; workflowId: string; workflowDigest: string; mergeRequest?: number; headCommit?: string;
   baseCommit?: string; instanceId?: string; workflowState?: typeof outcomes[number]; runs?: Check[];
 };
-export type TaskCommand = { action: "CREATE"; title: string } & RequirementLink |
+export type TaskCommand = { action: "CREATE"; title: string; assigneeId?: string; expectedPlanVersion?: number } & RequirementLink |
   { action: "START"; id: string; expectedVersion: 1 } | { action: "SUBMIT"; id: string; expectedVersion: 3 };
 export type TaskPage = {
   scope: { tenantId: string }; projectId: string; ownerId: string; repositoryPath: string; targetBranch: string;
-  workflowName: string; items: Task[];
+  workflowName: string; plan: Plan; canPlan: boolean; assigneeIds: string[]; items: Task[];
 };
 function invalid(): never { throw new HttpProblem(409, "TASK_IDENTITY_MISMATCH"); }
 const idPattern = /^task-[a-f0-9]{32}$/;
@@ -28,6 +39,34 @@ const sha = (s?: string) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s) &&
 const text = (s: string) => typeof s === "string" && !!s && s === s.trim() && !/[\p{Cc}]/u.test(s);
 const identifier = (s: string) => text(s) && pipelineID.test(s);
 const positive = (n?: number) => Number.isSafeInteger(n) && (n ?? 0) > 0;
+
+export function plannedIteration(page: TaskPage, link?: RequirementLink) {
+  const item = page.plan.requirements.find(r => r.requirementId === link?.requirementId && r.requirementVersion === link.requirementVersion);
+  return page.plan.iterations.find(i => i.id === item?.iterationId);
+}
+function validDate(s: string) {
+  return typeof s === "string" && /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(Date.parse(s)) &&
+    new Date(s).toISOString().slice(0, 10) === s;
+}
+function checkPlan({ ownerId, assigneeIds: ids, canPlan, plan }: TaskPage) {
+  if (typeof canPlan !== "boolean" || !Array.isArray(ids) || ids[0] !== ownerId || ids.length > (canPlan ? 256 : 1) ||
+    !ids.every(id => text(id) && [...id].length <= 128) || new Set(ids).size !== ids.length ||
+    !plan || !Number.isSafeInteger(plan.version) || plan.version > 4096 ||
+    !Array.isArray(plan.iterations) || plan.iterations.length > 64 || !Array.isArray(plan.requirements) ||
+    plan.requirements.length > 500 || plan.version < plan.iterations.length + plan.requirements.length) invalid();
+  const seen = new Set<string>();
+  for (const i of plan.iterations) {
+    if (!i || !/^iteration-[a-f0-9]{32}$/.test(i.id) || seen.has(i.id) || !text(i.title) || [...i.title].length > 64 ||
+      !validDate(i.startDate) || !validDate(i.endDate) || i.endDate < i.startDate) invalid();
+    seen.add(i.id);
+  }
+  const scheduled = new Set<string>();
+  for (const r of plan.requirements) {
+    if (!r || !validRequirementId(r.requirementId) || scheduled.has(r.requirementId) || !positive(r.requirementVersion) ||
+      !seen.has(r.iterationId)) invalid();
+    scheduled.add(r.requirementId);
+  }
+}
 
 function checkRuns(task: Task, detail: boolean) {
   const { workflowState, instanceId, runs } = task;
@@ -52,8 +91,9 @@ function checkRuns(task: Task, detail: boolean) {
 
 export function developmentTasks(tenant: string, project: string, owner: string | undefined, credential: string, routes: DeliveryRoutes) {
   const root = routes.devops + "projects/" + project + "/development-tasks";
-  function validate(d: Task, detail: boolean) {
-    if (!d || d.tenantId !== tenant || d.projectId !== project || !text(d.ownerId) || owner && d.ownerId !== owner ||
+  function validate(d: Task, detail: boolean, viewer: string | undefined, assignees: string[]) {
+    if (!d || d.tenantId !== tenant || d.projectId !== project || !text(d.ownerId) || d.ownerId !== viewer && (!viewer || d.assignedBy !== viewer || !assignees.includes(d.ownerId)) ||
+        d.assignedBy !== undefined && (!text(d.assignedBy) || d.assignedBy === d.ownerId) ||
         !idPattern.test(d.id) || !text(d.title) || [...d.title].length > 120 || !isUTCInstant(d.updatedAt) ||
         !positive(d.version) || d.state !== phases[d.version - 1] || d.version > phases.length ||
         !identifier(d.bindingId) || !identifier(d.sourceConnectionId) || !/^[1-9]\d{0,17}$/.test(d.externalRepositoryId) ||
@@ -64,6 +104,9 @@ export function developmentTasks(tenant: string, project: string, owner: string 
         (d.version >= 2 ? !sha(d.baseCommit) : d.baseCommit !== undefined) ||
         (d.version >= 4 ? !sha(d.headCommit) || d.headCommit === d.baseCommit : d.headCommit !== undefined) ||
         (d.version === 5 ? !positive(d.mergeRequest) : d.mergeRequest !== undefined)) invalid();
+    if (d.merge !== undefined && (!d.merge || d.state !== "IN_REVIEW" || d.merge.mergeRequest !== d.mergeRequest ||
+      d.merge.headCommit !== d.headCommit || !sha(d.merge.mergeCommit) || d.merge.mergeCommit === d.baseCommit ||
+      !isUTCInstant(d.merge.mergedAt) || detail && d.workflowState !== "SUCCEEDED")) invalid();
     checkRuns(d, detail);
   }
   function headers() {
@@ -78,22 +121,34 @@ export function developmentTasks(tenant: string, project: string, owner: string 
       });
       if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project || !text(body.ownerId) ||
         owner && body.ownerId !== owner || !text(body.workflowName) || !text(body.repositoryPath) || !text(body.targetBranch) ||
-        !Array.isArray(body.items) || body.items.length > 100 || id && body.items.length !== 1 ||
+        !Array.isArray(body.items) || body.items.length > 200 || id && body.items.length !== 1 ||
         new Set(body.items.map(d => d.id)).size !== body.items.length) invalid();
+      checkPlan(body);
       for (const d of body.items) {
-        validate(d, !!id);
-        if (id && d.id !== id || d.ownerId !== body.ownerId || d.repositoryPath !== body.repositoryPath ||
+        validate(d, !!id, body.ownerId, body.assigneeIds);
+        if (id && d.id !== id || d.repositoryPath !== body.repositoryPath ||
           d.targetBranch !== body.targetBranch) invalid();
       }
       return body;
     },
-    async change(signal: AbortSignal, cmd: TaskCommand, key: string) {
+    async plan(signal: AbortSignal, cmd: PlanCommand, key: string, actorId: string) {
+      const { body, status } = await requestJSONResponse<PlanReceipt>(root, {
+        signal, method: "POST", body: JSON.stringify(cmd), headers: { ...headers(),
+          "Content-Type": "application/json", "Idempotency-Key": key }
+      });
+      if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project || body.actorId !== actorId ||
+        owner && body.actorId !== owner || body.version !== cmd.expectedPlanVersion + 1) invalid();
+    },
+    async change(signal: AbortSignal, cmd: TaskCommand, key: string, viewer = owner) {
       const { body, status } = await requestJSONResponse<Task>(root, {
         signal, method: "POST", body: JSON.stringify(cmd), headers: { ...headers(),
           "Content-Type": "application/json", "Idempotency-Key": key }
       });
       if (status !== 200) invalid();
-      validate(body, false);
+      const assigned = cmd.action === "CREATE" ? cmd.assigneeId : undefined;
+      validate(body, false, viewer, assigned ? [assigned] : []);
+      if (body.merge || viewer !== undefined && body.ownerId !== (assigned ?? viewer) ||
+        cmd.action === "CREATE" && body.assignedBy !== (assigned ? viewer : undefined)) invalid();
       if (cmd.action === "CREATE" ? body.version !== 1 || body.title !== cmd.title ||
           body.requirementId !== cmd.requirementId || body.requirementVersion !== cmd.requirementVersion :
         body.id !== cmd.id || body.version !== cmd.expectedVersion + 2) invalid();

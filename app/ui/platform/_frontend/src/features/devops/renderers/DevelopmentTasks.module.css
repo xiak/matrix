@@ -7,6 +7,7 @@
   overflow-wrap: anywhere;
 }
 .page { container-type: inline-size; }
+.filter { width: min(100%, 260px); }
 .fields { width: min(100%, 640px); }
 .row { cursor: pointer; }
 .inline, .choice, .block li {
@@ -37,4 +38,9 @@
   .block li { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .block li strong { grid-column: 1; }
   .block li bdi { grid-row: 2; grid-column: 1 / -1; }
+}
+.dates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: var(--xiak-spacing-default);
 }

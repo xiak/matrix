@@ -5,6 +5,7 @@ matrix_go_library(
     name = "runadmission",
     srcs = [
         "development.go",
+        "development_plan.go",
         "gitlab.go",
         "jira.go",
         "service.go",

@@ -10,6 +10,50 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestIterationMovesOnlyTheSelectedRequirementRevision(t *testing.T) {
+	plan := NewDevelopmentPlan()
+	first, second, third := uint64(0), uint64(1), uint64(2)
+	create := DevelopmentCommand{Action: "CREATE_ITERATION", Title: "Delivery", Start: "2027-03-01", End: "2027-03-14", PlanVersion: &first}
+	digest := ContentDigest([]byte("test"))
+	for _, bad := range []string{"2027-02-29", "2027-02-28", "2028-03-01", "04-01", ""} {
+		invalid := create
+		invalid.End = bad
+		if plan.Apply(invalid, digest) == nil || plan.Version != 0 {
+			t.Fatal("invalid date", bad)
+		}
+	}
+	if plan.Apply(create, digest) != nil || len(plan.Iterations) != 1 || plan.Version != 1 {
+		t.Fatal(plan)
+	}
+	create.PlanVersion = &second
+	create.Title = "delivery"
+	if plan.Apply(create, ContentDigest([]byte("different"))) == nil {
+		t.Fatal("duplicate iteration")
+	}
+	selectReq := DevelopmentCommand{Action: "SCHEDULE", Requirement: "checkout", RequirementVersion: 3, Iteration: plan.Iterations[0].ID, PlanVersion: &second}
+	if plan.Apply(selectReq, digest) != nil || plan.Apply(selectReq, digest) == nil {
+		t.Fatal("lost update", plan)
+	}
+	task := DevelopmentCommand{Action: "CREATE", Title: "Shipping", Requirement: "checkout", RequirementVersion: 3, PlanVersion: &third}
+	if plan.CheckSelection(task) != nil {
+		t.Fatal("current placement")
+	}
+	task.RequirementVersion++
+	if plan.CheckSelection(task) == nil {
+		t.Fatal("stale placement inherited")
+	}
+	selectReq.PlanVersion = &third
+	selectReq.RequirementVersion = 4
+	selectReq.Iteration = ""
+	if plan.Apply(selectReq, digest) != nil || len(plan.Requirements) != 0 || plan.Version != 3 {
+		t.Fatal("backlog", plan)
+	}
+	selectReq.Assignee = "another"
+	if selectReq.Valid() {
+		t.Fatal("combined assignment and plan")
+	}
+}
+
 func TestTaskBranchAndReviewAreDistinctDurableSteps(t *testing.T) {
 	now := time.Now().UTC()
 	r := DevelopmentRoute{Tenant: "tenant", Project: "shop", Source: "external", Repository: "151", Owner: "alice", Workflow: "flow-" + strings.Repeat("a", 32), Digest: ContentDigest([]byte("flow"))}
