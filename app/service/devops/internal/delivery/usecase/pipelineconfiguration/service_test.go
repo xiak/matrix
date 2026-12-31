@@ -452,6 +452,96 @@ func TestGitLabAccountIsBoundToProjectUserAndLivePermissions(t *testing.T) {
 	if err := edit(spec, "resume-source", 2); err != nil {
 		t.Fatal(err)
 	}
+	// A personal address must carry the same actor through resolution and the
+	// independent confirmation at create time. A later team policy is not a substitute.
+	exact := q
+	exact.Address = &devopsv1.RepositoryAddress{Provider: "GITLAB", EndpointOrigin: spec.EndpointOrigin, RepositoryPath: bind.Spec.RepositoryPath}
+	exact.Page = 1
+	var resolved, confirmed bool
+	u.config.Discoveries = testDiscovery(func(c devopsv1.SourceConnection, in domain.RepositoryLookup) domain.RepositoryObservation {
+		if in.Actor != "user-one" || in.Project != q.ProjectID || in.Account != nil || c.Spec != spec {
+			t.Fatal("lost personal authorization context")
+		}
+		if in.Confirm != nil {
+			confirmed = *in.Confirm == bind.Spec
+		} else {
+			resolved = in.RepositoryPath == bind.Spec.RepositoryPath
+		}
+		return domain.RepositoryObservation{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{bind.Spec}}
+	})
+	candidates, e := u.DiscoverRepositories(ctx, exact)
+	if e != nil || !resolved || candidates.SourceConnectionVersion != 3 {
+		t.Fatalf("resolve personal address: %v %+v", e, candidates)
+	}
+	bind.SourceConnectionVersion = &candidates.SourceConnectionVersion
+	_, e = u.CreateRepositoryBinding(ctx, CreateRepositoryBindingCommand{Request: bind, Authorization: authorization(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, bind.ID), Authorize: q.Authorize, IdempotencyKey: "bind-by-address"})
+	if e != nil || !confirmed {
+		t.Fatalf("personal confirmation missing: %v", e)
+	}
+	changed = spec
+	changed.GitLabAccess = ""
+	if e = edit(changed, "team-only", 3); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = u.DiscoverRepositories(ctx, exact); !errors.Is(e, ErrRepositoryChanged) {
+		t.Fatal("personal lookup fell back to team identity")
+	}
+}
+
+func TestAddressRequiresOneMatchingAuthorizedRepository(t *testing.T) {
+	u, _ := repositoryProject(t)
+	ctx := t.Context()
+	spec := repositoryRequest("freight", "checkout", "git", "matrix/freight", "main").Spec
+	address := devopsv1.RepositoryAddress{Provider: "GIT", EndpointOrigin: "https://git.example.com:443", RepositoryPath: spec.RepositoryPath}
+	denied := false
+	auth := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		if denied {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		return authorization(a, k, id), nil
+	}
+	q := DiscoverRepositoriesQuery{ProjectRead: authorization(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "checkout"), ProjectID: "checkout", SourceID: "git", Authorize: auth, Page: 1}
+	calls := 0
+	answer := domain.RepositoryObservation{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{spec}}
+	u.config.Discoveries = testDiscovery(func(c devopsv1.SourceConnection, in domain.RepositoryLookup) domain.RepositoryObservation {
+		calls++
+		if in.RepositoryPath != spec.RepositoryPath || c.Spec.EndpointOrigin != "https://git.example.com" {
+			t.Fatal("not the configured origin and exact path")
+		}
+		return answer
+	})
+	for _, a := range []devopsv1.RepositoryAddress{
+		{Provider: "GIT", EndpointOrigin: address.EndpointOrigin, RepositoryPath: "matrix/../other"},
+		{Provider: "GIT", EndpointOrigin: "https://another.example", RepositoryPath: spec.RepositoryPath},
+		{Provider: "GIT", EndpointOrigin: "https://git.example.com:8443", RepositoryPath: spec.RepositoryPath},
+		{Provider: "GITLAB", EndpointOrigin: address.EndpointOrigin, RepositoryPath: spec.RepositoryPath},
+		{Provider: "GIT", EndpointOrigin: "http://git.example.com", RepositoryPath: spec.RepositoryPath},
+	} {
+		q.Address = &a
+		if _, err := u.DiscoverRepositories(ctx, q); err == nil || calls != 0 {
+			t.Fatal("untrusted lookup", a, err)
+		}
+	}
+	q.Address = &address
+	denied = true
+	if _, err := u.DiscoverRepositories(ctx, q); !errors.Is(err, port.ErrPermissionDenied) || calls != 0 {
+		t.Fatal("lookup without permission")
+	}
+	denied = false
+	page, err := u.DiscoverRepositories(ctx, q)
+	if err != nil || len(page.Items) != 1 || page.Items[0] != spec || calls != 1 {
+		t.Fatal(page, err)
+	}
+	for _, bad := range []domain.RepositoryObservation{
+		{Status: domain.SourceReadable},
+		{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{spec}, HasMore: true},
+		{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{repositoryRequest("other", "checkout", "git", "matrix/other", "main").Spec}},
+	} {
+		answer = bad
+		if _, err := u.DiscoverRepositories(ctx, q); !errors.Is(err, ErrRepositoryUnavailable) {
+			t.Fatal("wrong repository accepted", err)
+		}
+	}
 }
 
 func TestRepositoryDiscoveryReauthorizesAndConfirmsTheExactSelectionOnce(t *testing.T) {
@@ -574,6 +664,9 @@ func TestRepositorySourcesNeedBothPermissionsAndNeverConsultGitOrCapacity(t *tes
 		c := repo.state.connections["git"]
 		c.Metadata.ID = devopsv1.ResourceID(fmt.Sprintf("src-%02d", n))
 		c.Metadata.Name = "team"
+		if n == 2 {
+			c.Spec = devopsv1.SourceConnectionSpec{AdapterID: devopsv1.GitLabAdapterID, EndpointOrigin: "https://git.example.org", FetchCredentialRef: "team-api"}
+		}
 		repo.state.connections[c.Metadata.ID] = c
 	}
 	revoked := devopsv1.ResourceID("")
@@ -607,7 +700,11 @@ func TestRepositorySourcesNeedBothPermissionsAndNeverConsultGitOrCapacity(t *tes
 		t.Fatalf("directory: items=%d next=%q err=%v", len(page.Items), page.NextAfter, err)
 	}
 	for i, v := range page.Items {
-		if v.ID != devopsv1.ResourceID(fmt.Sprintf("src-%02d", 2*(i+1))) || v.Name != "team" || v.ProjectID != "" {
+		provider := "GIT"
+		if i == 0 {
+			provider = "GITLAB"
+		}
+		if v.ID != devopsv1.ResourceID(fmt.Sprintf("src-%02d", 2*(i+1))) || v.Name != "team" || v.Provider != provider {
 			t.Fatalf("wrong connection %+v", v)
 		}
 	}
@@ -865,21 +962,21 @@ func (tx *memoryTransaction) LoadSourceConnection(_ context.Context, id devopsv1
 	v, ok := tx.repository.state.connections[id]
 	return v, ok, nil
 }
-func (tx *memoryTransaction) SourceConnectionIDs(_ context.Context, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
+func (tx *memoryTransaction) SourceConnectionIDs(_ context.Context, lower devopsv1.ResourceID, limit int, origin string) ([]devopsv1.ResourceID, error) {
 	var ids []devopsv1.ResourceID
-	for id := range tx.repository.state.connections {
-		if id >= lower {
+	for id, c := range tx.repository.state.connections {
+		if id >= lower && (origin == "" || canonicalOrigin(c.Spec.EndpointOrigin) == origin) {
 			ids = append(ids, id)
 		}
 	}
 	slices.Sort(ids)
 	return ids[:min(len(ids), limit)], nil
 }
-func (tx *memoryTransaction) LoadSourceLabels(_ context.Context, ids []devopsv1.ResourceID) ([]devopsv1.WorkspaceResource, error) {
-	var labels []devopsv1.WorkspaceResource
+func (tx *memoryTransaction) LoadSourceLabels(_ context.Context, ids []devopsv1.ResourceID) ([]SourceLabel, error) {
+	var labels []SourceLabel
 	for _, id := range ids {
 		if c, ok := tx.repository.state.connections[id]; ok {
-			labels = append(labels, devopsv1.WorkspaceResource{ID: id, Name: c.Metadata.Name})
+			labels = append(labels, SourceLabel{ID: id, Name: c.Metadata.Name, AdapterID: c.Spec.AdapterID, Personal: c.Spec.GitLabAccess == devopsv1.GitLabPersonal})
 		}
 	}
 	return labels, nil

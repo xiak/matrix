@@ -278,6 +278,9 @@ func TestRepositorySourceDirectoryIsProjectScopedAndReturnsOnlyLabels(t *testing
 		status int
 	}{
 		{"", 0, nil, 200}, {"?after=connection-one", 0, nil, 200}, {"?after=gone", 0, pipelineconfiguration.ErrRepositoryCursor, 409},
+		{"?origin=https%3A%2F%2Fgit.example.com", 0, nil, 200},
+		{"?origin=http%3A%2F%2Fgit.example.com", 0, nil, 400},
+		{"?origin=https://git.example.com&origin=https://second.example", 0, nil, 400},
 		{"?after=", 0, nil, 400}, {"?after=a&after=b", 0, nil, 400}, {"?tenantId=another", 0, nil, 400}, {"?after=x%2Fy", 0, nil, 400},
 		{"", 1, nil, 403}, {"", 2, nil, 403}, {"", 0, port.ErrUnauthenticated, 401}, {"", 0, port.ErrAuthorizationUnavailable, 503},
 	} {
@@ -299,7 +302,7 @@ func TestRepositorySourceDirectoryIsProjectScopedAndReturnsOnlyLabels(t *testing
 			continue
 		}
 		var p devopsv1.RepositorySourcePage
-		if json.Unmarshal(res.Body.Bytes(), &p) != nil || p.Scope != f.connection.Metadata.Scope || p.ProjectID != "project-one" || a.request.Action != iamv1.ActionDevOpsSourceConnectionRead || a.request.Resource.ID != "connection-one" || a.request.List || p.Items == nil || tc.query == "" && (len(p.Items) != 1 || p.Items[0].Name != "connection-one" || p.Items[0].ID != "connection-one") || tc.query != "" && len(p.Items) != 0 {
+		if json.Unmarshal(res.Body.Bytes(), &p) != nil || p.Scope != f.connection.Metadata.Scope || p.ProjectID != "project-one" || a.request.Action != iamv1.ActionDevOpsSourceConnectionRead || a.request.Resource.ID != "connection-one" || a.request.List || p.Items == nil || tc.query == "" && (len(p.Items) != 1 || p.Items[0] != (devopsv1.RepositorySource{ID: "connection-one", Name: "connection-one", Provider: "GIT"})) || strings.Contains(tc.query, "after=") && len(p.Items) != 0 {
 			t.Fatal("wrong scope, directory, or labels")
 		}
 	}
@@ -396,6 +399,31 @@ func TestGitLabAccountUsesCallerOnlyAndRejectsUnscopedPayloads(t *testing.T) {
 		}
 		if tc.status == 200 && (a.request.Resource.ID != "connection-one" || !strings.Contains(res.Body.String(), "project-one")) {
 			t.Fatal("wrong connection or project")
+		}
+	}
+}
+
+func TestProjectRepositoryAddressDoesNotAcceptCredentialsOrAnotherPage(t *testing.T) {
+	const path = "/v1/projects/project-one/source-connections/connection-one/repositories"
+	const body = `{"endpointOrigin":"https://git.example.com","provider":"GIT","repositoryPath":"matrix/service"}`
+	for _, tc := range []struct {
+		body, query  string
+		deny, status int
+	}{
+		{body, "", 0, 200}, {body, "", 1, 403}, {body, "", 2, 403}, {body, "?page=1", 0, 400},
+		{strings.Replace(body, "git.example.com", "user@example.com", 1), "", 0, 422},
+		{strings.Replace(body, "matrix/service", "matrix/../other", 1), "", 0, 422},
+		{strings.Replace(body, "matrix/service", "matrix/service?key=1", 1), "", 0, 422},
+		{strings.Replace(body, "}", `,"token":"invalid"}`, 1), "", 0, 400},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		req := httptest.NewRequest("POST", path+tc.query, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, newFakeWorkflow(t)).ServeHTTP(res, req)
+		if res.Code != tc.status || res.Header().Get("Cache-Control") != "no-store" || strings.Contains(res.Body.String(), "git.example.com") || tc.status != 200 && strings.Contains(res.Body.String(), "matrix/service") {
+			t.Fatal(res.Code, tc.status, res.Body.String())
 		}
 	}
 }
@@ -1231,7 +1259,7 @@ func (workflow *fakeWorkflow) DiscoverRepositories(_ context.Context, q pipeline
 
 func (workflow *fakeWorkflow) ListRepositorySources(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositorySourcePage, error) {
 	c := workflow.connection.Metadata
-	out := devopsv1.RepositorySourcePage{Scope: c.Scope, ProjectID: q.ProjectID, Items: []devopsv1.WorkspaceResource{}}
+	out := devopsv1.RepositorySourcePage{Scope: c.Scope, ProjectID: q.ProjectID, Items: []devopsv1.RepositorySource{}}
 	if q.ProjectRead.Action != iamv1.ActionDevOpsProjectRead || q.Directory.Action != iamv1.ActionDevOpsRepositoryBindingList || q.Directory.Resource.ID != string(q.ProjectID) || q.ProjectRead.Resource.ID != string(q.ProjectID) {
 		return out, port.ErrAuthorizationUnavailable
 	}
@@ -1241,7 +1269,7 @@ func (workflow *fakeWorkflow) ListRepositorySources(_ context.Context, q pipelin
 		}
 	}
 	if q.After == "" {
-		out.Items = append(out.Items, devopsv1.WorkspaceResource{ID: c.ID, Name: c.Name})
+		out.Items = append(out.Items, devopsv1.RepositorySource{ID: c.ID, Name: c.Name, Provider: devopsv1.RepositoryProviderGit})
 	}
 	return out, workflow.err
 }

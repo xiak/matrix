@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowUpRight, Clock3, Eye, GitBranch, Link2, LockKeyhole, UserRound } from "lucide-react";
 import { Alert, Badge, Brand, Button, FormField, Input, NativeSelect, Wizard } from "@ui/xiak";
@@ -12,6 +12,7 @@ type Props = {
   client: ReturnType<typeof repositoryBindingsClient>;
   source: string;
   project: string;
+  progress: ComponentProps<typeof Wizard.Page>["progress"];
   matrixLogin?: string;
   onExpired(): void;
   onDenied(): void;
@@ -24,14 +25,14 @@ export function GitLabPolicy({ policy, oauth, team, locked, onPolicy, onApp }: {
 }) {
   const t = useTranslations("ProjectRepositories");
   return <>
-    <FormField width="medium" label={t("accessPolicy")} hint={t(policy === "PERSONAL" ? "personalHint" : policy === "PAUSED" ? "pausedHint" : "teamHint")}>
+    <FormField label={t("accessPolicy")} hint={t(policy === "PERSONAL" ? "personalHint" : policy === "PAUSED" ? "pausedHint" : "teamHint")}>
       <NativeSelect name="gitlab-policy" value={policy} onChange={e => onPolicy(e.currentTarget.value as GitLabAccess)}>
         <option value="TEAM">{t("TEAM")}</option>
         <option value="PERSONAL">{t("PERSONAL")}</option>
         <option value="PAUSED">{t("PAUSED")}</option>
       </NativeSelect>
     </FormField>
-    {policy === "PERSONAL" && <FormField width="medium" label={t("appRef")} replaceHintOnError hint={t(locked ? "appLocked" : "appRefHint")}
+    {policy === "PERSONAL" && <FormField label={t("appRef")} replaceHintOnError hint={t(locked ? "appLocked" : "appRefHint")}
       error={oauth && (!validGitLabRef(oauth) || team === oauth) ? t("invalidApp") : undefined}>
       <Input name="gitlab-app" autoComplete="off" value={oauth} required maxLength={128} readOnly={locked}
         onChange={e => onApp(e.currentTarget.value)} />
@@ -48,7 +49,7 @@ export function GitLabAccessPage(props: Props) {
     if (error === "denied" || error === "missing") onDenied();
   }, 0, revision);
   if (result?.data) return <AccessSettings {...props} initial={result.data} reload={() => refresh(v => v + 1)} />;
-  return <Wizard.Page title={t("accessTitle")} back={{ label: t("choose"), onClick: onBack }}
+  return <Wizard.Page fullWidthSteps scrollKey="manage-gitlab" progress={props.progress} title={t("accessTitle")} back={{ label: t("returnSource"), onClick: onBack }}
     actions={<Button variant="secondary" onClick={onBack}>{t("previous")}</Button>}>
     {!result ? <span role="status">{t("loadingSources")}</span> : <div className={styles.picker}>
       <Alert status="warning"><span role="alert">{t("accessUnavailable")}</span></Alert>
@@ -66,7 +67,8 @@ function AccountAvatar({ login }: { login?: string }) {
   return <span aria-hidden="true" className={styles.accountAvatar}>{initial || <UserRound size={20} />}</span>;
 }
 
-function AuthorizationLink({ pending, origin, project, source, matrixLogin, finish }: {
+export function AuthorizationLink({ pending, origin, project, source, matrixLogin, repositoryPath, finish }: {
+  repositoryPath?: string;
   pending: Pending; origin: string; finish(code?: string): void;
 } & Pick<Props, "project" | "source" | "matrixLogin">) {
   const t = useTranslations("ProjectRepositories");
@@ -96,7 +98,7 @@ function AuthorizationLink({ pending, origin, project, source, matrixLogin, fini
         <Brand variant="symbol" decorative /> Matrix <Link2 size={16} /> <GitBranch size={18} /> GitLab
       </div>
       <h2 tabIndex={-1} ref={heading}>{t("consentTitle")}</h2>
-      <p>{t("consentProject")} <bdi>{project}</bdi> · {t("teamConnection")} <bdi>{source}</bdi></p>
+      <p>{t("consentProject")} <bdi>{project}</bdi> · {repositoryPath ? <bdi>{repositoryPath}</bdi> : <>{t("teamConnection")} <bdi>{source}</bdi></>}</p>
     </header>
     <div className={styles.consentAccounts}>
       <div className={styles.account} data-matrix-account="">
@@ -128,7 +130,7 @@ function AuthorizationLink({ pending, origin, project, source, matrixLogin, fini
   </section>;
 }
 
-function AccessSettings({ initial, project, source, matrixLogin, client, reload, onBack, onDenied, onExpired }: Props & {
+function AccessSettings({ initial, project, source, progress, matrixLogin, client, reload, onBack, onDenied, onExpired }: Props & {
   initial: ConnectionReceipt; reload(): void;
 }) {
   const t = useTranslations("ProjectRepositories");
@@ -207,7 +209,7 @@ function AccessSettings({ initial, project, source, matrixLogin, client, reload,
       if (code) void run({ action: "EXCHANGE", code, state: account.state });
       else { setAccount(undefined); setNotice("linkStopped"); }
     }} />;
-  return <Wizard.Page title={t("accessTitle")} back={{ label: t("choose"), onClick: onBack }} busy={busy}
+  return <Wizard.Page fullWidthSteps scrollKey="manage-gitlab" progress={progress} title={t("accessTitle")} back={{ label: t("returnSource"), onClick: onBack }} busy={busy}
     actions={<Button variant="secondary" disabled={busy} onClick={onBack}>{t("previous")}</Button>}>
     <div className={styles.picker} tabIndex={-1} ref={panel} data-gitlab-access={source}>
       <div className={styles.source}>
@@ -228,12 +230,14 @@ function AccessSettings({ initial, project, source, matrixLogin, client, reload,
         </div>
       </div> : editing ? <>
         <span>{t("teamImpact")}</span>
-        <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")}
-          replaceHintOnError error={team && !validGitLabRef(team) && t("gitLabRefError")}>
-          <Input name="team-ref" required autoComplete="off" maxLength={128} disabled={busy} value={team}
-            onChange={e => setTeam(e.currentTarget.value)} />
-        </FormField>
-        <GitLabPolicy policy={policy} team={team} oauth={app} locked={!!spec.gitLabOAuthRef} onPolicy={setPolicy} onApp={setApp} />
+        <FormField.Group columns={2}>
+          <FormField label={t("gitLabRef")} hint={t("gitLabRefHint")}
+            replaceHintOnError error={team && !validGitLabRef(team) && t("gitLabRefError")}>
+            <Input name="team-ref" required autoComplete="off" maxLength={128} disabled={busy} value={team}
+              onChange={e => setTeam(e.currentTarget.value)} />
+          </FormField>
+          <GitLabPolicy policy={policy} team={team} oauth={app} locked={!!spec.gitLabOAuthRef} onPolicy={setPolicy} onApp={setApp} />
+        </FormField.Group>
         <div className={styles.source}>
           <Button variant="secondary" disabled={busy} onClick={cancel}>{t("cancel")}</Button>
           <Button data-action="save-team" disabled={busy || !valid || notice === "accessChanged"}

@@ -104,6 +104,10 @@ func TestRepositoryDiscoveryUsesFetchOnlyAndRechecksIdentity(t *testing.T) {
 					t.Fatalf("filter or page: %#v", candidates)
 				}
 			}
+			exact := domain.RepositoryLookup{Page: 1, RepositoryPath: spec.RepositoryPath}
+			if got := observer.ReadRepositories(t.Context(), c, exact); got.Status != tc.wantConfirm || !got.Valid(c.Metadata.ID, exact) || tc.wantConfirm == domain.SourceReadable && got.Items[0] != spec {
+				t.Fatalf("exact path: %#v", got)
+			}
 			confirmation := domain.RepositoryLookup{Confirm: &spec}
 			checked := observer.ReadRepositories(t.Context(), c, confirmation)
 			if checked.Status != tc.wantConfirm || !checked.Valid(c.Metadata.ID, confirmation) {

@@ -170,6 +170,31 @@ func TestLogStreamSchemaSupportsExactSelectionAndWholeRun(t *testing.T) {
 	}
 }
 
+func TestRepositorySourceShowsOnlyPublicProductAndIdentity(t *testing.T) {
+	schema := compileDevOpsOpenAPISchema(t, loadDevOpsOpenAPI(t), "RepositorySource")
+	item := map[string]any{"id": "team-git", "name": "checkout"}
+	if schema.Validate(item) == nil {
+		t.Fatal("accepted a missing provider")
+	}
+	for _, provider := range []string{"GIT", "GITLAB"} {
+		item["provider"] = provider
+		if err := schema.Validate(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, field := range []string{"endpointOrigin", "adapterId", "fetchCredentialRef", "projectId"} {
+		item[field] = "internal"
+		if schema.Validate(item) == nil {
+			t.Fatalf("accepted %s in the public directory", field)
+		}
+		delete(item, field)
+	}
+	item["provider"] = "JIRA"
+	if schema.Validate(item) == nil {
+		t.Fatal("accepted a non-repository provider")
+	}
+}
+
 func TestGitLabAuthorizationIsAnExplicitClosedCommand(t *testing.T) {
 	document := loadDevOpsOpenAPI(t)
 	schema := compileDevOpsOpenAPISchema(t, document, "GitLabAccountRequest")

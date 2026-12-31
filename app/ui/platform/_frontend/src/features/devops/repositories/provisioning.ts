@@ -84,11 +84,14 @@ export const namePattern = "[a-z0-9](?:[a-z0-9\\-]{0,61}[a-z0-9])?";
 export const entryPattern = "\\.(/cmd/[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,62})?";
 function conflict(): never { throw new HttpProblem(409, "SETUP_CHANGED"); }
 
+export function validRepositoryPath(path: string) {
+  return typeof path === "string" && path.length <= 257 && !path.includes("..") &&
+    path.includes("/") && path.split("/").every(part => segment.test(part));
+}
+
 export function validBindingSpec(spec: RepositoryBindingSpec) {
   const branch = spec?.trustedDefaultBranch;
-  const path = spec?.repositoryPath;
-  return id(spec?.sourceConnectionId) && id(spec.externalRepositoryId) && typeof path === "string" &&
-    path.length <= 257 && !path.includes("..") && path.includes("/") && path.split("/").every(part => segment.test(part)) &&
+  return id(spec?.sourceConnectionId) && id(spec.externalRepositoryId) && validRepositoryPath(spec.repositoryPath) &&
     typeof branch === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(branch) &&
     !branch.includes("..") && !branch.endsWith(".") &&
     branch.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"));

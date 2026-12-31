@@ -4,20 +4,24 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
-// RepositoryLookup carries one page, one binding or MR confirmation, or an account operation.
+// RepositoryLookup carries one page, an exact path, one binding or MR confirmation, or an account operation.
 // Only the authenticated use case sets the actor. The observer adds the ticket.
 type RepositoryLookup struct {
-	SourceBranch string                        `json:"sourceBranch,omitempty"`
-	MergeRequest uint64                        `json:"mergeRequest,omitempty"`
-	Actor        string                        `json:"actor,omitempty"`
-	Project      devops.ResourceID             `json:"project,omitempty"`
-	Account      *devops.GitLabAccountRequest  `json:"account,omitempty"`
-	Ticket       string                        `json:"-"`
-	Page         uint64                        `json:"page,omitempty"`
-	Confirm      *devops.RepositoryBindingSpec `json:"confirm,omitempty"`
+	RepositoryPath string                        `json:"repositoryPath,omitempty"`
+	SourceBranch   string                        `json:"sourceBranch,omitempty"`
+	MergeRequest   uint64                        `json:"mergeRequest,omitempty"`
+	Actor          string                        `json:"actor,omitempty"`
+	Project        devops.ResourceID             `json:"project,omitempty"`
+	Account        *devops.GitLabAccountRequest  `json:"account,omitempty"`
+	Ticket         string                        `json:"-"`
+	Page           uint64                        `json:"page,omitempty"`
+	Confirm        *devops.RepositoryBindingSpec `json:"confirm,omitempty"`
 }
 
 func (q RepositoryLookup) Valid(connection devops.ResourceID) bool {
+	if q.RepositoryPath != "" && (q.Account != nil || q.Page != 1 || q.Confirm != nil || devops.ValidateRepositoryPath(q.RepositoryPath) != nil) {
+		return false
+	}
 	if q.SourceBranch != "" && (q.MergeRequest != 0 || q.Confirm == nil || q.SourceBranch == q.Confirm.TrustedDefaultBranch || devops.ValidateTrustedDefaultBranch(q.SourceBranch) != nil) {
 		return false
 	}
@@ -85,6 +89,9 @@ func (v RepositoryObservation) Valid(id devops.ResourceID, q RepositoryLookup) b
 	}
 	if q.Confirm != nil {
 		return len(v.Items) == 1 && !v.HasMore && v.Items[0] == *q.Confirm
+	}
+	if q.RepositoryPath != "" && (v.HasMore || len(v.Items) != 1 || q.RepositoryPath != v.Items[0].RepositoryPath) {
+		return false
 	}
 	if len(v.Items) > devops.RepositoryDiscoveryPageSize || v.HasMore && q.Page >= devops.MaxRepositoryPage {
 		return false

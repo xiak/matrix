@@ -124,7 +124,9 @@ func buildDocument() object {
 			"RepositoryBindingSpec":          openapi31.StructType[devopsv1.RepositoryBindingSpec](),
 			"RepositoryBindingStatus":        openapi31.StructType[devopsv1.RepositoryBindingStatus](),
 			"RepositoryBinding":              openapi31.StructType[devopsv1.RepositoryBinding](),
+			"RepositoryAddress":              openapi31.StructType[devopsv1.RepositoryAddress](),
 			"RepositoryCandidates":           openapi31.StructType[devopsv1.RepositoryCandidates](),
+			"RepositorySource":               openapi31.StructType[devopsv1.RepositorySource](),
 			"RepositorySourcePage":           openapi31.StructType[devopsv1.RepositorySourcePage](),
 			"RepositoryBindingPage":          openapi31.StructType[devopsv1.RepositoryBindingPage](),
 			"CreateRepositoryBindingRequest": openapi31.StructType[devopsv1.CreateRepositoryBindingRequest](),
@@ -180,7 +182,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/source-connections":                                     object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
 		"/v1/projects/{projectId}/jira":                                                   object{"post": jiraOperation()},
 		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account": object{"post": gitLabAccountOperation()},
-		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories":   object{"get": repositoryCandidatesOperation()},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories":   object{"get": repositoryCandidatesOperation(), "post": repositoryAddressOperation()},
 		"/v1/projects/{projectId}/repository-bindings":                                    object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
 		"/v1/projects/{projectId}/go-module-usage":                                        object{"get": moduleUsageOperation()},
 		"/v1/projects/{projectId}/check-metrics":                                          object{"get": checkMetricsOperation()},
@@ -917,6 +919,12 @@ func gitLabAccountOperation() object {
 		"requestBody": openapi31.JSONRequestBody("GitLabAccountRequest"), "responses": responses}
 }
 
+func repositoryAddressOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "429", "500", "503")
+	responses["200"] = response("The exact verified repository, as one candidate on page one. No binding is written.", "RepositoryCandidates", nil)
+	return object{"operationId": "resolveRepositoryAddress", "summary": "Verify one path on a matching authorized source. The endpoint is an equality constraint only.", "parameters": []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("sourceConnectionId")}, "requestBody": openapi31.JSONRequestBody("RepositoryAddress"), "responses": responses}
+}
+
 func repositoryCandidatesOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "429", "500", "503")
 	responses["200"] = response("Repositories visible through this connection's read identity. Some entries can be filtered out. Check hasMore even on empty pages.", "RepositoryCandidates", nil)
@@ -926,8 +934,11 @@ func repositoryCandidatesOperation() object {
 func repositoryDirectoryOperation(id, summary, schema string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
 	responses["200"] = response("Resources visible to the caller in ascending ID order.", schema, nil)
-	return object{"operationId": id, "summary": summary,
-		"parameters": []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Last visible ID from this directory in the selected project. Restart on 409."}}, "responses": responses}
+	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Last visible ID from this directory in the selected project. Restart on 409."}}
+	if schema == "RepositorySourcePage" {
+		params = append(params, object{"name": "origin", "in": "query", "schema": object{"type": "string", "maxLength": 512, "pattern": "^https://"}, "description": "Only authorized connections with this exact HTTPS origin. No provider request."})
+	}
+	return object{"operationId": id, "summary": summary, "parameters": params, "responses": responses}
 }
 
 func projectChangesOperation(detail bool) object {
@@ -2146,6 +2157,12 @@ func applySemanticOverlays(schemas object) {
 	candidates["page"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaxRepositoryPage}
 	candidates["sourceConnectionVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
 	schemas["CreateRepositoryBindingRequest"].(object)["properties"].(object)["sourceConnectionVersion"] = object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger, "description": "Confirm this connection version and a fresh remote repository read before creating the binding. Omit only for a pending declarative configuration."}
+	schemas["RepositorySource"].(object)["properties"].(object)["provider"] = object{
+		"type": "string", "enum": []string{devopsv1.RepositoryProviderGit, devopsv1.RepositoryProviderGitLab},
+		"description": "Public product label for an authorized connection. Does not imply account or repository access.",
+	}
+	schemas["RepositorySource"].(object)["properties"].(object)["personal"] = object{"type": "boolean", "const": true, "description": "Present for GitLab connections requiring the current user’s OAuth grant. Does not reveal grant status."}
+	schemas["RepositoryAddress"].(object)["properties"].(object)["provider"] = object{"type": "string", "enum": []string{devopsv1.RepositoryProviderGit, devopsv1.RepositoryProviderGitLab}, "description": "Exact source type. GitLab requires personal authorization."}
 	for _, page := range []string{"RepositorySourcePage", "RepositoryBindingPage"} {
 		fields := schemas[page].(object)["properties"].(object)
 		fields["items"].(object)["maxItems"] = devopsv1.RepositoryDirectoryPageSize

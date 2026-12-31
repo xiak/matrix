@@ -175,9 +175,10 @@ func (transaction *configurationTransaction) LoadRepositoryBinding(
 const bindingSelect = `SELECT id,project_id,source_connection_id,external_repository_id,
         content_digest,resource_version,document FROM delivery.repository_bindings`
 
-func (transaction *configurationTransaction) SourceConnectionIDs(ctx context.Context, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
+func (transaction *configurationTransaction) SourceConnectionIDs(ctx context.Context, lower devopsv1.ResourceID, limit int, origin string) ([]devopsv1.ResourceID, error) {
 	rows, err := transaction.tx.Query(ctx, `SELECT id FROM delivery.source_connections
-        WHERE tenant_id=$1 AND id>=$2 ORDER BY id LIMIT $3`, transaction.tenantID, lower, limit)
+        WHERE tenant_id=$1 AND id>=$2 AND ($4::text='' OR document->'spec'->>'endpointOrigin' IN ($4, $4 || ':443'))
+        ORDER BY id LIMIT $3`, transaction.tenantID, lower, limit, origin)
 	if err != nil {
 		return nil, err
 	}
@@ -185,19 +186,21 @@ func (transaction *configurationTransaction) SourceConnectionIDs(ctx context.Con
 }
 
 // Project pickers must not load connection endpoints or secret references.
-func (transaction *configurationTransaction) LoadSourceLabels(ctx context.Context, ids []devopsv1.ResourceID) ([]devopsv1.WorkspaceResource, error) {
-	rows, err := transaction.tx.Query(ctx, `SELECT id,resource_version,document->'metadata' FROM delivery.source_connections
+func (transaction *configurationTransaction) LoadSourceLabels(ctx context.Context, ids []devopsv1.ResourceID) ([]pipelineconfiguration.SourceLabel, error) {
+	rows, err := transaction.tx.Query(ctx, `SELECT id,resource_version,document->'metadata',document->'spec'->>'adapterId',
+        COALESCE(document->'spec'->>'gitLabAccess'='PERSONAL',false) FROM delivery.source_connections
         WHERE tenant_id=$1 AND id=ANY($2::text[]) ORDER BY id`, transaction.tenantID, ids)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (devopsv1.WorkspaceResource, error) {
-		var id devopsv1.ResourceID
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (pipelineconfiguration.SourceLabel, error) {
+		var id, adapter devopsv1.ResourceID
+		var personal bool
 		var version uint64
 		var document []byte
 		var meta devopsv1.ResourceMetadata
-		var empty devopsv1.WorkspaceResource
-		if err := row.Scan(&id, &version, &document); err != nil {
+		var empty pipelineconfiguration.SourceLabel
+		if err := row.Scan(&id, &version, &document, &adapter, &personal); err != nil {
 			return empty, err
 		}
 		if err := decodeDocument("SourceConnection metadata", document, &meta); err != nil {
@@ -206,7 +209,7 @@ func (transaction *configurationTransaction) LoadSourceLabels(ctx context.Contex
 		if devopsv1.ValidateResourceMetadata(meta) != nil || id != meta.ID || meta.Scope.TenantID != transaction.tenantID || version != meta.ResourceVersion {
 			return empty, errors.New("stored source connection label mismatch")
 		}
-		return devopsv1.WorkspaceResource{ID: id, Name: meta.Name}, nil
+		return pipelineconfiguration.SourceLabel{ID: id, Name: meta.Name, AdapterID: adapter, Personal: personal}, nil
 	})
 }
 

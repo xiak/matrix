@@ -263,7 +263,7 @@ func ValidateRepositoryBindingSpec(value RepositoryBindingSpec) error {
 	return errors.Join(
 		ValidateID("spec.sourceConnectionId", string(value.SourceConnectionID)),
 		ValidateID("spec.externalRepositoryId", string(value.ExternalRepositoryID)),
-		validateRepositoryPath(value.RepositoryPath),
+		ValidateRepositoryPath(value.RepositoryPath),
 		validateTrustedBranch(value.TrustedDefaultBranch),
 	)
 }
@@ -1065,7 +1065,12 @@ func validRepositoryBindingHealthPair(
 	return false
 }
 
-func validateRepositoryPath(value string) error {
+func (a RepositoryAddress) Valid() bool {
+	return (a.Provider == RepositoryProviderGitLab || a.Provider == RepositoryProviderGit && strings.Count(a.RepositoryPath, "/") == 1) &&
+		ValidateEndpointOrigin(a.EndpointOrigin) == nil && ValidateRepositoryPath(a.RepositoryPath) == nil
+}
+
+func ValidateRepositoryPath(value string) error {
 	if validateSafeText("repositoryPath", value, 3, 257) != nil {
 		return errors.New("repositoryPath is invalid")
 	}

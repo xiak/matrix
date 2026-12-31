@@ -11,6 +11,7 @@
   list-style: none;
 }
 .steps ol:where(:has(> li:last-child:nth-child(-n+3))) { max-width: 34rem; }
+.steps[data-full-width] ol { max-width: none; }
 .steps li { display: flex; flex: 1 1 auto; align-items: center; min-width: 0; gap: var(--xiak-spacing-tight); }
 .steps li:not(:last-child)::after { content: ""; flex: 1; min-width: 0.75rem; height: var(--xiak-border-width); background: var(--xiak-color-border-subtle); }
 .steps li:last-child { flex: 0 1 auto; }
@@ -53,6 +54,24 @@
 .steps[data-column] { container-type: normal; }
 .steps[data-column] ol { max-width: none; }
 .steps li[data-complete]::after { background: var(--xiak-color-border-accent); }
+@container (width > 30rem) {
+  .steps[data-full-width] ol { gap: var(--xiak-space-16); }
+  .steps[data-full-width] li { gap: var(--xiak-space-16); }
+  .steps[data-full-width] button {
+    gap: var(--xiak-spacing-default);
+    font-size: var(--xiak-font-size-section-title);
+    font-weight: var(--xiak-font-weight-semibold);
+  }
+  .steps[data-full-width] .marker {
+    width: 1.65rem;
+    height: 1.65rem;
+    font-size: var(--xiak-font-size-control);
+  }
+}
+@container (30rem < width <= 40rem) {
+  .steps[data-full-width] .compact { display: none; }
+  .steps[data-full-width] ol { display: flex; }
+}
 @container (max-width: 40rem) {
   .steps ol { display: none; }
   .compact { display: block; }

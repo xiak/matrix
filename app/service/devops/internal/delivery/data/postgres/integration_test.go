@@ -3317,8 +3317,15 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			},
 		}
 		choices, err := usecase.ListRepositorySources(ctx, query)
-		if err != nil || choices.NextAfter != "" || choices.ProjectID != projectID || len(choices.Items) != 1 || choices.Items[0] != (devopsv1.WorkspaceResource{ID: otherID, Name: string(otherID)}) {
+		if err != nil || choices.NextAfter != "" || choices.ProjectID != projectID || len(choices.Items) != 1 || choices.Items[0] != (devopsv1.RepositorySource{ID: otherID, Name: string(otherID), Provider: "GIT"}) {
 			t.Fatalf("new source missing before first binding: %v %+v", err, choices.Items)
+		}
+		filtered := query
+		for origin, want := range map[string]int{"https://git-b.example.com": 1, "https://git-b.example.com:443": 1, "https://git-b.example.com:123": 0, "https://no-match.example": 0} {
+			filtered.Origin = origin
+			if visible, err := usecase.ListRepositorySources(ctx, filtered); err != nil || len(visible.Items) != want || want == 1 && visible.Items[0] != choices.Items[0] {
+				t.Fatalf("origin %s: %v %+v", origin, err, visible)
+			}
 		}
 		bind := func(id, source, external devopsv1.ResourceID, path string) (devopsv1.RepositoryBinding, error) {
 			req := bindingRequest(id, projectID, source, path)
@@ -6050,7 +6057,7 @@ func assertBuildWorkerAuthorityAndHeartbeat(
 
 func assertRepositoryDiscoveryQueue(t *testing.T, ctx context.Context, api *devopspostgres.ControlPlaneRepository, worker *devopspostgres.SourceObservationRepository, connection devopsv1.SourceConnection) {
 	t.Helper()
-	request := domain.RepositoryLookup{Page: 1}
+	request := domain.RepositoryLookup{Page: 1, RepositoryPath: "matrix/service"}
 	other := connection
 	other.Metadata.Scope.TenantID = "other-tenant"
 	stale := connection
@@ -6557,6 +6564,22 @@ func testGitLabTicketAccess(t *testing.T, ctx context.Context, configuration *pi
 	}
 	c := created.Value
 	tenant := c.Metadata.Scope.TenantID
+	// Directory labels are available before either member grants personal access.
+	const project devopsv1.ResourceID = "project-integration"
+	sources, err := configuration.ListRepositorySources(ctx, pipelineconfiguration.RepositoryDirectoryQuery{
+		ProjectID:   project,
+		ProjectRead: auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project),
+		Directory:   auth(iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, project),
+		Authorize: func(action iamv1.Action, kind iamv1.ResourceKind, key devopsv1.ResourceID) (port.Authorization, error) {
+			if kind == iamv1.ResourceDevOpsProject && key == project || kind == iamv1.ResourceSourceConnection && key == id {
+				return auth(action, kind, key), nil
+			}
+			return port.Authorization{}, port.ErrPermissionDenied
+		},
+	})
+	if err != nil || len(sources.Items) != 1 || sources.Items[0] != (devopsv1.RepositorySource{ID: id, Name: c.Metadata.Name, Provider: "GITLAB", Personal: true}) {
+		t.Fatalf("GitLab source missing before account authorization: %v, %v", sources.Items, err)
+	}
 	for index, actor := range []string{"alice", "bob", "alice"} {
 		q := domain.RepositoryLookup{Actor: actor, Project: "project-integration", Account: &devopsv1.GitLabAccountRequest{Action: "STATUS"}}
 		limit, stop := context.WithTimeout(ctx, 3*time.Second)
