@@ -8,13 +8,19 @@ import { isUTCInstant } from "./releaseImpact";
 import { validLimits, type PlanPolicy } from "./planPolicy";
 
 export type RequirementSummary = {
+  taskStartVersion?: number;
   id: string; title: string; release: string; plannedAt: string; state: RequirementState; version: number; updatedAt: string;
 };
 export type RequirementContent = Pick<RequirementSummary, "title" | "release" | "plannedAt"> & {
   jira?: JiraRevision; design: string; criteria: string; risk: typeof risks[number]; changes: ChangeReference[];
 };
 type ProjectScope = { scope: { tenantId: string }; projectId: string };
+export type TaskGate = {
+  requirementVersion: number; status: "READY" | "BLOCKED" | "STALE"; digest: string;
+  total: number; merged: number; untested: number; pending: number; returned: number; passed: number; openDefects: number;
+};
 export type Requirement = ProjectScope & RequirementSummary & RequirementContent & {
+  taskGate?: TaskGate;
   owner: string; actor: string; action: Decision | "SAVE"; reason?: string; actors?: { id: string; username: string }[];
 };
 export type RequirementPage = ProjectScope & { items: RequirementSummary[]; nextAfter?: string };
@@ -87,7 +93,7 @@ export type ReleaseIntegration = ProjectScope & {
 };
 export type RequirementCommand = { expectedVersion: number } & (
   | ({ action: "SAVE" } & RequirementContent)
-  | { action: Decision; reason: string }
+  | { action: Decision; reason: string; taskDigest?: string }
 );
 const cursor = /^[a-z0-9][a-z0-9-]{0,47}\.[a-f0-9]{64}$/;
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
@@ -96,6 +102,8 @@ function reject(): never { throw new Error("INVALID_PROJECT_REQUIREMENT"); }
 
 function checkSummary(row: RequirementSummary) {
   if (!row || !validRequirementId(row.id) || !positive(row.version) ||
+      (row.taskStartVersion !== undefined && (!positive(row.taskStartVersion) ||
+        row.taskStartVersion >= row.version || row.version - row.taskStartVersion > 5)) ||
       typeof row.state !== "string" || !Object.hasOwn(decisions, row.state) ||
       !validText("title", row.title) || !validText("release", row.release) ||
       typeof row.plannedAt !== "string" || planTime(row.plannedAt.slice(0, -1)) !== row.plannedAt ||
@@ -593,10 +601,25 @@ export function requirementsClient(tenant: string, project: string, credential: 
   function scoped(value: ProjectScope) {
     return value?.scope?.tenantId === tenant && value.projectId === project;
   }
+  function verifyGate(item: Requirement, gate: TaskGate) {
+    const accepted = item.state === "ACCEPTED";
+    if (!gate || !digest(gate.digest) || !positive(gate.requirementVersion) ||
+        gate.requirementVersion !== item.version - Number(accepted) ||
+        !["DRAFT", "REVIEWED", "DEFECT", "ACCEPTED"].includes(item.state) ||
+        (accepted && gate.status !== "READY")) reject();
+    const { total, merged, pending, passed, returned, untested, openDefects } = gate;
+    const counts = [total, merged, pending, passed, returned, untested, openDefects];
+    const tested = untested + pending + passed + returned;
+    if (counts.some(n => !Number.isSafeInteger(n) || n < 0) || merged > total ||
+        tested > merged || merged - tested > openDefects || openDefects > total - passed ||
+        gate.status !== (!total ? "STALE" : passed === total ? "READY" : "BLOCKED")) reject();
+  }
   function detail(item: Requirement, id: string, version?: number) {
     if (!scoped(item) || item.id !== id || (version !== undefined && version !== item.version)) reject();
     checkSummary(item);
     checkContent(item);
+    if (item.taskStartVersion !== undefined && !item.changes.length) reject();
+    if (item.taskGate !== undefined) verifyGate(item, item.taskGate);
     if (!principal(item.owner) || !principal(item.actor) || typeof item.action !== "string" ||
         !Object.hasOwn(outcome, item.action) || outcome[item.action] !== item.state ||
         (item.action === "SAVE" ? item.reason !== undefined || item.owner !== item.actor :
@@ -810,12 +833,14 @@ export function requirementsClient(tenant: string, project: string, credential: 
         if (!validText("title", command.title) || !validText("release", command.release) ||
             planTime(command.plannedAt.slice(0, -1)) !== command.plannedAt) reject();
       } else if (!positive(command.expectedVersion) || !validText("reason", command.reason)) reject();
+      if ("taskDigest" in command && (command.action !== "ACCEPT" || !digest(command.taskDigest ?? ""))) reject();
       const { status, body } = await requestJSONResponse<Requirement>(root + "/" + id, {
         method: "POST", signal, headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
         body: JSON.stringify(command)
       });
       if (status !== 200 || body.action !== command.action) reject();
       const item = detail(body, id, command.expectedVersion + 1);
+      if (command.action === "ACCEPT" && item.taskGate?.digest !== command.taskDigest) reject();
       if (command.action === "SAVE" ? !sameRevision(item.jira, command.jira) || item.changes.length !== command.changes.length ||
           command.changes.some((ref) => !item.changes.some((c) => c.pipelineId === ref.pipelineId &&
             c.runId === ref.runId && c.inputDigest === ref.inputDigest)) : item.reason !== command.reason) reject();

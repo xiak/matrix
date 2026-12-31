@@ -97,22 +97,24 @@ type PlanCheckResult struct {
 	Scope   devops.ResourceScope `json:"scope"`
 	Project devops.ResourceID    `json:"projectId"`
 	ReleasePlan
-	Policy      PlanPolicy       `json:"policy"`
-	Status      string           `json:"status"`
-	Checks      []PlanTaskResult `json:"checks"`
-	InputDigest string           `json:"inputDigest,omitempty"`
+	Policy       PlanPolicy       `json:"policy"`
+	Status       string           `json:"status"`
+	Checks       []PlanTaskResult `json:"checks"`
+	TaskBlockers []string         `json:"taskBlockers,omitempty"`
+	InputDigest  string           `json:"inputDigest,omitempty"`
 }
 
-func (p ReleasePlan) checkDigest(policy string, tasks []devops.TaskVersion, team []TeamTaskRef) string {
+func (p ReleasePlan) checkDigest(policy string, tasks []devops.TaskVersion, team []TeamTaskRef, taskDigest string) string {
 	// Policy digest binds tenant, project, active revision and limits. The
 	// ordered requirement revisions are immutable within that same scope.
 	raw, _ := json.Marshal(struct {
-		Schema    string
-		Policy    string
-		Plan      ReleasePlan
-		Tasks     []devops.TaskVersion
-		TeamTasks []TeamTaskRef `json:",omitempty"`
-	}{"release-plan-check/v1", policy, p, tasks, team})
+		Schema     string
+		Policy     string
+		Plan       ReleasePlan
+		Tasks      []devops.TaskVersion
+		TeamTasks  []TeamTaskRef `json:",omitempty"`
+		TaskDigest string        `json:",omitempty"`
+	}{"release-plan-check/v1", policy, p, tasks, team, taskDigest})
 	return ContentDigest(raw)
 }
 
@@ -162,13 +164,19 @@ func (q PlanCheckRequest) Check(tenant devops.TenantID, project devops.ResourceI
 		if r.Scope != out.Scope || r.Project != project || r.Release != q.Release || r.PlannedAt.IsZero() {
 			return PlanCheckResult{}, ErrPublicationDenied
 		}
+		if !r.TaskGate.Allows(r.Version) {
+			out.TaskBlockers = append(out.TaskBlockers, r.ID)
+		}
 		out.Requirements = append(out.Requirements, PlannedRequirement{ID: r.ID, Version: r.Version})
 	}
 	if !out.ReleasePlan.valid() {
 		return PlanCheckResult{}, ErrPublicationDenied
 	}
-	out.InputDigest = out.ReleasePlan.checkDigest(policy.Digest, q.Tasks, q.TeamTasks)
+	out.InputDigest = out.ReleasePlan.checkDigest(policy.Digest, q.Tasks, q.TeamTasks, PlanTaskDigest(heads))
 	out.Status = "PASSED"
+	if len(out.TaskBlockers) > 0 {
+		out.Status = "BLOCKED"
+	}
 	evaluate := func(check PlanTaskResult, minimum int) {
 		check.Status = "PASSED"
 		check.FailedIDs = []string{}

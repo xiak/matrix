@@ -33,7 +33,7 @@ export type ReleaseFlow = {
   author?: string; activatedBy?: string; startedBy?: string; approvedBy?: string;
   actors?: { id: string; username: string }[];
   reason?: string; digest?: string; expiresAt?: string;
-  plan?: ReleasePlan; planStatus?: PlanStatus; planChecks?: PlanNodeResult[];
+  taskDigest?: string; plan?: ReleasePlan; planStatus?: PlanStatus; planChecks?: PlanNodeResult[];
   inventoryCheck?: InventoryCheck;
   candidates: Candidate[]; steps: { nodeId: string; state: typeof progress[number] }[];
 };
@@ -192,6 +192,7 @@ function validate(flow: ReleaseFlow, project: string) {
           typeof actor.username !== "string" || !/^[a-z][a-z0-9._-]{2,63}$/.test(actor.username)) reject();
     }
   }
+  if (flow.taskDigest !== undefined && (!flow.plan || !digest(flow.taskDigest))) reject();
   if (graph?.planRequired && state !== "EMPTY" && state !== "DRAFT" && state !== "ARMED") {
     if (!flow.plan || !validPlan(flow.plan) || !flow.planStatus || !planStatuses.includes(flow.planStatus)) reject();
   } else if (flow.plan !== undefined || flow.planStatus !== undefined) reject();

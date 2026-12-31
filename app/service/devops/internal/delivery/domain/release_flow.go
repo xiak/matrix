@@ -251,13 +251,29 @@ func (p ReleasePlan) valid() bool {
 	return true
 }
 
+// PlanTaskDigest seals the task evidence for every tracked member in the
+// same order as the complete, version-pinned release plan.
+func PlanTaskDigest(heads []Requirement) string {
+	var receipts []string
+	for _, r := range heads {
+		if r.TaskGate != nil {
+			receipts = append(receipts, r.TaskGate.Digest)
+		}
+	}
+	if len(receipts) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(receipts)
+	return ContentDigest(b)
+}
+
 func (p ReleasePlan) Current(tenant devops.TenantID, project devops.ResourceID, heads []Requirement, checks ...ReleasePlanCheck) bool {
 	if !p.valid() || len(p.Requirements) != len(heads) {
 		return false
 	}
 	for i, r := range heads {
 		if r.Scope.TenantID != tenant || r.Project != project || r.Release != p.Release || !p.meets(planReview, r) ||
-			r.ID != p.Requirements[i].ID || r.Version != p.Requirements[i].Version ||
+			r.ID != p.Requirements[i].ID || r.Version != p.Requirements[i].Version || !r.TaskGate.Allows(r.Version) ||
 			!p.meets(planWindow, r) || !p.meets(planChanges, r) {
 			return false
 		}
@@ -353,7 +369,7 @@ func (f ReleaseFlow) ValidPlanChecks(tenant devops.TenantID) bool {
 	if len(f.PlanChecks) != len(refs) || f.Plan == nil || !f.Plan.valid() || f.PlanPolicy == nil || !f.PlanPolicy.ValidFor(tenant, f.Project) {
 		return false
 	}
-	expected := f.Plan.checkDigest(f.PlanPolicy.Digest, PlanTaskVersions(), refs)
+	expected := f.Plan.checkDigest(f.PlanPolicy.Digest, PlanTaskVersions(), refs, f.TaskDigest)
 	count := len(f.Graph.Pipelines())
 	idx := 0
 	for _, n := range f.Graph.Nodes {
@@ -494,6 +510,7 @@ type ReleaseMember struct {
 }
 
 type ReleaseFlow struct {
+	TaskDigest string `json:"taskDigest,omitempty"`
 	// Loaded from the append-only project policy and review receipt. Neither
 	// belongs in the signed candidate set or a client-supplied document.
 	Enforced       bool               `json:"-"`
@@ -700,6 +717,9 @@ func (f ReleaseFlow) FrozenBatchMatches(tenant devops.TenantID) bool {
 		return false
 	}
 	// Existing signed batches without a project policy keep their original digest.
+	if f.TaskDigest != "" && (f.Plan == nil || devops.ValidateDigest("taskDigest", f.TaskDigest) != nil) {
+		return false
+	}
 	if f.PlanPolicy != nil && (f.Plan == nil || !f.PlanPolicy.ValidFor(tenant, f.Project) ||
 		!f.PlanPolicy.Limits.Allows(len(f.Plan.Requirements), f.Plan.OpensAt, f.Plan.ClosesAt)) {
 		return false
@@ -844,6 +864,7 @@ func (f ReleaseFlow) Apply(tenant devops.TenantID, actor devops.SubjectRef, c Re
 			f.PlanPolicy = &policy
 			p.Requirements = slices.Clone(p.Requirements)
 			f.Plan, f.PlanVerified = &p, true
+			f.TaskDigest = PlanTaskDigest(heads)
 			if err := f.runPlanChecks(tenant, heads, tasks); err != nil {
 				return fail(err)
 			}

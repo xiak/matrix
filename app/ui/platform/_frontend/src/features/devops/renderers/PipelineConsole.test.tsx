@@ -5088,6 +5088,14 @@ it("never offers a foreign team task or an unapproved version for execution", as
   expect(f.mock.calls).toHaveLength(5);
 });
 
+it("reports unresolved task evidence even when the selected plan predicate passed", async () => {
+  await visitCheck([Response.json({ ...precheck, status: "BLOCKED", taskBlockers: ["winter"] })]);
+  runCheck();
+  await waitFor(() => expect(planResult()?.dataset.planCheck).toBe("BLOCKED"));
+  expect(planResult()?.querySelector("[data-task-blocker]")?.textContent).toBe("winter");
+  expect(planResult()?.querySelector("[data-check-status]")?.getAttribute("data-check-status")).toBe("PASSED");
+});
+
 it("runs only the selected plan checks, returning verified blockers and versions without Git or release commands", async () => {
   const blocked = { ...precheck, status: "BLOCKED",
     checks: [taskResult("PLAN_REVIEW", ["winter"]), taskResult("PLAN_WINDOW"), taskResult("PLAN_CHANGES", ["free-shipping", "winter"])] };

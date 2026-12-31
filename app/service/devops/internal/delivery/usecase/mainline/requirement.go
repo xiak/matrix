@@ -301,9 +301,30 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 			}
 			verified[link] = true
 		}
+		// Resolve the entire project, not the caller's personal task page. The
+		// accepting write and the signed deployment check share this snapshot.
+		assess := func(row *domain.Requirement) error {
+			if row.State == "ACCEPTED" || row.State == "DEFERRED" || row.State == "RETURNED" {
+				return nil
+			}
+			heads := []domain.Requirement{*row}
+			if err := tx.AssessRequirementTasks(ctx, project, heads); err != nil {
+				return err
+			}
+			row.TaskGate = heads[0].TaskGate
+			return nil
+		}
 		if c == nil || prior.KeyDigest != "" {
 			result = current
+			if c == nil && version == 0 {
+				return assess(&result.Item)
+			}
 			return nil
+		}
+		if c.Action == "ACCEPT" {
+			if err := assess(&current.Item); err != nil {
+				return err
+			}
 		}
 		next, e := current.Item.Apply(a.Subject, *c, now)
 		if e != nil {
@@ -319,7 +340,10 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 				return e
 			}
 		}
-		return tx.SaveRequirement(ctx, result)
+		if err := tx.SaveRequirement(ctx, result); err != nil {
+			return err
+		}
+		return assess(&result.Item)
 	})
 	if err != nil {
 		return empty, err

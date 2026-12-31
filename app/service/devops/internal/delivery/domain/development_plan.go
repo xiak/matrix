@@ -108,15 +108,15 @@ func (p *DevelopmentPlan) Apply(c DevelopmentCommand, keyDigest string) error {
 	return nil
 }
 
-func (p DevelopmentPlan) CheckSelection(c DevelopmentCommand) error {
+func (p DevelopmentPlan) CheckSelection(c DevelopmentCommand, head Requirement) error {
 	if c.Requirement == "" {
 		return nil
 	}
-	if c.PlanVersion != nil && *c.PlanVersion != p.Version {
+	if !head.IncludesTaskRevision(c.RequirementVersion) || c.PlanVersion != nil && *c.PlanVersion != p.Version {
 		return ErrFlowConflict
 	}
 	for _, a := range p.Requirements {
-		if a.Requirement == c.Requirement && (a.Revision != c.RequirementVersion || c.PlanVersion == nil) {
+		if a.Requirement == c.Requirement && (!head.IncludesTaskRevision(a.Revision) || c.PlanVersion == nil) {
 			return ErrFlowConflict
 		}
 	}

@@ -12,6 +12,10 @@ BEGIN
         RAISE EXCEPTION 'delivery schema ownership is invalid';
     END IF;
 
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_index WHERE indrelid=to_regclass('delivery.development_tasks')
+        AND indexrelid=to_regclass('delivery.development_requirement_tasks') AND indisvalid AND indisready) THEN
+        RAISE EXCEPTION 'requirement task lookup unavailable';
+    END IF;
     IF (SELECT count(*) FROM pg_catalog.pg_index
         WHERE indrelid=to_regclass('delivery.development_tasks') AND indisvalid AND indisunique AND indisready
           AND indexrelid IN (to_regclass('delivery.development_repair_predecessor'),to_regclass('delivery.development_repair_round'))) <> 2 THEN

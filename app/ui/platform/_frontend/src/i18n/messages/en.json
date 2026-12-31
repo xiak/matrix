@@ -1498,6 +1498,7 @@
     "uncertain": "Result unknown. Reload the draft and check dependencies and the active revision."
   },
   "TaskMarket": {
+    "taskBlockers": "These requirements still have outstanding task checks",
     "back": "Back to task market",
     "search": "Task name or ID",
     "REVIEWED_SCRIPT": "Reviewed shell script",
@@ -1926,6 +1927,25 @@
     "unconfirmed": "Save acknowledged. Refresh to verify the active version."
   },
   "Requirements": {
+    "tasks": {
+      "title": "Task checks",
+      "snapshot": "Task checks at acceptance",
+      "READY": "Tests passed",
+      "STALE": "Link tasks",
+      "BLOCKED": "Action needed",
+      "merged": "Merged {count}/{total}",
+      "passed": "Tests passed {count}/{total}",
+      "defects": "Open defects {count}",
+      "unmerged": "Awaiting merge {count}",
+      "untested": "Awaiting handoff {count}",
+      "pending": "Awaiting tests {count}",
+      "returned": "Returned {count}",
+      "relink": "The requirement changed. Link tasks to the current version. Previous test results remain available for reference.",
+      "retest": "An independent tester must verify the merged fix.",
+      "link": "Link the delivered changes before business acceptance.",
+      "sign": "Business acceptance also verifies the deployment receipt for each change.",
+      "sealed": "Accepted with task checks and deployment receipts for requirement v{version}."
+    },
     "baseline": {
       "history": "Historical baseline",
       "duty": "Duty record",

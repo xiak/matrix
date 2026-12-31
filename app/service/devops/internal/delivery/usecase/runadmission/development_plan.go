@@ -97,7 +97,7 @@ func (s *Development) Plan(ctx context.Context, p devops.ResourceID, a port.Auth
 			if e != nil {
 				return e
 			}
-			if latest != cmd.RequirementVersion {
+			if latest.Version != cmd.RequirementVersion {
 				return domain.ErrFlowConflict
 			}
 		}

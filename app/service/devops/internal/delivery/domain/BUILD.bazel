@@ -29,6 +29,7 @@ matrix_go_library(
         "release_template.go",
         "repository_discovery.go",
         "requirement.go",
+        "requirement_tasks.go",
         "run_lifecycle.go",
         "run_timing.go",
         "software_release.go",

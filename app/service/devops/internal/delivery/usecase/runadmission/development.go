@@ -32,7 +32,7 @@ type developmentTransaction interface {
 	AppendTaskMerge(context.Context, domain.DevelopmentTask, domain.TaskMerge) error
 	DevelopmentRecords(context.Context, domain.DevelopmentRoute, string) ([]DevelopmentRecord, error)
 	AppendDevelopment(context.Context, DevelopmentRecord, string) error
-	DevelopmentRequirement(context.Context, domain.DevelopmentRoute, string) (uint64, error)
+	DevelopmentRequirement(context.Context, domain.DevelopmentRoute, string) (domain.Requirement, error)
 }
 type DevelopmentGit interface {
 	Merged(context.Context, devops.SourceConnection, domain.DevelopmentTask) (*domain.TaskMerge, error)
@@ -482,12 +482,16 @@ func (s *Development) transition(ctx context.Context, x developmentAccess, cmd d
 				if e != nil {
 					return e
 				}
-				if e = plan.CheckSelection(cmd); e != nil {
+				head, e := t.DevelopmentRequirement(ctx, r, cmd.Requirement)
+				if e != nil {
 					return e
 				}
-				revision, err = t.DevelopmentRequirement(ctx, r, cmd.Requirement)
-				if err != nil {
-					return err
+				if e = plan.CheckSelection(cmd, head); e != nil {
+					return e
+				}
+				revision = head.Version
+				if cmd.FixFor != "" && head.IncludesTaskRevision(failure.Task.RequirementVersion) {
+					revision = failure.Task.RequirementVersion
 				}
 			}
 			if cmd.RequirementVersion != revision {
@@ -531,7 +535,7 @@ func (s *Development) transition(ctx context.Context, x developmentAccess, cmd d
 				if e != nil {
 					return e
 				}
-				if rev != d.RequirementVersion {
+				if !rev.IncludesTaskRevision(d.RequirementVersion) {
 					return domain.ErrFlowConflict
 				}
 			}

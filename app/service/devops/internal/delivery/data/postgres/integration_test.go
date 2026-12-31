@@ -3227,6 +3227,106 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if result, e := accept("quote"); e != nil || result.State != "ACCEPTED" || result.Version != 3 {
 				t.Fatal("signed approval", e)
 			}
+
+			t.Run("tracked work pins task tests and still requires the signed deployment", func(t *testing.T) {
+				const id = "quote-tested"
+				empty := draft
+				empty.Changes = []domain.RequirementChange{}
+				if _, e := recordRequirement(editor, id, "create", empty); e != nil {
+					t.Fatal(e)
+				}
+				// Persist a test fixture at the admission boundary before design approval.
+				add := func(owner string) {
+					t.Helper()
+					err := repository.WithinAdmissionTransaction(ctx, r.Scope.TenantID, func(ctx context.Context, tx runadmission.Transaction) error {
+						events := tx.(interface {
+							runadmission.WorkflowTransaction
+							AppendDevelopment(context.Context, runadmission.DevelopmentRecord, string) error
+							AppendTaskMerge(context.Context, domain.DevelopmentTask, domain.TaskMerge) error
+							AppendTaskTest(context.Context, domain.DevelopmentTask, domain.TaskTestEvent, string, string) error
+						})
+						now, e := events.TransactionTime(ctx)
+						if e != nil {
+							return e
+						}
+						hash := func(label string) string { return domain.ContentDigest([]byte(owner + "-quote-" + label)) }
+						taskID := "task-" + hash("task")[7:39]
+						task := domain.DevelopmentTask{DevelopmentRoute: domain.DevelopmentRoute{Tenant: r.Scope.TenantID, Project: projectID, Owner: owner, Source: "external", Repository: "151", Workflow: "flow-" + hash("flow")[7:39], Digest: hash("flow")},
+							ID: taskID, Title: "Validate quote", Requirement: id, RequirementVersion: 1, Binding: r.Input.RepositoryBindingID, BindingDigest: r.Input.RepositoryBindingDigest, SourceDigest: hash("source"),
+							Path: "shop/repo", Target: "main", Branch: "feat/devops-candidates/" + taskID, Version: 1, State: domain.TaskTodo, Updated: now}
+						save := func() error {
+							key := hash(task.State)
+							return events.AppendDevelopment(ctx, runadmission.DevelopmentRecord{Task: task, Key: key, Request: key}, "fixture")
+						}
+						if e = save(); e != nil {
+							return e
+						}
+						base, head := hash("base")[7:47], hash("head")[7:47]
+						for i, tip := range []string{base, base, head, head} {
+							var mr uint64
+							if i == 3 {
+								mr = 23
+							}
+							if task, e = task.Advance(tip, base, mr, now); e != nil {
+								return e
+							}
+							if e = save(); e != nil {
+								return e
+							}
+						}
+						m := domain.TaskMerge{MR: task.MR, Head: head, Commit: hash("commit")[7:47], MergedAt: now}
+						if e = events.AppendTaskMerge(ctx, task, m); e != nil {
+							return e
+						}
+						for i, who := range []string{owner, "quote-qa"} {
+							action := []string{"REQUEST", "PASS"}[i]
+							event := domain.TaskTestEvent{TaskTestCommand: domain.TaskTestCommand{Action: action, ID: task.ID, Requirement: id, Revision: 1, Expected: uint64(i), Reviewer: "quote-qa", Commit: m.Commit, Note: "quote criteria"}, Actor: who, At: now}
+							if e = events.AppendTaskTest(ctx, task, event, hash(action), "fixture"); e != nil {
+								return e
+							}
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				add("quote-dev")
+				review, e := recordRequirement(reviewer, id, "review", act("APPROVE", 1))
+				if e != nil || review.TaskGate == nil || !review.TaskGate.Allows(2) || review.TaskGate.Total != 1 {
+					t.Fatal("lost tasks on approval", review.TaskGate, e)
+				}
+				link := draft
+				link.Expected = &review.Version
+				linked, e := recordRequirement(editor, id, "attach", link)
+				if e != nil || linked.State != "DRAFT" || linked.TaskStartVersion != 1 || linked.TaskGate == nil || !linked.TaskGate.Allows(3) {
+					t.Fatal("first link lost original work", linked.TaskGate, e)
+				}
+				review, e = recordRequirement(reviewer, id, "rereview", act("APPROVE", 3))
+				if e != nil || review.TaskGate == nil || !review.TaskGate.Allows(4) {
+					t.Fatal("missing linked work", review.TaskGate, e)
+				}
+				sign := act("ACCEPT", 4)
+				if _, e := recordRequirement(reviewer, id, "accept-empty", sign); !errors.Is(e, domain.ErrRequirementConflict) {
+					t.Fatal("unsigned tasks", e)
+				}
+				sign.TaskDigest = review.TaskGate.Digest
+				add("quote-second")
+				if _, e := recordRequirement(reviewer, id, "accept-old", sign); !errors.Is(e, domain.ErrRequirementConflict) {
+					t.Fatal("ignored a second owner", e)
+				}
+				current, e := ledger.Requirement(ctx, "", projectID, id, 0, reviewer, nil, "", permit(reviewer))
+				if e != nil || current.TaskGate == nil || current.TaskGate.Total != 2 || !current.TaskGate.Allows(4) {
+					t.Fatal(current.TaskGate, e)
+				}
+				sign.TaskDigest = current.TaskGate.Digest
+				for range 2 {
+					signed, e := recordRequirement(reviewer, id, "confirm", sign)
+					if e != nil || signed.State != "ACCEPTED" || signed.TaskGate == nil || *signed.TaskGate != *current.TaskGate {
+						t.Fatal("acceptance replay", signed.TaskGate, e)
+					}
+				}
+			})
 			var raw []byte
 			if err := admin.QueryRow(ctx, `SELECT acceptance FROM delivery.requirement_revisions WHERE tenant_id=$1 AND project_id=$2 AND requirement_id='quote' AND version=3`, editor.TenantID, projectID).Scan(&raw); err != nil {
 				t.Fatal(err)
@@ -4567,6 +4667,18 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if err != nil || d.Version != 1 || d.Requirement != "address" {
 			t.Fatal("create", d, err)
 		}
+
+		gate := func() *domain.TaskGate {
+			t.Helper()
+			row, e := ledger.Requirement(ctx, "", project, "address", 0, actor, nil, "", permit)
+			if e != nil || row.TaskGate == nil {
+				t.Fatal("missing task evidence", e)
+			}
+			return row.TaskGate
+		}
+		if g := gate(); g.Status != "BLOCKED" || g.Merged != 0 || g.Total != 1 {
+			t.Fatal(g)
+		}
 		if duplicate, err := tasks.Change(ctx, project, actor, create, "task-new", permit); err != nil || duplicate != d {
 			t.Fatal("replay", err)
 		}
@@ -4683,6 +4795,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			t.Fatal(e)
 		}
 		handoff := domain.TaskTestCommand{Action: "REQUEST", ID: review.ID, Requirement: "address", Revision: 1, Commit: get().Merge.Commit, Reviewer: peer.Owner, Note: "Check alternate shipping address"}
+		if g := gate(); g.Untested != 1 || g.Merged != 1 {
+			t.Fatal(g)
+		}
 		if p, e := qa.Read(ctx, project, actor, review.ID, permit); e != nil || len(p.Reviewers) != 1 || p.Reviewers[0] != peer.Owner || p.Items[0].TestStatus != "AVAILABLE" || p.Items[0].Tests.Criteria != "check address" {
 			t.Fatal("testing eligibility", e)
 		}
@@ -4713,6 +4828,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if _, e := qa.Tests(ctx, project, another, "", refused); !errors.Is(e, port.ErrPermissionDenied) {
 			t.Fatal("revoked review grant", e)
 		}
+		if g := gate(); g.Pending != 1 || g.Passed != 0 {
+			t.Fatal(g)
+		}
 		if p, e := qa.Tests(ctx, project, another, "", asPeer); e != nil || len(p.Items) != 1 || p.Items[0].TestStatus != "PENDING" || p.Items[0].ID != review.ID || !p.Testing {
 			t.Fatal("inbox scope", e)
 		}
@@ -4729,6 +4847,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		if duplicate, e := qa.Test(ctx, project, actor, handoff, "test", permit); e != nil || duplicate.Event != first.Event {
 			t.Fatal("lost request receipt", e)
+		}
+		if g := gate(); g.Returned != 1 || g.OpenDefects != 0 {
+			t.Fatal(g)
 		}
 		if p, e := qa.Read(ctx, project, actor, review.ID, permit); e != nil || p.Items[0].TestStatus != "RETURNED" || p.Items[0].Tests.Events[1].Note != decision.Note {
 			t.Fatal("return not visible", e)
@@ -4751,6 +4872,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		a1, a2 := <-verdicts, <-verdicts
 		if !(a1 == nil && errors.Is(a2, domain.ErrFlowConflict) || a2 == nil && errors.Is(a1, domain.ErrFlowConflict)) {
 			t.Fatal("duplicate verdict", a1, a2)
+		}
+		if g := gate(); g.Passed != 1 || g.OpenDefects != 0 {
+			t.Fatal(g)
 		}
 		if p, e := restart().Read(ctx, project, actor, review.ID, permit); e != nil || p.Items[0].TestStatus != "PASSED" || len(p.Items[0].Tests.Events) != 4 || p.Items[0].Instance != running.Instance {
 			t.Fatal("verdict after restart", e)
@@ -4974,6 +5098,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			if _, e := service.Test(ctx, project, who, request, "bypass-"+candidate.ID, grant); !errors.Is(e, domain.ErrFlowConflict) {
 				t.Fatal("retested defective SHA", e)
 			}
+			if g := gate(); g.OpenDefects != 1 || g.Status != "BLOCKED" {
+				t.Fatal(g)
+			}
 			origin := read(actor, permit, original.ID)
 			if origin.Defect == nil || origin.Defect.Status != "OPEN" || origin.Defect.Round != uint64(i) || origin.Defect.ID != original.ID {
 				t.Fatal("lost open defect", origin.Defect)
@@ -5027,10 +5154,16 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			t.Fatal("unexpected access to second repair", v.Defect)
 		}
 
+		if g := gate(); g.OpenDefects != 0 || g.Passed < 2 {
+			t.Fatal(g)
+		}
 		req.Expected = &v1
 		req.Criteria = "New criteria"
 		if _, e := ledger.Requirement(ctx, "", project, "address", 0, actor, &req, "next-revision", permit); e != nil {
 			t.Fatal("new revision", e)
+		}
+		if g := gate(); g.Status != "STALE" || g.Total != 0 || g.Revision != 2 {
+			t.Fatal(g)
 		}
 		if v := read(actor, permit, original.ID); v.Defect.Status != "STALE" {
 			t.Fatal("outdated defect")

@@ -1425,6 +1425,9 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 			r.heads[1].Scope.TenantID = "other"
 			apply(step.command, domain.ErrFlowConflict)
 			r.heads[1].Scope.TenantID = viewer.TenantID
+			r.heads[0].TaskGate = &domain.TaskGate{Revision: 2, Status: "BLOCKED", Total: 1, Merged: 1, OpenDefects: 1, Digest: domain.ContentDigest([]byte("defect"))}
+			apply(step.command, domain.ErrFlowConflict)
+			r.heads[0].TaskGate = &domain.TaskGate{Revision: 2, Status: "READY", Total: 1, Merged: 1, Passed: 1, Digest: domain.ContentDigest([]byte("retested"))}
 		}
 		apply(step.command, nil)
 	}
@@ -1502,6 +1505,14 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 			apply(approve, domain.ErrPublicationDenied)
 		}
 		deniedRead = ""
+		if r.gate.TaskDigest == "" {
+			t.Fatal("task snapshot missing")
+		}
+		before := r.heads[0].TaskGate.Digest
+		r.heads[0].TaskGate.Digest = domain.ContentDigest([]byte("another-passing-test"))
+		review("BLOCKED")
+		apply(approve, domain.ErrFlowConflict)
+		r.heads[0].TaskGate.Digest = before
 		r.heads[0].Version++
 		review("BLOCKED")
 		apply(approve, domain.ErrFlowConflict)
@@ -1592,6 +1603,9 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 		t.Fatal("release without proof")
 	}
 	if planned {
+		r.heads[1].TaskGate = &domain.TaskGate{Revision: 2, Status: "BLOCKED", Total: 1, Digest: domain.ContentDigest([]byte("new task"))}
+		apply(execute, domain.ErrFlowConflict)
+		r.heads[1].TaskGate = nil
 		extra := r.heads[0]
 		extra.ID = "tax"
 		r.heads = append(r.heads, extra)
@@ -1610,6 +1624,11 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 				t.Fatalf("gate held=%t, wanted %t: %v", got.DeploymentHeld, held, e)
 			}
 		}
+		before := r.heads[0].TaskGate
+		r.heads[0].TaskGate = nil
+		checkHeld(true)
+		r.heads[0].TaskGate = before
+		checkHeld(false)
 		r.gate.PlanChecks[0].MinimumPipelines++
 		checkHeld(true)
 		r.gate.PlanChecks[0].MinimumPipelines--

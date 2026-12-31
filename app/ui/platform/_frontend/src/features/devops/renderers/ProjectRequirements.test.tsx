@@ -422,6 +422,50 @@ it.each([["RETURN", "RETURNED"], ["DEFER", "DEFERRED"]])("requires another draft
   expect(JSON.parse(f.mock.calls[3]?.[1].body)).toMatchObject({ action: "SAVE", expectedVersion: 2 });
 });
 
+const taskGate = { requirementVersion: 2, status: "READY", total: 2, merged: 2, passed: 2, openDefects: 0,
+  pending: 0, untested: 0, returned: 0, digest: changeRow.revisionDigest };
+
+it("keeps business acceptance closed until the outstanding repair passes and pins that exact test snapshot", async () => {
+  const blocked = { ...taskGate, status: "BLOCKED", pending: 1, passed: 1, openDefects: 1 };
+  const f = service(list, { ...reviewed, taskGate: blocked }, { ...reviewed, taskGate }, { ...accepted, taskGate });
+  render(entry());
+  await select();
+  await state("REVIEWED");
+  expect(document.querySelector('[data-task-gate="BLOCKED"] [data-open-defects="1"]')).toBeTruthy();
+  expect(btn("ACCEPT").disabled).toBe(true);
+  click("refresh-requirement");
+  await waitFor(() => expect(document.querySelector('[data-task-gate="READY"]')).toBeTruthy());
+  decide("ACCEPT");
+  await state("ACCEPTED");
+  expect(JSON.parse(f.mock.calls[3]?.[1].body)).toEqual({ action: "ACCEPT", expectedVersion: 2,
+    taskDigest: taskGate.digest, reason: "Verified" });
+  expect(document.querySelector('[data-task-gate="READY"]')).toBeTruthy();
+});
+
+it("drops a stale green status on conflict and requires linked work on the revised requirement", async () => {
+  const stale = { ...taskGate, requirementVersion: 4, status: "STALE", total: 0, merged: 0, passed: 0 };
+  service(list, { ...reviewed, taskGate }, 409, { ...reviewed, version: 4, taskGate: stale });
+  render(entry());
+  await select();
+  await state("REVIEWED");
+  decide("ACCEPT");
+  await waitFor(() => expect(document.querySelector("[data-task-gate]")).toBeNull());
+  expect(btn("ACCEPT").disabled).toBe(true);
+  click("refresh-requirement");
+  await waitFor(() => expect(document.querySelector('[data-task-gate="STALE"]')).toBeTruthy());
+  expect(btn("ACCEPT").disabled).toBe(true);
+  expect(btn("requirement-tasks")).toBeTruthy();
+});
+
+it("rejects a missing or substituted snapshot in an acceptance receipt", async () => {
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  service(accepted, { ...accepted, taskGate: { ...taskGate, digest: change.inputDigest } });
+  for (const key of ["missing", "substituted"]) {
+    await expect(client.submit(row.id, { action: "ACCEPT", expectedVersion: 2, reason: "Verified", taskDigest: taskGate.digest },
+      key, new AbortController().signal)).rejects.toThrow();
+  }
+});
+
 it("records review, acceptance and a defect on exact versions, with owner and actor names and read-only history", async () => {
   const f = service(list, draft, reviewed, accepted, defect, accepted, defect, defect);
   render(entry());
@@ -1659,6 +1703,11 @@ it("validates UTC, Unicode, IDs, unique pipelines, evidence scope and response s
     { state: "ACCEPTED" }, { risk: "low" }, { changes: [change, change] }, { reason: "unexpected" }, { version: 0 },
     { actors: [{ id: "elsewhere", username: "alice" }] }, { changes: [{ ...change, inputDigest: "" }] },
     { changes: Array.from({ length: 9 }, (_, i) => ({ ...change, pipelineId: "shipping-" + i })) },
+    { ...reviewed, taskGate: { ...taskGate, pending: 1 } },
+    { ...reviewed, taskGate: { ...taskGate, digest: "invalid" } },
+    { ...accepted, taskGate: { ...taskGate, requirementVersion: 3 } },
+    { ...reviewed, taskGate: { ...taskGate, openDefects: 1 } },
+    { ...reviewed, taskGate: { ...taskGate, status: "STALE" } },
     { ...accepted, changes: [] }, { ...reviewed, actor: draft.owner, actors: draft.actors }];
   const f = service(...bad.map((patch) => ({ ...draft, ...patch })), draft, { ...list, items: [row, row] });
   await expect(client.list("abc", undefined, signal)).rejects.toThrow();

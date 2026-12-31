@@ -424,6 +424,19 @@ func TestPlanTasksEvaluateOnlyTheirPinnedInputs(t *testing.T) {
 	if x := check(q, policy, rows, "PASSED"); !x.Current("tenant", "shop", rows) || changed.Current("tenant", "shop", rows) {
 		t.Fatal("stale preview")
 	}
+
+	gate := &TaskGate{Revision: rows[0].Version, Total: 1, Status: "BLOCKED", Digest: ContentDigest([]byte("pending"))}
+	rows[0].TaskGate = gate
+	pending := check(subset, policy, rows, "BLOCKED")
+	if len(pending.TaskBlockers) != 1 || pending.TaskBlockers[0] != rows[0].ID || pending.Current("tenant", "shop", rows) {
+		t.Fatal("task admission bypassed", pending)
+	}
+	gate.Status, gate.Passed, gate.Merged, gate.Digest = "READY", 1, 1, ContentDigest([]byte("passed"))
+	passed := check(subset, policy, rows, "PASSED")
+	if len(passed.TaskBlockers) > 0 || pending.InputDigest == passed.InputDigest || !passed.Current("tenant", "shop", rows) {
+		t.Fatal("missing task input", passed)
+	}
+	rows[0].TaskGate = nil
 	check(q, policy, nil, "EMPTY")
 	check(q, policy, append(rows, head("v", opens)), "LIMIT")
 	longer := q

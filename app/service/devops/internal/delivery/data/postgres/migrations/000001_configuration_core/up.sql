@@ -1953,14 +1953,22 @@ BEGIN
         RAISE EXCEPTION 'requirement version changed' USING ERRCODE='40001';
     END IF;
     IF NEW.action='SAVE' THEN
+        IF NEW.document ? 'taskStartVersion' AND (prior.action IN ('SAVE','APPROVE')
+            AND prior.document->'changes'='[]'::jsonb AND jsonb_array_length(NEW.document->'changes')>0
+            AND NEW.document - ARRAY['version','updatedAt','reason','actor','action','state','changes','taskStartVersion'] =
+                prior.document - ARRAY['version','updatedAt','reason','actor','action','state','changes']
+            AND (NEW.document->>'taskStartVersion')::bigint=prior.version-CASE WHEN prior.action='APPROVE' THEN 1 ELSE 0 END
+        ) IS NOT TRUE THEN
+            RAISE EXCEPTION 'task scope changed' USING ERRCODE='40001';
+        END IF;
         IF prior.action='ACCEPT' OR NEW.actor_id IS DISTINCT FROM NEW.document->>'owner'
            OR NEW.decision_ids[1]<>NEW.owner_decision THEN
             RAISE EXCEPTION 'invalid requirement owner' USING ERRCODE='42501';
         END IF;
     ELSIF prior.version IS NULL OR NEW.owner_decision<>prior.owner_decision
        OR (NEW.action<>'DEFER' AND NEW.actor_id=prior.document->>'owner')
-       OR NEW.document - ARRAY['version','updatedAt','reason','actor','action','state'] IS DISTINCT FROM
-          prior.document - ARRAY['version','updatedAt','reason','actor','action','state']
+       OR NEW.document - ARRAY['version','updatedAt','reason','actor','action','state','taskGate'] IS DISTINCT FROM
+          prior.document - ARRAY['version','updatedAt','reason','actor','action','state','taskGate']
        OR NOT (CASE NEW.action
            WHEN 'APPROVE' THEN prior.action='SAVE'
            WHEN 'RETURN' THEN prior.action='SAVE'
@@ -1968,6 +1976,23 @@ BEGIN
            WHEN 'ACCEPT' THEN prior.action='APPROVE'
            WHEN 'REPORT_DEFECT' THEN prior.action IN ('APPROVE','ACCEPT') END) THEN
         RAISE EXCEPTION 'invalid requirement decision' USING ERRCODE='42501';
+    END IF;
+    IF NEW.action='ACCEPT' AND NOT (NEW.document ? 'taskGate') AND EXISTS (
+        SELECT FROM delivery.development_tasks t WHERE t.tenant_id=NEW.tenant_id AND t.project_id=NEW.project_id
+            AND t.document ? 'requirementId' AND t.document->>'requirementId'=NEW.requirement_id
+    ) THEN
+        RAISE EXCEPTION 'missing task evidence' USING ERRCODE='40001';
+    END IF;
+    IF NEW.document ? 'taskGate' AND (NEW.action='ACCEPT'
+        AND NEW.document#>>'{taskGate,status}'='READY'
+        AND (NEW.document#>>'{taskGate,requirementVersion}')::bigint=prior.version
+        AND NEW.document#>>'{taskGate,digest}' ~ '^sha256:[a-f0-9]{64}$'
+        AND (NEW.document#>>'{taskGate,total}')::int>0
+        AND NEW.document#>>'{taskGate,total}'=NEW.document#>>'{taskGate,passed}'
+        AND NEW.document#>>'{taskGate,total}'=NEW.document#>>'{taskGate,merged}'
+        AND NEW.document#>>'{taskGate,untested}'='0' AND NEW.document#>>'{taskGate,pending}'='0'
+        AND NEW.document#>>'{taskGate,returned}'='0' AND NEW.document#>>'{taskGate,openDefects}'='0') IS NOT TRUE THEN
+        RAISE EXCEPTION 'invalid requirement task receipt' USING ERRCODE='42501';
     END IF;
     FOR link IN SELECT value FROM jsonb_array_elements(NEW.document->'changes') LOOP
         IF NOT EXISTS (SELECT FROM delivery.pipeline_runs r WHERE r.tenant_id=NEW.tenant_id
@@ -2626,6 +2651,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS development_repair_round
         ((document->'repair'->>'round')::integer) DESC,version DESC)
     WHERE document ? 'repair';
 
+CREATE INDEX IF NOT EXISTS development_requirement_tasks
+    ON delivery.development_tasks(tenant_id,project_id,(document->>'requirementId'),task_id,owner_id,version DESC)
+    WHERE document ? 'requirementId';
+
 CREATE TABLE IF NOT EXISTS delivery.development_plans (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -3049,6 +3078,10 @@ BEGIN
                 RAISE EXCEPTION 'active plan limits not honored' USING ERRCODE='40001';
             END IF;
         END IF;
+        IF NEW.document ? 'taskDigest' AND (NEW.document ? 'plan'
+           AND NEW.document->>'taskDigest' ~ '^sha256:[a-f0-9]{64}$') IS NOT TRUE THEN
+           RAISE EXCEPTION 'invalid plan task evidence' USING ERRCODE='40001';
+        END IF;
         IF prior#>>'{graph,planRequired}'='true' OR NEW.document#>>'{graph,planRequired}'='true'
            OR NEW.document ? 'plan' THEN
             IF NEW.version<>COALESCE((prior->>'version')::bigint,0)+1
@@ -3061,6 +3094,7 @@ BEGIN
             END IF;
             IF NEW.action IN ('APPROVE','REJECT','RELEASE','CANCEL') AND
                 (NEW.document->'plan' IS DISTINCT FROM prior->'plan'
+                 OR NEW.document->'taskDigest' IS DISTINCT FROM prior->'taskDigest'
                  OR NEW.document->'planPolicy' IS DISTINCT FROM prior->'planPolicy'
                  OR NEW.document->'members' IS DISTINCT FROM prior->'members'
                  OR NEW.document->'digest' IS DISTINCT FROM prior->'digest'

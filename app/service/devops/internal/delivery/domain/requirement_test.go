@@ -35,11 +35,11 @@ func TestIterationMovesOnlyTheSelectedRequirementRevision(t *testing.T) {
 		t.Fatal("lost update", plan)
 	}
 	task := DevelopmentCommand{Action: "CREATE", Title: "Shipping", Requirement: "checkout", RequirementVersion: 3, PlanVersion: &third}
-	if plan.CheckSelection(task) != nil {
+	if plan.CheckSelection(task, Requirement{RequirementSummary: RequirementSummary{Version: 3}}) != nil {
 		t.Fatal("current placement")
 	}
 	task.RequirementVersion++
-	if plan.CheckSelection(task) == nil {
+	if plan.CheckSelection(task, Requirement{RequirementSummary: RequirementSummary{Version: 4, State: "REVIEWED"}}) != nil || plan.CheckSelection(task, Requirement{RequirementSummary: RequirementSummary{Version: 4, State: "DRAFT"}}) == nil {
 		t.Fatal("stale placement inherited")
 	}
 	selectReq.PlanVersion = &third
@@ -193,6 +193,75 @@ func TestTaskBranchAndReviewAreDistinctDurableSteps(t *testing.T) {
 		if record(c, d.Owner) == nil {
 			t.Fatal("reopened pass")
 		}
+
+		t.Run("requirement counts a repair once and pins the independent retest", func(t *testing.T) {
+			req := Requirement{RequirementSummary: RequirementSummary{ID: d.Requirement, Version: d.RequirementVersion + 1, State: "REVIEWED"}, Project: d.Project, Scope: devops.ResourceScope{TenantID: d.Tenant}, Owner: d.Owner, Changes: []RequirementChange{{Pipeline: "shop"}}}
+			old := TaskEvidence{Task: d, Merge: &m, Events: rejected.Events}
+			fixed := TaskMerge{MR: next.MR, Head: next.Head, Commit: strings.Repeat("e", 40), MergedAt: now}
+			retest := TaskEvidence{Task: next, Merge: &fixed, Events: append([]TaskTestEvent(nil), v.Events...)}
+			for i := range retest.Events {
+				retest.Events[i].ID, retest.Events[i].Commit = next.ID, fixed.Commit
+			}
+			gate := func(rows ...TaskEvidence) *TaskGate {
+				g, e := req.AssessTasks(rows, true)
+				if e != nil {
+					t.Fatal(e)
+				}
+				return g
+			}
+			if g := gate(old); g.OpenDefects != 1 || g.Passed != 0 || g.Merged != 1 {
+				t.Fatal(g)
+			}
+			if g := gate(old, TaskEvidence{Task: next}); g.OpenDefects != 1 || g.Merged != 0 || g.Total != 1 {
+				t.Fatal(g)
+			}
+			if g := gate(old, TaskEvidence{Task: next, Merge: &fixed, Events: retest.Events[:1]}); g.OpenDefects != 1 || g.Pending != 1 {
+				t.Fatal(g)
+			}
+			if g := gate(); g.Status != "STALE" || g.Allows(req.Version) {
+				t.Fatal(g)
+			}
+			if _, err := req.AssessTasks([]TaskEvidence{retest}, true); err == nil {
+				t.Fatal("orphan repair")
+			}
+			foreign := old
+			foreign.Task.Tenant = "another"
+			if _, err := req.AssessTasks([]TaskEvidence{foreign}, true); err == nil {
+				t.Fatal("tenant")
+			}
+			g := gate(old, retest)
+			if !g.Allows(req.Version) || g.Total != 1 || g.OpenDefects != 0 || *gate(retest, old) != *g {
+				t.Fatal(g)
+			}
+			if g.Digest == gate(TaskEvidence{Task: d, Merge: &m, Events: v.Events}).Digest {
+				t.Fatal("different tests shared a digest")
+			}
+			req.TaskGate = g
+			actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "business"}
+			accept := RequirementCommand{Expected: &req.Version, Action: "ACCEPT", Reason: "meets scope"}
+			for _, digest := range []string{"", gate(old).Digest} {
+				accept.TaskDigest = digest
+				if _, err := req.Apply(actor, accept, now); err == nil {
+					t.Fatal("stale acceptance")
+				}
+			}
+			accept.TaskDigest = g.Digest
+			if signed, err := req.Apply(actor, accept, now); err != nil || signed.State != "ACCEPTED" || *signed.TaskGate != *g {
+				t.Fatal(signed, err)
+			}
+			other := d
+			other.ID = "task-" + strings.Repeat("f", 32)
+			other.Branch = "feat/devops-candidates/" + other.ID
+			other.Owner = "bob"
+			req.TaskGate = gate(old, retest, TaskEvidence{Task: other})
+			if req.TaskGate.Total != 2 || req.TaskGate.Passed != 1 || req.TaskGate.Allows(req.Version) {
+				t.Fatal(req.TaskGate)
+			}
+			accept.TaskDigest = req.TaskGate.Digest
+			if _, err := req.Apply(actor, accept, now); err == nil {
+				t.Fatal("ignored another owner's task")
+			}
+		})
 		v.Current = false
 		if v.Status() != "STALE" || len(v.Events) != 2 {
 			t.Fatal("lost history")
@@ -209,6 +278,40 @@ func TestRequirementTracksDesignDeferralAndAcceptanceSeparately(t *testing.T) {
 	for i, name := range []string{"freight", "packing", "tax"} {
 		c.Changes = append(c.Changes, RequirementChange{Pipeline: devops.ResourceID(name), Run: devops.ResourceID("pipeline-run-" + strings.Repeat(string(rune('a'+i)), 48)), InputDigest: ContentDigest([]byte(name))})
 	}
+	t.Run("only first links by the same author retain task scope", func(t *testing.T) {
+		zero := uint64(0)
+		initial := c
+		initial.Expected, initial.Changes = &zero, []RequirementChange{}
+		before, e := r.Apply(editor, initial, now)
+		if e != nil {
+			t.Fatal(e)
+		}
+		link := c
+		link.Expected = &before.Version
+		next, e := before.Apply(editor, link, now)
+		if e != nil || next.FirstTaskRevision() != 1 || next.Version != 2 {
+			t.Fatal("first linked changes", e)
+		}
+		for _, alter := range []func(*RequirementCommand){
+			func(x *RequirementCommand) { x.Title += "+" }, func(x *RequirementCommand) { x.Criteria += "+" },
+			func(x *RequirementCommand) { x.Risk = "LOW" }, func(x *RequirementCommand) { x.Design += "+" },
+			func(x *RequirementCommand) { x.Release = "v2" }, func(x *RequirementCommand) { x.PlannedAt = now.Add(time.Hour) },
+		} {
+			changed := link
+			alter(&changed)
+			if got, e := before.Apply(editor, changed, now); e != nil || got.FirstTaskRevision() != 2 {
+				t.Fatal("changed scope inherited evidence", e)
+			}
+		}
+		if got, e := before.Apply(reviewer, link, now); e != nil || got.FirstTaskRevision() != 2 {
+			t.Fatal("changed owner", e)
+		}
+		link.Expected = &next.Version
+		link.Changes = link.Changes[:1]
+		if got, e := next.Apply(editor, link, now); e != nil || got.FirstTaskRevision() != 3 {
+			t.Fatal("changed links", e)
+		}
+	})
 	apply := func(actor devops.SubjectRef, cmd RequirementCommand, state string) {
 		t.Helper()
 		version := r.Version
