@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -131,6 +132,19 @@ func run(ctx context.Context) error {
 	)
 	if err != nil {
 		return err
+	}
+	if len(os.Args) > 1 && os.Args[1] == "watch-gitlab-workflow" {
+		return watchGitLabWorkflow(ctx, admission, repository, os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "workflow-instance" {
+		if len(os.Args) != 5 {
+			return runadmission.ErrInvalidArgument
+		}
+		i, err := admission.WorkflowInstance(ctx, devopsv1.TenantID(os.Args[2]), devopsv1.ResourceID(os.Args[3]), os.Args[4])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(i)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "sync-gitlab-mr" {
 		return syncGitLabMR(ctx, admission, repository, os.Args[2:])
@@ -374,4 +388,43 @@ func syncGitLabMR(ctx context.Context, admission *runadmission.Usecase, reader r
 		Runs     []devopsv1.ResourceID `json:"runIds"`
 		Replayed bool                  `json:"replayed"`
 	}{result.Admission.Event.ID, runs, result.Replayed})
+}
+
+func watchGitLabWorkflow(ctx context.Context, u *runadmission.Usecase, reader runadmission.MergeRequestReader, args []string) error {
+	if len(args) != 7 {
+		return runadmission.ErrInvalidArgument
+	}
+	w := runadmission.WorkflowSubscription{Tenant: devopsv1.TenantID(args[0]), Project: devopsv1.ResourceID(args[1]), Source: devopsv1.ResourceID(args[2]), Repository: devopsv1.ResourceID(args[3]), Branch: args[4], Workflow: args[5], Digest: args[6]}
+	encode := json.NewEncoder(os.Stdout)
+	const interval = 15 * time.Second
+	delay := interval
+	for ctx.Err() == nil {
+		tick, cancel := context.WithTimeout(ctx, time.Minute)
+		updates, err := u.PollGitLabWorkflow(tick, reader, w)
+		cancel()
+		for _, i := range updates {
+			if err := encode.Encode(i); err != nil {
+				return err
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if errors.Is(err, runadmission.ErrInvalidArgument) || errors.Is(err, domain.ErrInvalidFlow) {
+			return err
+		}
+		if err != nil {
+			delay = min(time.Minute, delay*2)
+			// Never put a provider response or access material in worker logs.
+			fmt.Fprintln(os.Stderr, "workflow poll deferred")
+		} else {
+			delay = interval
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
+	return nil
 }

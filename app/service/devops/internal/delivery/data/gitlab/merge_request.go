@@ -2,6 +2,7 @@ package gitlab
 
 import (
 	"context"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -43,4 +44,50 @@ func (s *session) mergeRequest(ctx context.Context, r devops.RepositoryBindingSp
 		return none, "", domain.SourceChanged
 	}
 	return change, mr.Branch, domain.SourceReadable
+}
+
+// openChange watches one exact source/target pair. The list is a hint, never
+// the authority for a commit. An ambiguous page, fork or moving head fails shut.
+func (s *session) openChange(ctx context.Context, r devops.RepositoryBindingSpec, branch string) domain.RepositoryObservation {
+	fail := func(status string) domain.RepositoryObservation { return domain.RepositoryObservation{Status: status} }
+	query := url.Values{"scope": {"all"}, "state": {"opened"}, "source_branch": {branch}, "target_branch": {r.TrustedDefaultBranch}, "per_page": {"2"}, "page": {"1"}}
+	var rows []struct {
+		IID    uint64 `json:"iid"`
+		Source int64  `json:"source_project_id"`
+	}
+	path := "projects/" + string(r.ExternalRepositoryID) + "/merge_requests?" + query.Encode()
+	status, more := s.get(ctx, path, &rows, 0)
+	if status != domain.SourceReadable {
+		return fail(status)
+	}
+	if rows == nil || more || len(rows) > 1 {
+		return fail(domain.SourceChanged)
+	}
+	out := domain.RepositoryObservation{Status: status, Items: []devops.RepositoryBindingSpec{r}}
+	if len(rows) == 0 {
+		return out
+	}
+	m := rows[0]
+	if strconv.FormatInt(m.Source, 10) != string(r.ExternalRepositoryID) {
+		return fail(domain.SourceChanged)
+	}
+	change, actual, status := s.mergeRequest(ctx, r, m.IID, 20)
+	if status != domain.SourceReadable {
+		return fail(status)
+	}
+	if actual != branch {
+		return fail(domain.SourceChanged)
+	}
+	// The list projection may lag a push. Use only its identity, then
+	// corroborate the current MR detail with the exact same-project source ref.
+	tip, status := s.branchTip(ctx, r, branch, false)
+	if status != domain.SourceReadable {
+		return fail(status)
+	}
+	if tip != change.HeadCommit {
+		return fail(domain.SourceChanged)
+	}
+	out.Change = &change
+	out.SourceBranch = branch
+	return out
 }
