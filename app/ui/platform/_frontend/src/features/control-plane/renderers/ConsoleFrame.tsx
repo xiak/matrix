@@ -2,8 +2,8 @@
 
 import { Fragment, Suspense, memo, useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
-import { useMessages, useTranslations, type Messages } from "next-intl";
-import { ChevronLeft, ChevronRight, LayoutDashboard, Menu, Settings2, Star, X, type LucideIcon } from "lucide-react";
+import { useLocale, useMessages, useTranslations, type Messages } from "next-intl";
+import { ChevronLeft, LayoutDashboard, Menu, Settings2, Star, X, type LucideIcon } from "lucide-react";
 import { App, Button, ContentLoader, ContentPage, Drawer, Layout, Sider, Skeleton, useLeaveConfirmation, type SiderMenu } from "@ui/xiak";
 import { accountAccessViews, accountSettingsSection, accountSettingsSections, defaultAccountSettingsSection, type AccountSettingsSection } from "@/features/auth/domain/accounts";
 import { accountAccessTitle, hasAccountCommandHeading } from "@/features/auth/renderers/AccountAccessRenderer";
@@ -68,9 +68,11 @@ const settingsSectionMessages = {
 
 function SettingsNavigationFallback({ item, onAccepted, compact }: { item: FrameLink; onAccepted(): void; compact: boolean }) {
   const navigationText = useTranslations("ServiceNavigation");
-  return <Link aria-current={item.selected ? "page" : undefined} aria-description={navigationText("items.settings.hint")} className={styles.contextItem} data-selected={item.selected ? "true" : undefined} href={`/console/access/settings/?section=${defaultAccountSettingsSection}`} onAccepted={onAccepted} title={compact ? undefined : navigationText("items.settings.hint")}>
-    <span className={styles.contextIcon}><Settings2 aria-hidden="true" /></span><span className={styles.contextLabel}>{navigationText("items.settings.label")}</span>
-  </Link>;
+  return <Sider.Item icon={Settings2} label={navigationText("items.settings.label")}>
+    <Link aria-current={item.selected ? "page" : undefined} aria-description={navigationText("items.settings.hint")}
+      data-selected={item.selected || undefined} href={`/console/access/settings/?section=${defaultAccountSettingsSection}`}
+      onAccepted={onAccepted} title={compact ? undefined : navigationText("items.settings.hint")} />
+  </Sider.Item>;
 }
 
 function SettingsNavigationBranch({ item, highlighted, onAccepted, selectedSection, compact }: {
@@ -90,23 +92,15 @@ function SettingsNavigationBranch({ item, highlighted, onAccepted, selectedSecti
   // The standalone preview router only provides a pathname.
   const sectionInView = selectedSection ?? accountSettingsSection(query.get("section"));
   const label = navigationText("items.settings.label");
-  const icon = <><span className={styles.contextIcon}><Settings2 aria-hidden="true" /></span><span className={styles.contextLabel}>{label}</span></>;
   const links = (item.settings ?? accountSettingsSections).map(section => {
     const active = item.selected && sectionInView === section;
     const text = accountText(settingsSectionMessages[section]);
-    return <Link aria-current={active ? "page" : undefined} className={styles.settingsChild} data-selected={highlighted && sectionInView === section ? "true" : undefined}
+    return <Link aria-current={active ? "page" : undefined} data-selected={highlighted && sectionInView === section ? "true" : undefined}
       href={`/console/access/settings/?section=${section}`} key={section} onAccepted={onAccepted} title={text}>{text}</Link>;
   });
-  const buttonClass = styles.contextItem + " " + styles.contextItemButton;
-  if (compact) return <Sider.Flyout label={label} trigger={
-    <button className={buttonClass} data-selected={highlighted || undefined} type="button">{icon}</button>
-  }>{links}</Sider.Flyout>;
-  return <div className={styles.settingsBranch} data-active={highlighted ? "true" : undefined}>
-    <button aria-controls="iam-settings-navigation" aria-expanded={expanded} className={buttonClass} data-branch-active={highlighted ? "true" : undefined} onClick={() => setExpanded(current => !current)} title={navigationText("items.settings.hint")} type="button">
-      {icon}<ChevronRight aria-hidden="true" className={styles.settingsChevron} />
-    </button>
-    {expanded ? <nav aria-label={accountText("settingsNavigation")} className={styles.settingsChildren} id="iam-settings-navigation">{links}</nav> : null}
-  </div>;
+  return <Sider.Branch id="settings" label={label} icon={Settings2} title={navigationText("items.settings.hint")}
+    navigationLabel={accountText("settingsNavigation")} active={highlighted} expanded={expanded}
+    onExpandedChange={setExpanded} compact={compact}>{links}</Sider.Branch>;
 }
 
 const workflowParents = { "create-user": "users", "create-group": "groups", "create-policy": "policies", "policy-language": "policies", "create-role": "roles" } as const;
@@ -246,11 +240,10 @@ const NavigationLink = memo(function NavigationLink({ href, hint, label, icon: I
   Pick<FrameLink, "href" | "hint" | "label" | "icon" | "count" | "selected"> & {
     highlighted?: boolean; compact: boolean; closeSidebar(): void;
   }) {
-  return <Link aria-current={selected ? "page" : undefined} aria-description={hint} className={styles.contextItem}
-    data-selected={highlighted ? "true" : undefined} href={href} onAccepted={closeSidebar} title={compact ? undefined : hint}>
-    <span className={styles.contextIcon}><Icon aria-hidden="true" /></span><span className={styles.contextLabel}>{label}</span>
-    {typeof count === "number" ? <em>{count}</em> : null}
-  </Link>;
+  return <Sider.Item icon={Icon} label={label} count={count}>
+    <Link aria-current={selected ? "page" : undefined} aria-description={hint} data-selected={highlighted || undefined}
+      href={href} onAccepted={closeSidebar} title={compact ? undefined : hint} />
+  </Sider.Item>;
 });
 
 // Product reads rebuild the projection array. Compare only the visible
@@ -266,51 +259,45 @@ const NavigationItems = memo(function NavigationItems({ items, closeSidebar, sel
   // follows the committed page, even when a visit is interrupted.
   const target = pendingHref ? items.find(item => item.href === pendingHref) : undefined;
   const pending = !workspace || workspace.items.some(item => item.routeId && item.routeId === target?.id) ? target : undefined;
-  return <nav aria-label={workspace?.label ?? t("navigation")} className={styles.contextNavigation} data-product-menu={home ? "true" : undefined}
-    aria-busy={preparingGroups || undefined}
-    onScroll={event => {
-      // Fixed labels escape the scrolling column. Match its offset without
-      // rerendering or reading layout for every individual icon.
-      const menu = event.currentTarget;
-      menu.style.setProperty("--console-menu-scroll", -menu.scrollTop + "px");
-    }}>
-    {home && <Link href={home} onAccepted={closeSidebar} className={styles.contextItem + " " + styles.returnHome} data-action="return-console">
-      <span className={styles.contextIcon}><ChevronLeft aria-hidden="true" /></span>
-      <span className={styles.contextLabel}>{t("returnHome")}</span>
-    </Link>}
-    {workspace ? workspace.items.map((item, index) => {
-      const route = item.routeId && items.find(link => link.id === item.routeId);
-      const highlighted = pending ? route === pending : item.selected;
-      const Icon = item.icon;
-      const content = <><span className={styles.contextIcon}><Icon aria-hidden="true" /></span>
-        <span className={styles.contextLabel}>{item.label}</span></>;
-      const select = () => item.selected && !item.nested ? closeSidebar() : leave(() => { closeSidebar(); item.onSelect(); });
-      return <Fragment key={item.id}>
-        {item.group && item.group !== workspace.items[index - 1]?.group && <p>{item.group}</p>}
-        {route ? <Link href={route.href} aria-current={item.selected ? "page" : undefined} className={styles.contextItem}
-          data-selected={highlighted || undefined} onAccepted={closeSidebar}
-          onNavigate={route.selected && (!item.selected || item.nested) ? event => { event.preventDefault(); select(); } : undefined}>
-          {content}
-        </Link> : <button type="button" ref={item.ref} data-action={item.id} className={styles.contextItem + " " + styles.contextItemButton}
-          disabled={item.pending || item.disabled} aria-busy={item.pending || undefined}
-          aria-current={item.selected ? "page" : undefined} aria-haspopup={item.dialog ? "dialog" : undefined}
-          data-selected={highlighted || undefined} onClick={select}>{content}</button>}
-      </Fragment>;
-    }) : (preparingGroups ? items.slice(0, 1) : items).map((item, index) => {
-      const highlighted = pending ? item === pending : item.selected;
-      return (
-        <Fragment key={item.id}>
-          {item.group && item.group !== items[index - 1]?.group ? <p>{item.group}</p> : null}
+  const locale = useLocale();
+  const start = !home && !workspace && items[0]?.id === "home" ? items[0] : undefined;
+  const selected = (workspace?.items ?? items).find(item => item.selected)?.id;
+  const link = (item: FrameLink) => <NavigationLink label={item.label} href={item.href} hint={item.hint} icon={item.icon}
+    count={item.count} selected={item.selected} highlighted={pending ? item === pending : item.selected}
+    compact={compact} closeSidebar={closeSidebar} />;
+  const render = (item: SiderMenu["items"][number], childLabel?: string) => {
+    const route = item.routeId && items.find(link => link.id === item.routeId);
+    const highlighted = pending ? route === pending : item.selected;
+    const select = () => item.selected && !item.nested ? closeSidebar() : leave(() => { closeSidebar(); item.onSelect(); });
+    return route ? <Link key={item.id} href={route.href} aria-current={item.selected ? "page" : undefined}
+      data-destination={childLabel && item.id}
+      data-selected={highlighted || undefined} onAccepted={closeSidebar}
+      onNavigate={route.selected && (!item.selected || item.nested) ? event => { event.preventDefault(); select(); } : undefined}>
+      {childLabel}
+    </Link> : <button key={item.id} type="button" ref={item.ref} data-action={item.id} data-destination={childLabel && item.id}
+      disabled={item.pending || item.disabled} aria-busy={item.pending || undefined}
+      aria-current={item.selected ? "page" : undefined} aria-haspopup={item.dialog ? "dialog" : undefined}
+      data-selected={highlighted || undefined} onClick={select}>{childLabel}</button>;
+  };
+  const header = home ? <Sider.Item icon={ChevronLeft} label={t("returnHome")} back>
+    <Link href={home} onAccepted={closeSidebar} data-action="return-console" />
+  </Sider.Item> : start && link(start);
+  return <Sider.Navigation aria-label={workspace?.label ?? t("navigation")} header={header} activeId={selected}
+    data-product-menu={home ? "true" : undefined} data-outline={!!workspace?.outline || undefined}
+    compact={compact} aria-busy={preparingGroups || undefined}>
+    {workspace ? <Sider.MenuItems menu={workspace} compact={compact} locale={locale} renderAction={render} />
+      : (preparingGroups ? items.slice(0, 1) : items).map((item, index) => {
+        if (item === start) return null;
+        return <Fragment key={item.id}>
+          {item.group && item.group !== items[index - 1]?.group && <p>{item.group}</p>}
           {item.id === "settings" && item.settings?.length !== 1 ? <Suspense fallback={<SettingsNavigationFallback compact={compact} item={item} onAccepted={closeSidebar} />}>
-            <SettingsNavigationBranch compact={compact} item={item} highlighted={highlighted} onAccepted={closeSidebar} selectedSection={selectedSection} />
-          </Suspense> : <NavigationLink label={item.label} href={item.href} hint={item.hint} icon={item.icon}
-            count={item.count} selected={item.selected} highlighted={highlighted}
-            compact={compact} closeSidebar={closeSidebar} />}
-        </Fragment>
-      );
-    })}
+            <SettingsNavigationBranch compact={compact} item={item} highlighted={pending ? item === pending : item.selected}
+              onAccepted={closeSidebar} selectedSection={selectedSection} />
+          </Suspense> : link(item)}
+        </Fragment>;
+      })}
     {preparingGroups && <Sider.LoadingMenu />}
-  </nav>;
+  </Sider.Navigation>;
 }, (a, b) => a.pendingHref === b.pendingHref && a.preparingGroups === b.preparingGroups && a.home === b.home && a.workspace === b.workspace && a.compact === b.compact && a.closeSidebar === b.closeSidebar && a.selectedSection === b.selectedSection &&
   a.items.length === b.items.length && a.items.every((item, i) => {
     const other = b.items[i];
@@ -473,7 +460,7 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
         {restoring ? <Sider.ContextMenu className={styles.contextMenu}>
           <div className={styles.contextHeader}><Skeleton animated={false} shape="icon" />
             <Skeleton animated={false} className={styles.placeholderText} /></div>
-          <Sider.LoadingMenu className={styles.contextNavigation} />
+          <Sider.LoadingMenu />
         </Sider.ContextMenu> : !railOnly && <>
           <Drawer side="start" active={sidebarOverlayOpen} label={t("productNavigation")} onDismiss={closeSidebar}>
             <Sider.ContextMenu
@@ -489,7 +476,7 @@ export function ConsoleFrame({ header, module, home, atHome, preview, rail, prod
               </div>
               <NavigationItems items={items} compact={compact} closeSidebar={closeSidebar} selectedSection={selectedSection} pendingHref={navigation.pendingHref}
                 home={productMenu ? home : undefined} workspace={workspaceMenu} preparingGroups={preparingGroups} />
-              {single && <Sider.Toggle className={styles.collapseButton} controls="console-product-navigation"
+              {single && <Sider.Toggle controls="console-product-navigation"
                 collapsed={collapsed} label={t(collapsed ? "expandNavigation" : "collapseNavigation")} onChange={collapse} />}
             </Sider.ContextMenu>
           </Drawer>

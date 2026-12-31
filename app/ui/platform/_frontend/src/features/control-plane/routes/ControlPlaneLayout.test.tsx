@@ -1064,6 +1064,72 @@ describe("live console authority and navigation", () => {
     expect(menu().queryByRole("button", { name: "devops" })).toBeNull();
   });
 
+  it("uses one product menu for grouped actions, compact navigation and withdrawn access", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "application-paas", version: "v1.0.0", salesClosed: false }]);
+    const open = vi.fn();
+    const catalog: SiderMenu = {
+      label: "应用服务",
+      items: [
+        { id: "list", icon: Boxes, label: "资源", onSelect: open },
+        { id: "history", icon: Boxes, label: "历史", selected: true, onSelect: vi.fn() }
+      ],
+      outline: () => ({ planned: "待开放", sections: [
+        { id: "instances", icon: Boxes, label: "实例", group: "应用", children: [
+          { action: "list", label: "实例列表" }, { action: "admin", label: "内部管理" }, { label: "扩容" }
+        ] },
+        { id: "logs", icon: Boxes, label: "应用记录", children: [{ action: "history", label: "操作记录" }] },
+        { id: "private", icon: Boxes, label: "后台", group: "管理", children: [{ action: "audit", label: "审计" }] }
+      ] })
+    };
+    let publish: (menu: SiderMenu | null) => void;
+    function Product() {
+      const update = useContext(Sider.MenuContext);
+      useLayoutEffect(() => {
+        if (!update) return;
+        publish = update;
+        update(catalog);
+        return () => update(null);
+      }, [update]);
+      return null;
+    }
+    const combined: CombinedProducts = {
+      installedWorkspaces, repository: httpControlPlaneRepository, href: consoleRouteHref,
+      render: (_, frame) => <ConsoleFrame {...frame} productIcon={Boxes} productName="应用" items={[]}
+        atHome={false} pageTitle="应用" transitionKey="application-paas"><Product /></ConsoleFrame>
+    };
+    window.history.replaceState(null, "", "/console/applications/");
+    render(<LocaleProvider><ControlPlaneLayout combined={combined}>{null}</ControlPlaneLayout></LocaleProvider>);
+    const nav = await screen.findByRole("navigation", { name: "应用服务" });
+    const branch = within(nav).getByRole("button", { name: "实例" });
+    expect(within(nav).getByRole("button", { name: "操作记录" }).getAttribute("aria-current")).toBe("page");
+    expect(within(nav).queryByText("管理")).toBeNull();
+    fireEvent.keyDown(branch, { key: "ArrowRight" });
+    expect(within(nav).queryByText("内部管理")).toBeNull();
+    expect(within(nav).queryByText("操作记录")).toBeNull();
+    const entry = within(nav).getByRole("button", { name: "实例列表" });
+    fireEvent.click(entry);
+    expect(open).toHaveBeenCalledOnce();
+    entry.focus();
+    fireEvent.keyDown(entry, { key: "Escape" });
+    expect(document.activeElement).toBe(branch);
+    expect(branch.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(menu().getByRole("button", { name: "收起侧栏" }));
+    const icon = within(nav).getByRole("button", { name: "实例" });
+    icon.focus();
+    fireEvent.keyDown(icon, { key: "Enter" });
+    const flyout = within(await screen.findByRole("menu", { name: "实例" }));
+    const future = flyout.getByRole("menuitem", { name: "扩容 · 待开放" });
+    expect(future.getAttribute("aria-disabled")).toBe("true");
+    expect(flyout.queryByText("内部管理")).toBeNull();
+    fireEvent.click(future);
+    expect(open).toHaveBeenCalledOnce();
+    act(() => publish({ ...catalog, items: catalog.items.slice(1) }));
+    expect(screen.queryByText("实例列表")).toBeNull();
+    expect(screen.queryByText("内部管理")).toBeNull();
+    expect(menu().getByRole("link", { name: "返回控制台" })).toBeTruthy();
+  });
+
   it("checks PaaS installation on direct entry without probing audit or managed services", async () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("ROOT_IDENTITY", []));
     const definitions = vi.spyOn(httpControlPlaneRepository, "listServiceDefinitions");
