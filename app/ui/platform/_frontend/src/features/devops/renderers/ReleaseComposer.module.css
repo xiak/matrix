@@ -389,6 +389,7 @@
   align-items: end;
 }
 .versionLookup > * { min-width: 0; }
+.versionLookup > button { align-self: start; margin-block-start: calc(var(--xiak-line-height-control) + var(--xiak-form-label-gap)); }
 .planRows li {
   display: flex;
   align-items: center;
@@ -403,6 +404,7 @@
 .planRows time { display: inline-block; }
 @media (max-width: 31rem) {
   .versionLookup { grid-template-columns: minmax(0, 1fr); gap: .375rem; }
+  .versionLookup > button { margin-block-start: 0; }
 }
 .explanation + :not(.impact) { margin-block-start: var(--xiak-spacing-default); }
 .impact { display: grid; gap: .625rem; grid-template-columns: minmax(0, 1fr); margin-block: 1rem; overflow-wrap: anywhere; }

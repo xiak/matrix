@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { cloneElement, isValidElement, useId, type AriaAttributes, type ReactNode } from "react";
 import { Input, type InputProps } from "../input/Input";
 import styles from "./FormField.module.css";
 
@@ -13,20 +13,41 @@ type FormFieldProps = {
   children: ReactNode;
 };
 
+function Feedback({ id, hint, error, replaceHintOnError }: Pick<FormFieldProps, "id" | "hint" | "error" | "replaceHintOnError">) {
+  if (!hint && !error) return null;
+  return <div className={styles.feedback} data-replace={replaceHintOnError || undefined}>
+    {hint && hint !== error ? <div className={styles.hint} id={id && id + "-hint"}
+      aria-hidden={replaceHintOnError && error ? true : undefined}>{hint}</div> : null}
+    {error ? <div className={styles.error} id={id && id + "-error"} role="alert">{error}</div> : null}
+  </div>;
+}
+
+// Bind a single control without registering listeners or walking composite editors.
+function withFeedback(control: ReactNode, id: string, hint: boolean, error: boolean) {
+  if (!isValidElement<AriaAttributes>(control) || typeof control.type === "symbol" ||
+      (typeof control.type === "string" && !["input", "select", "textarea"].includes(control.type))) return control;
+  const hintId = id + "-hint", errorId = id + "-error";
+  const other = control.props["aria-describedby"]?.split(/\s+/).filter(item => item !== hintId && item !== errorId);
+  return cloneElement(control, {
+    "aria-describedby": [error && errorId, hint && hintId, ...(other ?? [])].filter(Boolean).join(" "),
+    ...(error && { "aria-invalid": true })
+  });
+}
+
 function Field({ id, label, labelAction, hint, error, replaceHintOnError, width, children }: FormFieldProps) {
+  const generated = useId();
+  const feedbackId = id ?? generated;
+  const control = hint || error
+    ? withFeedback(children, feedbackId, !!hint && hint !== error && !(replaceHintOnError && error), !!error)
+    : children;
   const caption = <span>{label}<span className={styles.required} aria-hidden="true" /></span>;
   const fieldLabel = <label htmlFor={id}>{caption}</label>;
-  const feedback = <>
-    {hint ? <p className={styles.hint} id={id ? `${id}-hint` : undefined}
-      aria-hidden={replaceHintOnError && error ? true : undefined}>{hint}</p> : null}
-    {error ? <p className={styles.error} id={id ? `${id}-error` : undefined} role="alert">{error}</p> : null}
-  </>;
   return <div className={styles.field} data-form-field={width ?? "full"}>
     {id ? <>
       {labelAction ? <div className={styles.labelRow}>{fieldLabel}{labelAction}</div> : fieldLabel}
-      {children}
-    </> : <label className={styles.implicit}>{caption}{children}</label>}
-    {replaceHintOnError && hint ? <div className={styles.feedback}>{feedback}</div> : feedback}
+      {control}
+    </> : <label className={styles.implicit}>{caption}{control}</label>}
+    <Feedback id={feedbackId} hint={hint} error={error} replaceHintOnError={replaceHintOnError} />
   </div>;
 }
 
@@ -42,9 +63,8 @@ function DateTime({ id, label, hint, error, width, ...input }:
   const generated = useId();
   const field = id ?? generated;
   return <Field id={field} label={label} width={width} hint={hint} error={error} replaceHintOnError>
-    <Input {...input} id={field} type="datetime-local" step={1} invalid={!!error || input.invalid}
-      aria-describedby={error ? field + "-error" : hint ? field + "-hint" : input["aria-describedby"]} />
+    <Input {...input} id={field} type="datetime-local" step={1} />
   </Field>;
 }
 
-export const FormField = Object.assign(Field, { Group, DateTime });
+export const FormField = Object.assign(Field, { Group, DateTime, Feedback });

@@ -225,14 +225,16 @@ function Editor({ context, initial, onExpired, catalog, salesClosed, changed, sa
         {script && <CreateButton ref={add} data-action="add-script" variant="secondary" label={scriptText("add")}
           disabled={locked || !order} onClick={() => order && editNodes(addScript(goNodes(order), "script-1"))} />}
       </div>
-      {order ? <Drawing order={order} trial={trial} /> : <Alert status="warning"><span role="alert">{t("invalid")}</span></Alert>}
+      {order && <Drawing order={order} trial={trial} />}
       <details className={styles.text}>
         <summary>{t("edit")}</summary>
-        <FormField label={t("dependency")} id={field} hint={t("syntax")}>
-          <TextArea name="graph-text" id={field} disabled={locked} rows={2} maxLength={160} spellCheck={false}
-            value={text} aria-invalid={!order} onChange={e => change(e.currentTarget.value)} />
+        <FormField label={t("dependency")} id={field} hint={order ? t("syntax") : undefined}>
+          <TextArea name="graph-text" required id={field} disabled={locked} rows={2} maxLength={160} spellCheck={false}
+            aria-invalid={!order} aria-describedby={!order ? field + "-error" : undefined}
+            value={text} onChange={e => change(e.currentTarget.value)} />
         </FormField>
       </details>
+      {!order && <FormField.Feedback id={field} error={t("invalid")} />}
     </>}
     <div className={styles.line}>
       <Button variant={plan?.data ? "secondary" : "primary"} data-action="preview-graph" disabled={!canPreview}

@@ -260,6 +260,7 @@ export function CheckMetricsDialog({ project, projects, tenant, routes, pipeline
           </ChoiceGroup>}
           <FormField.Group columns={2}>
             {(["from", "until"] as const).map(k => <FormField.DateTime label={t(k)} key={k}
+              error={!valid && k === (!draft.from ? "from" : "until") && t("invalid")}
               name={"metrics-" + k} required value={draft[k]} onChange={event => {
                 submit(undefined);
                 invalidate(undefined);
@@ -268,7 +269,7 @@ export function CheckMetricsDialog({ project, projects, tenant, routes, pipeline
           </FormField.Group>
           <Button type="submit" data-action={projects ? "run-history" : "refresh-check-metrics"} disabled={!canRead}>{t(projects ? "query" : "read")}</Button>
         </form>
-        {!valid ? <p role="alert">{t("invalid")}</p> : error ? <Alert status="warning">{t(error)}</Alert> :
+        {!valid ? null : error ? <Alert status="warning">{t(error)}</Alert> :
           loading ? <p role="status"><Spinner /> {t("loading")}</p> :
             report?.status === "LIMIT" ? <Alert status="warning">{t(projects ? "historyLimit" : "limit")}</Alert> :
               report && <>

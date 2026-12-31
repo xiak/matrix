@@ -193,10 +193,11 @@ function DutyPrompt({ view, action, busy, close, confirm }: {
         <Stamp value={term.expiresAt} /></div>}
       <p>{t(`confirm.${action}`)}</p>
       {action === "REQUEST" && <FormField.DateTime label={t("deadline")} id="duty-until" hint={t("future")}
-        name="duty-until" value={time} required disabled={busy} invalid={!!time && !valid} onChange={e => setTime(e.currentTarget.value)} />}
-      <FormField label={r("reason")} id="duty-reason" hint={r("reasonHint")}>
+        name="duty-until" value={time} required disabled={busy} error={!!time && !valid && t("future")} onChange={e => setTime(e.currentTarget.value)} />}
+      <FormField label={r("reason")} id="duty-reason" hint={r("reasonHint")}
+        error={!!reason && !validText("reason", reason) && r("reasonHint")}>
         <Input id="duty-reason" name="duty-reason" autoComplete="off" required disabled={busy} value={reason}
-          invalid={!!reason && !validText("reason", reason)} onChange={e => edit(e.currentTarget.value)} />
+          onChange={e => edit(e.currentTarget.value)} />
       </FormField>
     </div>
   </Dialog>;

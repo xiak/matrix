@@ -2713,7 +2713,11 @@ const connectedNodes = { status: "VERIFIED", selected: 3, connected: 2, observed
 const withNodes = (nodes: unknown, online = false) => ({ ...verified, observation: { ...verified.observation, online, nodes } });
 const revoked = { workloadId, bindingId, status: "REVOKED", verification: "NOT_APPLICABLE" };
 const poolButton = (key: string, kind = "action") => document.querySelector<HTMLButtonElement>(`[data-pool-${kind}="${key}"]`)!;
-const openDelegation = () => fireEvent.click(document.querySelector("[data-action=pool-delegation]")!);
+const openDelegation = async () => {
+  // The pool name is available before the lazy delegation controls mount.
+  await waitFor(() => expect(document.querySelector("[data-action=pool-delegation]")).toBeTruthy());
+  fireEvent.click(document.querySelector("[data-action=pool-delegation]")!);
+};
 const waitPool = (state: string) => waitFor(() =>
   expect(document.querySelector("[data-pool-delegation]")?.getAttribute("data-pool-delegation")).toBe(state));
 function changeDelegation(key: "BIND" | "REVOKE") {
@@ -2740,7 +2744,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     const f = await managePool(shared, unbound, { ...verified, observation: undefined, verification: "DENIED" },
       verified, revoked, unbound, { ...verified, bindingId: "wrb-" + "4".repeat(64) });
     fireEvent.click(screen.getByRole("button", { name: /2 个名额|2 concurrent/ }));
-    openDelegation();
+    await openDelegation();
     await waitPool("UNBOUND");
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain("60");
@@ -2786,7 +2790,7 @@ it.each([2, 3])("binds observer v%i with its exact template digest and recognize
   render(view());
   const template = { ...unbound.template, version, contentDigest: "sha256:" + "7".repeat(64) };
   const f = await managePool(shared, { ...unbound, template }, verified, { ...bound, template });
-  openDelegation();
+  await openDelegation();
   await waitPool("UNBOUND");
   changeDelegation("BIND");
   await waitPool("ACTIVE");
@@ -3104,7 +3108,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
       else { expect(init.body).toBeUndefined(); expect(init.headers["Idempotency-Key"]).toBeUndefined(); }
     }
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
-    openDelegation();
+    await openDelegation();
     await waitPool("ACTIVE");
     expect(poolButton("CHECK")).toBeTruthy();
     expect(document.querySelector("[data-pool-heartbeat]")).toBeNull();
@@ -3204,7 +3208,7 @@ it("rejects cross-purpose grants, invalid renewal state combinations, timestamps
   await waitHeartbeatError("unknown");
   expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(2);
   fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
-  openDelegation();
+  await openDelegation();
   await waitPool("unavailable");
   expect(poolButton("CHECK")).toBeNull();
 });
@@ -3214,7 +3218,7 @@ it("discards an in-flight delegation read when the tenant changes", async () => 
   const f = await managePool(shared);
   let finish!: (response: Response) => void;
   f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
-  openDelegation();
+  await openDelegation();
   await waitPool("loading");
   const signal = f.mock.calls[2]![1].signal;
   app.rerender(view("other"));
@@ -3230,7 +3234,7 @@ it("requires a fresh plan after a lost response, retains only the same intent ke
   let late!: (response: Response) => void;
   f.mockReturnValueOnce(new Promise<Response>((resolve) => { late = resolve; }))
     .mockResolvedValueOnce(Response.json(unbound)).mockResolvedValueOnce(Response.json(verified));
-  openDelegation();
+  await openDelegation();
   await waitPool("UNBOUND");
   vi.useFakeTimers();
   try {
@@ -3259,7 +3263,7 @@ it("does not retry a lost revocation against a replacement binding", async () =>
   render(view());
   const next = "wrb-" + "6".repeat(64);
   const f = await managePool(shared, bound, 503, { ...bound, bindingId: next }, { ...revoked, bindingId: next }, unbound);
-  openDelegation();
+  await openDelegation();
   await waitPool("ACTIVE");
   changeDelegation("REVOKE");
   await waitPool("unknown");
@@ -3276,7 +3280,7 @@ it("separates signed capacity freshness from connected nodes, actual zero, unava
   const zero = { ...connectedNodes, connected: 0, observedAt: "2026-12-24T08:31:01+00:00" };
   await managePool(shared, unbound, withNodes(connectedNodes), withNodes(zero, true),
     withNodes({ status: "UNAVAILABLE" }, true), verified, withNodes(connectedNodes), revoked, unbound);
-  openDelegation();
+  await openDelegation();
   await waitPool("UNBOUND");
   const dialog = screen.getByRole("dialog");
   const count = () => dialog.querySelector("[data-node-count]")?.textContent;
@@ -3318,7 +3322,7 @@ it("rejects invalid node counts, non-UTC or impossible timestamps, and fields ou
     { ...connectedNodes, observedAt: "2026-02-30T08:30:55Z" }, { ...connectedNodes, observedAt: "2026-12-24T08:30:55+08:00" },
     { ...connectedNodes, observedAt: undefined }, { ...connectedNodes, nodeIds: ["private-node"] }];
   await managePool(shared, ...invalid.flatMap((nodes) => [bound, withNodes(nodes)]));
-  openDelegation();
+  await openDelegation();
   for (const [index] of invalid.entries()) {
     if (index) fireEvent.click(poolButton("REFRESH"));
     await waitPool("ACTIVE");
@@ -3333,7 +3337,7 @@ it.each([[401, "denied"], [403, "denied"], [409, "changed"], [503, "unavailable"
   "drops old delegated access and observations on a %i refresh", async (code, state) => {
     render(view());
     await managePool(shared, bound, withNodes(connectedNodes), code);
-    openDelegation();
+    await openDelegation();
     await waitPool("ACTIVE");
     fireEvent.click(poolButton("CHECK"));
     await waitFor(() => expect(document.querySelector("[data-node-observation=VERIFIED]")).toBeTruthy());
@@ -3359,13 +3363,13 @@ it("rejects unexpected templates, binding identities and observations, and preve
     bound, { ...verified, observation: { ...verified.observation, poolId: "another" } },
     bound, { ...verified, verification: "UNAVAILABLE", observation: undefined }, revoked, unbound);
   for (let i = 0; i < invalid.length; i++) {
-    openDelegation();
+    await openDelegation();
     await waitPool("unavailable");
     expect(poolButton("BIND")).toBeNull();
     expect(poolButton("CHECK")).toBeNull();
     fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
   }
-  openDelegation();
+  await openDelegation();
   for (let i = 0; i < 2; i++) {
     await waitPool("ACTIVE");
     fireEvent.click(poolButton("CHECK"));
@@ -4972,8 +4976,14 @@ it("submits only project parameters, retries one unknown result with the same ke
   teamInput("task-name", "联调");
   teamInput("task-reason", "运费与包装");
   teamInput("minimum-pipelines", "9");
+  const minimum = document.querySelector<HTMLInputElement>('[name="minimum-pipelines"]')!;
+  expect(minimum.required).toBe(true);
+  expect(minimum.getAttribute("aria-invalid")).toBe("true");
+  expect(document.getElementById(minimum.getAttribute("aria-describedby")!)?.getAttribute("role")).toBe("alert");
   expect(teamAction("SUBMIT", true).disabled).toBe(true);
   teamInput("minimum-pipelines", "2");
+  expect(minimum.hasAttribute("aria-invalid")).toBe(false);
+  expect(minimum.hasAttribute("aria-describedby")).toBe(false);
   fireEvent.click(teamAction("SUBMIT", true));
   await screen.findByRole("alert");
   fireEvent.click(teamAction("SUBMIT", true));

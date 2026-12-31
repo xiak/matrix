@@ -35,14 +35,14 @@
 .input[type="checkbox"]:not([role="switch"])::before { width: var(--xiak-choice-mark-size); height: var(--xiak-choice-mark-size); border-radius: 0; clip-path: polygon(12% 44%, 38% 68%, 88% 12%, 100% 24%, 40% 90%, 0 55%); }
 .input:checked { border-color: var(--xiak-color-accent-primary); background: var(--xiak-color-accent-primary); }
 .input:checked::before { transform: scale(1); }
-.input:indeterminate { border-color: var(--xiak-color-accent-primary); background: var(--xiak-color-accent-primary); }
-.input:indeterminate::before { transform: scale(1); clip-path: none; height: 0.125rem; border-radius: 0; }
+.input[type="checkbox"]:indeterminate { border-color: var(--xiak-color-accent-primary); background: var(--xiak-color-accent-primary); }
+.input[type="checkbox"]:indeterminate::before { transform: scale(1); clip-path: none; height: 0.125rem; border-radius: 0; }
 @media (hover: hover) {
   .choice:hover .input:not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-border-control-hover); background: var(--xiak-color-bg-control-hover); }
-  .choice:hover .input:is(:checked, :indeterminate):not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-accent-hover); background: var(--xiak-color-accent-hover); }
+  .choice:hover .input:is(:checked, [type="checkbox"]:indeterminate):not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-accent-hover); background: var(--xiak-color-accent-hover); }
 }
 .choice:active .input:not(:disabled):not([aria-invalid="true"]) { background: var(--xiak-color-bg-control-pressed); }
-.choice:active .input:is(:checked, :indeterminate):not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-accent-pressed); background: var(--xiak-color-accent-pressed); }
+.choice:active .input:is(:checked, [type="checkbox"]:indeterminate):not(:disabled):not([aria-invalid="true"]) { border-color: var(--xiak-color-accent-pressed); background: var(--xiak-color-accent-pressed); }
 .input:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: 0.125rem; }
 .input[aria-invalid="true"] { border-color: var(--xiak-color-danger); }
 .choice:has(:disabled) { color: var(--xiak-color-text-disabled); cursor: not-allowed; }

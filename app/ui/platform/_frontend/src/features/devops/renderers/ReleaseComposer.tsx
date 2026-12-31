@@ -391,7 +391,7 @@ function ActionConfirmation({ intent, flow, header, disabled, tasks, onClose, on
         </Button>
       </>}>
       <p className={styles.explanation}>{t(`confirmHint.${intent}`)}</p>
-      {note && <FormField label={t("reason")} hint={t("reasonHint")}>
+      {note && <FormField label={t("reason")} hint={t("reasonHint")} error={reason && invalidNote && t("reasonHint")}>
         <Input name="release-reason" autoComplete="off" value={reason} required onChange={(e) => setReason(e.currentTarget.value)} />
       </FormField>}
       {flow && showImpact && <Impact flow={flow} />}
@@ -655,9 +655,10 @@ function PermissionPreview({ flow, project, credential, routes, pending, dirty, 
           <Alert status="warning">{t("impact")}</Alert>
           <p>{t("prepare")}</p>
           <div className={styles.projectId}>{t("projectId")} <code>{project.id}</code></div>
-          <FormField id={id} label={t("typeId")} hint={t("exact")}>
+          <FormField id={id} label={t("typeId")} hint={t("exact")}
+            error={confirmation && confirmation !== project.id && !project.id.startsWith(confirmation) && t("exact")}>
             <Input ref={input} id={id} name="confirm-project-id" required value={confirmation} disabled={posting}
-              autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" aria-describedby={id + "-hint"}
+              autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off"
               onChange={(event) => setConfirmation(event.currentTarget.value)} />
           </FormField>
         </> : !loading && preview === "changed" ? <>

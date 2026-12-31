@@ -2,6 +2,9 @@
 .inventory {
   --xiak-form-gap: var(--xiak-space-16);
   --xiak-form-label-gap: .3rem;
+  --xiak-form-feedback-gap: .2rem;
+  --xiak-form-feedback-size: .65rem;
+  --xiak-form-feedback-height: .9rem;
   --xiak-choice-size: .8rem;
   --xiak-choice-mark-size: .55rem;
   --xiak-radio-dot-size: .3rem;

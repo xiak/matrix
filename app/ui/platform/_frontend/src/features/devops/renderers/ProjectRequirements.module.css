@@ -15,7 +15,6 @@
   gap: var(--xiak-toolbar-gap);
 }
 .month { justify-content: space-between; }
-.workspace .filterError { color: var(--xiak-color-status-danger); }
 .switcher {
   display: grid;
   grid-template-columns: repeat(2, 1fr);

@@ -184,15 +184,15 @@ function TaskDialog({ task, team, onClose, onArrange, onStale, ...context }: Con
         <strong><bdi>{context.project.name}</bdi>{context.project.name !== context.project.id && <> · <bdi>{context.project.id}</bdi></>}</strong>
         <FormField label={r("release")} error={release && !valid && r("textError", { count: limits.release })}>
           <Input name="plan-release" ref={releaseField} autoComplete="off" required placeholder={plan("placeholder")}
-            invalid={!!release && !valid} value={release} onChange={e => setRelease(e.currentTarget.value)} />
+            value={release} onChange={e => setRelease(e.currentTarget.value)} />
         </FormField>
         <FormField.Group columns={2}>
           <FormField.DateTime label={plan("opensAt")} name="plan-opens-at" required min="2000-01-01T00:00:00" max="9999-12-31T23:59:59"
-            value={from} onChange={e => setFrom(e.currentTarget.value)} />
+            error={from && opensAt?.length !== 20 && t("invalidTime")} value={from} onChange={e => setFrom(e.currentTarget.value)} />
           <FormField.DateTime label={plan("closesAt")} name="plan-closes-at" required min="2000-01-01T00:00:00" max="9999-12-31T23:59:59"
+            error={until && (closesAt?.length !== 20 ? t("invalidTime") : opensAt?.length === 20 && !inOrder && t("windowOrder"))}
             value={until} onChange={e => setUntil(e.currentTarget.value)} />
         </FormField.Group>
-        {from && until && !inOrder && <Alert status="warning"><span role="alert">{t("invalidTime")}</span></Alert>}
         {team && <span className={styles.hint}>{t("team.selection")}</span>}
         {team && <ChoiceGroup legend={t("team.choose")}>
           {team.map(row => <Checkbox key={row.id} name="check-team-task" value={row.id} checked={chosen.includes(row.id)}

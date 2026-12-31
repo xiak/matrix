@@ -65,9 +65,10 @@ export function ScriptChecks({ task, nodes, locked, onChange }: Props) {
             </NativeSelect>
           </FormField>
           <FormField label={t("script.limit") + " (KiB)"} id={limit}
-            hint={task.script.minKiB + "–" + task.script.maxKiB}>
+            hint={task.script.minKiB + "–" + task.script.maxKiB} replaceHintOnError
+            error={!fileLimit(params.maxFileKiB, task.script) && <span data-graph-error="limit">{t("script.invalid")}</span>}>
             <Input id={limit} name="max-file-kib" inputMode="numeric" autoComplete="off" required disabled={locked}
-              value={params.maxFileKiB} invalid={!fileLimit(params.maxFileKiB, task.script)}
+              value={params.maxFileKiB}
               onChange={e => replace({ ...current, parameters: { ...params, maxFileKiB: e.currentTarget.value } })} />
           </FormField>
         </FormField.Group>
@@ -81,7 +82,7 @@ export function ScriptChecks({ task, nodes, locked, onChange }: Props) {
       </ChoiceGroup>
       <p className={styles.hint}>{t("script.shared")}</p>
     </div>
-    {invalid && <span role="alert" data-graph-error="limit">{invalid.id} · {t("script.invalid")}</span>}
-    {!previewWaves(nodes) && <span role="alert" data-graph-error="cycle">{t("script.cycle")}</span>}
+    {invalid && invalid !== current && <FormField.Feedback error={<span data-graph-error="limit">{invalid.id} · {t("script.invalid")}</span>} />}
+    {!previewWaves(nodes) && <FormField.Feedback error={<span data-graph-error="cycle">{t("script.cycle")}</span>} />}
   </div>;
 }

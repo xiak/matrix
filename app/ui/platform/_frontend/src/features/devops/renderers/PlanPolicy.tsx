@@ -168,17 +168,17 @@ export default function PlanPolicyDialog({ routes, tenant, project, credential, 
               const fieldId = id + field;
               const max = policy.platformLimits[field];
               const invalid = !integer(value(field), max);
-              return <FormField key={field} id={fieldId} label={t(field)}
+              return <FormField key={field} id={fieldId} label={t(field)} replaceHintOnError
                 hint={t("bounds", { current: policy.limits[field], max })} error={invalid && t("range", { max })}>
                 <Input id={fieldId} name={names[field]} inputMode="numeric" autoComplete="off" required
-                  aria-describedby={fieldId + (invalid ? "-error" : "-hint")} invalid={invalid}
                   value={value(field)} onChange={e => edit({ ...edits, [field]: e.currentTarget.value })} />
               </FormField>;
             })}
           </FormField.Group>}
-          {confirming ? <FormField label={t("reason")} id={id + "reason"} hint={t("reasonHint")}>
+          {confirming ? <FormField label={t("reason")} id={id + "reason"} hint={t("reasonHint")}
+            error={!!reason && !validText("reason", reason) && t("reasonHint")}>
             <Input id={id + "reason"} ref={input} name="policy-reason" required autoComplete="off"
-              aria-describedby={id + "reason-hint"} invalid={!!reason && !validText("reason", reason)} disabled={busy}
+              disabled={busy}
               value={reason} onChange={e => setReason(e.currentTarget.value)} />
           </FormField> : <>
             {policy.activatedAt && <div className={styles.record}>
@@ -192,10 +192,11 @@ export default function PlanPolicyDialog({ routes, tenant, project, credential, 
               e.preventDefault();
               if (historyValid) load({ history: { current, version: Number(revision) } });
             }}>
-              <FormField id={id + "revision"} label={t("history")}>
+              <FormField id={id + "revision"} label={t("history")}
+                error={!!revision && !historyValid && t("historyRange", { max: policy.version - 1 })}>
                 <Input id={id + "revision"} inputMode="numeric" name="policy-history-version" autoComplete="off"
                   value={revision} placeholder={policy.version === 1 ? "0" : "0 – " + (policy.version - 1)}
-                  invalid={!!revision && !historyValid} onChange={e => setRevision(e.currentTarget.value)} />
+                  required onChange={e => setRevision(e.currentTarget.value)} />
               </FormField>
               <Button type="submit" variant="secondary" data-policy-action="HISTORY" disabled={!historyValid}>
                 <History aria-hidden />{t("inspect")}

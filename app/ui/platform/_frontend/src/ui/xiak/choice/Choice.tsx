@@ -2,6 +2,7 @@
 
 import { forwardRef, useId, type InputHTMLAttributes, type ReactNode } from "react";
 import { classNames } from "../utils";
+import fields from "../form/FormField.module.css";
 import styles from "./Choice.module.css";
 
 type ChoiceProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "size"> & {
@@ -25,7 +26,7 @@ export const Radio = forwardRef<HTMLInputElement, ChoiceProps & { variant?: "def
 export const Checkbox = forwardRef<HTMLInputElement, ChoiceProps>(function Checkbox({ children, description, className, ...props }, ref) {
   return <label className={classNames(styles.choice, className)}>
     <input {...props} className={styles.input} ref={ref} type="checkbox" />
-    {caption(children, description)}
+    {caption(props.required ? <span>{children}<span aria-hidden="true" className={fields.required} /></span> : children, description)}
   </label>;
 });
 
@@ -33,8 +34,9 @@ export const Switch = forwardRef<HTMLInputElement, ChoiceProps>(function Switch(
   return <Checkbox {...props} ref={ref} role="switch" />;
 });
 
-export function ChoiceGroup({ legend, layout = "stack", children, className, disabled, variant }: {
+export function ChoiceGroup({ legend, layout = "stack", children, className, disabled, variant, required }: {
   legend: ReactNode;
+  required?: boolean;
   layout?: "stack" | "inline" | "grid" | "buttons";
   children: ReactNode;
   className?: string;
@@ -42,7 +44,7 @@ export function ChoiceGroup({ legend, layout = "stack", children, className, dis
   variant?: "default" | "text";
 }) {
   return <fieldset className={classNames(styles.group, className)} data-variant={variant} disabled={disabled}>
-    <legend>{legend}</legend>
+    <legend>{legend}{required && <span aria-hidden="true" className={fields.required} />}</legend>
     <div className={styles.options} data-layout={layout}>{children}</div>
   </fieldset>;
 }

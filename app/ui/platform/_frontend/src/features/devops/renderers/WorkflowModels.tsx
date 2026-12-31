@@ -203,8 +203,9 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
       {value && <>
         {!current && <div className={styles.fields}>
           <FormField.Group columns={2}>
-            <FormField label={t("name")}><Input name="model-name" required value={value.name} autoComplete="off"
-              placeholder={t("placeholder")} title={value.name} invalid={!!value.name && !validName(value.name)} disabled={!editable} onChange={e => {
+            <FormField label={t("name")} error={value.name && !validName(value.name) && t("names")}>
+              <Input name="model-name" required value={value.name} autoComplete="off"
+              placeholder={t("placeholder")} title={value.name} disabled={!editable} onChange={e => {
                 if (failure === "invalid") fail(undefined);
                 edit({ ...value, name: e.currentTarget.value });
               }} /></FormField>

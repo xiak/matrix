@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ChartNoAxesCombined, GitPullRequest } from "lucide-react";
-import { Alert, Button, CreateButton, EmptyState, ExpandableFilters, NativeSelect, PageHeader, Spinner, TablePagination, TableToolbar } from "@ui/xiak";
+import { Alert, Button, CreateButton, EmptyState, ExpandableFilters, FormField, NativeSelect, PageHeader, Spinner, TablePagination, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { SupplyChainDialog } from "./SupplyChain";
 import { CheckMetricsDialog } from "./CheckMetrics";
@@ -102,7 +102,8 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
     <PageHeader title={t("title")} back={{ label: focused ? labels("backToWork") : backLabel, onClick: onBack }}
       context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</bdi>}
       search={focused ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
-        labels: toolbar, focusRef: search, value: q, maxLength: 96, invalid, onChange: value => change({ q: value }) }}
+        labels: toolbar, focusRef: search, value: q, maxLength: 96, invalid, "aria-describedby": invalid ? "flow-search-error" : undefined,
+        onChange: value => change({ q: value }) }}
       filters={!focused && <ExpandableFilters key={project} label={toolbar.filters} applyLabel={toolbar.applyFilters}
         clearLabel={toolbar.clearFilters} onApply={values => change({ pipelineId: values.pipelineId, status: values.status as ChangeFilters["status"] })}
         fields={[
@@ -123,7 +124,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
           {directory.projects.map(p => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
         </NativeSelect>} />}
       {cursorReset && <p role="status" className={styles.reason}>{t("resetPage")}</p>}
-      {invalid ? <p role="alert" className={styles.reason}>{t("invalidSearch")}</p> :
+      {invalid ? <FormField.Feedback id="flow-search" error={t("invalidSearch")} /> :
         result?.error ? <Alert status="warning">{result.error === "changed" ? t("changed") : labels(result.error)}</Alert> :
         !page ? <div role="status" className={styles.wait}><Spinner />{t("read")}</div> :
         !rows.length && !after ? <EmptyState compact title={filtered ? labels("noMatches") : labels("noRuns")}

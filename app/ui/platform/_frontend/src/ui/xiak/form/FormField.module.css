@@ -39,17 +39,34 @@
   gap: var(--xiak-form-label-gap, var(--xiak-spacing-narrow));
 }
 .field[data-form-field="medium"] { width: min(100%, 32rem); }
+.field { row-gap: var(--xiak-form-feedback-gap, var(--xiak-spacing-narrow)); }
+.field > label:not(.implicit), .labelRow {
+  margin-block-end: calc(var(--xiak-form-label-gap, var(--xiak-spacing-narrow)) - var(--xiak-form-feedback-gap, var(--xiak-spacing-narrow)));
+}
 @media (width >= 48em) {
   .field[data-form-field="short"] { width: min(100%, 16rem); }
 }
 .labelRow { display: flex; align-items: center; justify-content: space-between; gap: var(--xiak-spacing-narrow); }
 .field > label:not(.implicit), .labelRow > label, .implicit > span { color: var(--xiak-color-label); font-size: var(--xiak-form-label-size, var(--xiak-font-size-control)); font-weight: var(--xiak-font-weight-semibold); line-height: var(--xiak-line-height-control); }
-.required { display: none; margin-inline-start: var(--xiak-spacing-narrow); color: var(--xiak-color-danger-text); }
+.field > label, .labelRow > label { min-width: 0; overflow-wrap: anywhere; }
+.required { margin-inline-start: .2rem; color: var(--xiak-color-danger-text); font-weight: var(--xiak-font-weight-semibold); }
 .required::after { content: "*"; }
-.field:has(:required, [aria-required="true"]) > :is(label, .labelRow) .required { display: inline; }
-.hint, .implicit > small { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); line-height: var(--xiak-line-height-control); overflow-wrap: anywhere; }
-.error { color: var(--xiak-color-danger-text); font-size: var(--xiak-font-size-control); line-height: var(--xiak-line-height-control); }
-.feedback { display: grid; }
-.feedback > p { grid-area: 1 / 1; overflow-wrap: anywhere; font-size: var(--xiak-font-size-caption); }
+.field:not(:has(:required, [aria-required="true"])) > :is(label, .labelRow) .required { display: none; }
+.hint, .implicit > small { color: var(--xiak-color-text-muted); }
+.error { color: var(--xiak-color-danger-text); }
+.feedback {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--xiak-form-feedback-gap, var(--xiak-spacing-narrow));
+}
+.feedback > div, .implicit > small {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--xiak-form-feedback-size, var(--xiak-font-size-caption));
+  line-height: var(--xiak-form-feedback-height, var(--xiak-line-height-control));
+  font-weight: var(--xiak-font-weight-regular);
+}
+.feedback[data-replace] > div { grid-area: 1 / 1; }
 .feedback > [aria-hidden="true"] { visibility: hidden; }
 }

@@ -327,6 +327,7 @@ function Editor({ source, item, busy, save, cancel }: {
   source: ReleaseSource; item?: SoftwareRelease; busy: boolean; save(value: ReleaseFields): void; cancel(): void;
 }) {
   const t = useTranslations("SoftwareReleases");
+  const formText = useTranslations("Collection");
   const [fields, set] = useState<ReleaseFields>({ tag: item?.tag ?? "", title: item?.title ?? "",
     notes: item?.notes ?? "", prerelease: item?.prerelease ?? false });
   const [checked, check] = useState(false);
@@ -344,9 +345,12 @@ function Editor({ source, item, busy, save, cancel }: {
         const Control = name === "notes" ? TextArea : Input;
         const invalid = checked && !fieldsValid[name];
         const id = "release-" + name;
-        return <FormField key={name} label={t(name)} id={id} hint={name === "tag" ? t(item ? "locked" : "tagHint") : undefined}
-          error={invalid ? name === "tag" ? t("tagError") : t("textError", { count: name === "notes" ? limits.design : limits.title }) : undefined}>
-          <Control required id={id} name={id} autoComplete="off" value={fields[name]} invalid={invalid}
+        const label = t(name);
+        const error = invalid && (!fields[name] ? formText("fieldRequired", { label }) :
+          name === "tag" ? t("tagError") : t("textError", { count: name === "notes" ? limits.design : limits.title }));
+        return <FormField key={name} label={label} id={id} replaceHintOnError error={error}
+          hint={name === "tag" ? t(item ? "locked" : "tagHint") : undefined}>
+          <Control required id={id} name={id} autoComplete="off" value={fields[name]}
             readOnly={name === "tag" && !!item} onChange={e => set({ ...fields, [name]: e.currentTarget.value })} />
         </FormField>;
       })}

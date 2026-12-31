@@ -176,9 +176,10 @@ function SealPrompt({ report, channel, next, busy, close, submit }: {
       <strong>{report.release} · {channel === "NORMAL" ? r("duty.NORMAL") : r("duty.HOTFIX")} · {t("revision")} {next}</strong>
       <p>{t("boundary")}</p>
       <Sources report={report} />
-      <FormField label={r("reason")} id="baseline-reason" hint={r("reasonHint")}>
+      <FormField label={r("reason")} id="baseline-reason" hint={r("reasonHint")}
+        error={!!reason && !valid && r("reasonHint")}>
         <Input name="baseline-reason" id="baseline-reason" autoComplete="off" required value={reason} disabled={busy}
-          invalid={!!reason && !valid} onChange={e => edit(e.currentTarget.value)} />
+          onChange={e => edit(e.currentTarget.value)} />
       </FormField>
     </div>
   </Dialog>;

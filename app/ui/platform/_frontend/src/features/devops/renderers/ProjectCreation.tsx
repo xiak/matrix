@@ -121,15 +121,13 @@ export default function ProjectCreation({ tenant, credential, routes, projects, 
     <FormField id={form + "-name"} label={t("projectName")} error={nameError}
       labelAction={<span className={styles.nameLength}>{Array.from(title).length} / 63</span>}>
       <Input ref={nameInput} id={form + "-name"} name="project-name" required autoComplete="off"
-        placeholder={t("projectNameExample")} value={name} disabled={busy || created} invalid={!!nameError}
-        aria-describedby={nameError ? form + "-name-error" : undefined}
+        placeholder={t("projectNameExample")} value={name} disabled={busy || created}
         onChange={e => { edit(); setName(e.currentTarget.value); }} />
     </FormField>
     <Wizard.Options label={t("projectOptions")} summary={customId} invalid={!!idError} disabled={busy || created}>
       <FormField id={form + "-id"} label={t("projectId")} error={idError} hint={t("newProjectIdHint")} replaceHintOnError>
         <Input id={form + "-id"} name="project-id" autoComplete="off" autoCapitalize="none" spellCheck={false}
-          placeholder={t("automaticProjectId")} value={customId} disabled={busy || created} invalid={!!idError}
-          aria-describedby={form + (idError ? "-id-error" : "-id-hint")}
+          placeholder={t("automaticProjectId")} value={customId} disabled={busy || created}
           onChange={e => { edit(); setCustomId(e.currentTarget.value); }} />
       </FormField>
     </Wizard.Options>
