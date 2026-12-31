@@ -11,6 +11,7 @@ matrix_go_library(
         "build_execution.go",
         "changes.go",
         "check_reporting.go",
+        "development.go",
         "executor.go",
         "ingress_read.go",
         "jira.go",

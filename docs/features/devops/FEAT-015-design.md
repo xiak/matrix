@@ -277,6 +277,20 @@
 | 一致性 | [事件记录](../../../app/service/devops/internal/delivery/data/postgres/workflow_runtime.go)按租户隔离并只追加。按实例、定义摘要和节点派生独立命令标识。在同一可串行化事务中记录调用、单个指定流水线的受理和审计。普通来源受理仍要求完整扇出。流水线终态是持久待消费事实，核对运行 ID、来源事件与输入摘要后，收件记录和新调用一起提交。重启重放有序事件，拒绝跳号、串用和冲突的结果 |
 | 追溯 | 运维查询 `workflow-instance` 只接受租户、项目与实例 ID，按原修订返回启用人、触发对象、固定版本、节点状态、调用与结果序列。查询不读取当前 GitLab 账号或修改运行。历史查询不代替成员的项目和流水线读授权 |
 
+##### 开发任务与变更
+
+[开发任务](../../../app/service/devops/internal/delivery/domain/development.go)属于项目成员，可以引用同项目的需求修订。项目长期保留仓库绑定，单次任务记录独立分支、MR 和本次检查的两个提交。任务与流水线中的可复用作业有不同的生命周期。
+
+| 边界 | 规则 |
+| --- | --- |
+| 可见性 | 项目接口 `development-tasks` 的 GET 返回本人的目录，指定 `id` 读取详情。服务端核对租户、项目、主体、需求、仓库绑定和定义所引用的流水线权限，详情还逐个核对运行读权限。写入须有项目需求编辑权和运维明确授予的开发范围。页面不能指定代用身份 |
+| 建立 | POST 携带幂等键。首次 `CREATE` 确定标题、可选需求及修订、来源规格摘要、绑定摘要、目标分支和启用的流程摘要。每个成员在同一项目限定一条开发路由，最多 100 个任务。来源例行健康观察不改变任务归属 |
+| 开发 | `START` 只接受第 1 版，确认默认分支后从该提交创建 `feat/devops-candidates/<任务 ID>`。开发者自行提交变更。`SUBMIT` 只接受第 3 版，重新读取目标和分支提交，无新提交时返回 412。一次任务只确认一个草稿 MR 和一个源提交 |
+| 恢复 | [开发用例](../../../app/service/devops/internal/delivery/usecase/runadmission/development.go)先在 PostgreSQL 追加待确认记录，再通过 [GitLab](../../../app/service/devops/internal/delivery/data/gitlab/development.go) 写入并回读。远程调用在可串行化事务外。重试按原意图核对已创建对象，分支身份不符、多个 MR 或已关闭均不新建。第 2、4 版表示待确认，第 3、5 版记录确认结果。只追加的表按租户强制行隔离，记录授权决定与命令摘要 |
+| 推进 | 服务每 15 秒复核待处理的 MR、分支、双端提交及绑定，匹配后交给[变更流程运行时](#变更流程运行时)。流程限已启用的 `CHANGE`、显式流水线调用与汇合。结果只从对应实例及节点读取。页面在等待和运行时每 5 秒刷新，不参与调度。任务保留待评审状态 |
+
+运维通过 `MATRIX_DEVOPS_TASK_ROUTES_FILE` 配置 [DevelopmentRoute](../../../app/service/devops/internal/delivery/domain/development.go) 数组，逐项限定租户、项目、成员、来源、GitLab 项目号、流程及启用摘要。缺省不开启。写入使用 `MATRIX_DEVOPS_TASK_GITLAB_ROOT` 下独立的 `GITLAB_DEVELOPMENT` 凭据投影，按租户和 [GitLabDevelopmentReference](../../../app/service/devops/sourcecredential/material.go) 解析。使用受信 HTTPS，私有 CA 由 `MATRIX_DEVOPS_TASK_TRUST_ROOT` 提供。需要具备开发权限的项目服务连接，个人授权不用于代写，观察、取源和状态上报沿用各自的权限边界。
+
 ##### Jira 连接与工单事件
 
 Matrix 的用户、会话和项目权限仍由 IAM 管理。Jira 授权只让已登录的成员连接外部账号。来自 Jira 的用户名、邮箱、组和登录状态均不授予 Matrix 权限。项目页从「需求与计划」进入「Jira 连接」，分别管理个人和团队。需求草稿的「从 Jira 导入」始终使用个人连接。

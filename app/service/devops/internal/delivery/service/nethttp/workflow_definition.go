@@ -14,6 +14,63 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
+func (v *handler) developmentTasks(w http.ResponseWriter, r *http.Request) {
+	write := r.Method == http.MethodPost
+	if write {
+		if !v.acceptEnvelope(w, r, http.MethodPost, true) {
+			return
+		}
+	} else if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	var key, id string
+	var cmd domain.DevelopmentCommand
+	if write {
+		key, ok = idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		raw, ok := decodeJSON[json.RawMessage](w, r)
+		if !ok {
+			return
+		}
+		if !exactProjectDocument(raw, &cmd) || !cmd.Valid() {
+			writeDelivery(w, r, nil, domain.ErrDevelopment)
+			return
+		}
+	} else if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		id = q.Get("id")
+		if err != nil || len(q) != 1 || len(q["id"]) != 1 || !domain.ValidDevelopmentID(id) {
+			writeDelivery(w, r, nil, domain.ErrDevelopment)
+			return
+		}
+	}
+	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	authorize := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, target)
+	}
+	var result any
+	var err error
+	if write {
+		result, err = v.config.Development.Change(r.Context(), project, a, cmd, key, authorize)
+	} else {
+		result, err = v.config.Development.Read(r.Context(), project, a, id, authorize)
+	}
+	if errors.Is(err, port.ErrPermissionDenied) || errors.Is(err, port.ErrUnauthenticated) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	writeDelivery(w, r, result, err)
+}
+
 func (v *handler) workflowDefinitions(w http.ResponseWriter, r *http.Request) {
 	write := r.Method == http.MethodPost
 	if write {

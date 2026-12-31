@@ -1,5 +1,5 @@
 import type { Messages } from "next-intl";
-import { BookMarked, Boxes, FileText, FolderKanban, GitBranch, GitPullRequest, LayoutDashboard, LayoutGrid, Server, SlidersHorizontal, Tag, Workflow } from "lucide-react";
+import { BookMarked, Boxes, FileText, FolderKanban, GitBranch, GitPullRequest, LayoutDashboard, LayoutGrid, ListChecks, Server, SlidersHorizontal, Tag, Workflow } from "lucide-react";
 import type { SiderAction, SiderMenu } from "@ui/xiak";
 
 export type DevOpsView = "overview" | "pipelines" | "environments";
@@ -30,6 +30,7 @@ export function devOpsMenu(messages: Messages, page: string, standalone: boolean
   items.push({ id: "projects", icon: FolderKanban, label: t.manageProjects, selected: page === "projects",
     ...(workspace?.projects ?? pending) });
   project("requirements", messages.Requirements.title, FileText, t.collaboration);
+  project("task-management", messages.DevelopmentTasks.title, ListChecks, t.collaboration);
   project("project-repositories", messages.ProjectRepositories.title, BookMarked, t.collaboration);
   project("project-changes", messages.ProjectChanges.title, GitPullRequest, t.collaboration);
   view("pipelines", GitBranch, t.continuousDelivery);

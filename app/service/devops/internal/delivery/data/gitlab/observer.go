@@ -77,7 +77,7 @@ func openService(ctx context.Context, c devops.SourceConnection, credentials Cre
 	if c.Spec.AdapterID != devops.GitLabAdapterID || c.Spec.GitLabAccess == devops.GitLabPaused || devops.ValidateSourceConnection(c) != nil {
 		return nil, devops.SourceConnectionReasonProviderUnsupported
 	}
-	origin, scope := c.Spec.EndpointOrigin, c.Metadata.Scope
+	origin := c.Spec.EndpointOrigin
 	if _, managed := sourcetrust.PublicOrigin(origin); managed {
 		return nil, devops.SourceConnectionReasonProviderUnsupported
 	}
@@ -88,6 +88,11 @@ func openService(ctx context.Context, c devops.SourceConnection, credentials Cre
 	if err != nil {
 		return nil, devops.SourceConnectionReasonSecretUnavailable
 	}
+	return openReference(ctx, c, credentials, trust, ref)
+}
+
+func openReference(ctx context.Context, c devops.SourceConnection, credentials CredentialResolver, trust TrustResolver, ref devops.ResourceID) (*session, devops.SourceConnectionHealthReason) {
+	origin, scope := c.Spec.EndpointOrigin, c.Metadata.Scope
 	roots, custom, err := trust.Resolve(ctx, scope, origin)
 	if err != nil || custom != (roots != nil) || custom && len(roots.Subjects()) == 0 {
 		return nil, devops.SourceConnectionReasonProviderUnavailable
@@ -234,6 +239,13 @@ func (s *session) defaultBranch(ctx context.Context, r devops.RepositoryBindingS
 }
 
 func (s *session) branchTip(ctx context.Context, r devops.RepositoryBindingSpec, branch string, primary bool) (string, string) {
+	tip, status, _ := s.lookupBranch(ctx, r, branch, primary)
+	return tip, status
+}
+
+// Creation is allowed only after an explicit not-found reply. A mismatched
+// identity also means SourceChanged, but is never evidence of absence.
+func (s *session) lookupBranch(ctx context.Context, r devops.RepositoryBindingSpec, branch string, primary bool) (string, string, bool) {
 	var b struct {
 		Name    string `json:"name"`
 		Default *bool  `json:"default"`
@@ -243,15 +255,15 @@ func (s *session) branchTip(ctx context.Context, r devops.RepositoryBindingSpec,
 	}
 	status, _ := s.get(ctx, "projects/"+string(r.ExternalRepositoryID)+"/repository/branches/"+url.PathEscape(branch), &b, 0)
 	if status != domain.SourceReadable {
-		return "", status
+		return "", status, status == domain.SourceChanged
 	}
 	if b.Default == nil || !objectID.MatchString(b.Commit.ID) || strings.Trim(b.Commit.ID, "0") == "" {
-		return "", domain.SourceUnavailable
+		return "", domain.SourceUnavailable, false
 	}
 	if *b.Default != primary || b.Name != branch {
-		return "", domain.SourceChanged
+		return "", domain.SourceChanged, false
 	}
-	return b.Commit.ID, domain.SourceReadable
+	return b.Commit.ID, domain.SourceReadable, false
 }
 
 func (s *session) verifyProject(ctx context.Context, r devops.RepositoryBindingSpec, required int) (string, string) {

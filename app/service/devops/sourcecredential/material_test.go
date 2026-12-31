@@ -59,6 +59,43 @@ func TestMaterialDecodeRejectsNonCanonicalAndUnsafeValues(t *testing.T) {
 	}
 }
 
+func TestGitLabTaskCredentialIsProjectSpecificAndSeparateFromChecks(t *testing.T) {
+	const origin = "https://git.example.test"
+	read, err := GitLabAPIReference("external", origin, "project-api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := GitLabReportReference("external", origin, "project-api", "151")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := GitLabDevelopmentReference("external", origin, "project-api", "151")
+	if err != nil || task == read || task == report {
+		t.Fatal("a read or report grant must not permit task writes", err)
+	}
+	for _, other := range []struct {
+		connection devopsv1.ResourceID
+		origin     string
+		ref, repo  devopsv1.ResourceID
+	}{
+		{"external", origin, "project-api", "152"},
+		{"external", "https://other.example.test", "project-api", "151"},
+		{"other", origin, "project-api", "151"},
+		{"external", origin, "other-api", "151"},
+	} {
+		next, err := GitLabDevelopmentReference(other.connection, other.origin, other.ref, other.repo)
+		if err != nil || next == task {
+			t.Fatal("shared task authority", other, err)
+		}
+	}
+	if _, err := GitLabDevelopmentReference("external", "http://git.example.test", "project-api", "151"); err == nil {
+		t.Fatal("accepted an insecure task route")
+	}
+	if _, err := NewMaterial(PurposeGitLabDevelopment, []byte("test-development-key-01"), []byte("test-development-key-02")); err == nil {
+		t.Fatal("task grants cannot fall back to an older credential")
+	}
+}
+
 func TestDirectoryNameBindsPurposeTenantAndReference(t *testing.T) {
 	scope := devopsv1.ResourceScope{TenantID: "tenant:one"}
 	reference := devopsv1.ResourceID("credential:one")

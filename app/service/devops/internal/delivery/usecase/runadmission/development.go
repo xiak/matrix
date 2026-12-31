@@ -1,0 +1,472 @@
+package runadmission
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+	"time"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+	iam "github.com/xiak/matrix/api/iam/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
+)
+
+type DevelopmentRecord struct {
+	Task         domain.DevelopmentTask
+	Key, Request string
+}
+type developmentTransaction interface {
+	WorkflowTransaction
+	DevelopmentRecords(context.Context, domain.DevelopmentRoute, string) ([]DevelopmentRecord, error)
+	AppendDevelopment(context.Context, DevelopmentRecord, string) error
+	DevelopmentRequirement(context.Context, domain.DevelopmentRoute, string) (uint64, error)
+}
+type DevelopmentGit interface {
+	Prepare(context.Context, devops.SourceConnection, domain.DevelopmentTask) (string, string, error)
+	Apply(context.Context, devops.SourceConnection, domain.DevelopmentTask) (string, uint64, error)
+}
+type Development struct {
+	admission *Usecase
+	routes    []domain.DevelopmentRoute
+	git       DevelopmentGit
+	reader    MergeRequestReader
+}
+
+func NewDevelopment(u *Usecase, routes []domain.DevelopmentRoute, git DevelopmentGit, reader MergeRequestReader) (*Development, error) {
+	if u == nil || git == nil || reader == nil || len(routes) == 0 || len(routes) > 256 {
+		return nil, ErrInvalidArgument
+	}
+	seen := map[[3]string]bool{}
+	for _, r := range routes {
+		k := [3]string{string(r.Tenant), string(r.Project), r.Owner}
+		if !r.Valid() || seen[k] {
+			return nil, ErrInvalidArgument
+		}
+		seen[k] = true
+	}
+	return &Development{u, append([]domain.DevelopmentRoute(nil), routes...), git, reader}, nil
+}
+
+type DevelopmentRun struct {
+	Node     string            `json:"nodeId"`
+	Pipeline devops.ResourceID `json:"pipelineId"`
+	domain.WorkflowStep
+}
+type DevelopmentView struct {
+	domain.DevelopmentTask
+	Instance    string           `json:"instanceId,omitempty"`
+	StateOfFlow string           `json:"workflowState,omitempty"`
+	Runs        []DevelopmentRun `json:"runs,omitempty"`
+}
+type DevelopmentPage struct {
+	Scope      devops.ResourceScope `json:"scope"`
+	Project    devops.ResourceID    `json:"projectId"`
+	Owner      string               `json:"ownerId"`
+	Repository string               `json:"repositoryPath"`
+	Target     string               `json:"targetBranch"`
+	Workflow   string               `json:"workflowName"`
+	Items      []DevelopmentView    `json:"items"`
+}
+type developmentAccess struct {
+	route      domain.DevelopmentRoute
+	connection devops.SourceConnection
+	binding    devops.RepositoryBinding
+	definition domain.WorkflowDefinition
+	decision   string
+}
+type TaskAuthorization func(iam.Action, iam.ResourceKind, devops.ResourceID) (port.Authorization, error)
+
+func grant(a port.Authorization, auth TaskAuthorization, action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (string, error) {
+	d, err := auth(action, kind, id)
+	if errors.Is(err, port.ErrActionDenied) {
+		return "", port.ErrPermissionDenied
+	}
+	if err != nil {
+		return "", err
+	}
+	if d.Subject != a.Subject || d.RequestID != a.RequestID || d.TenantID != a.TenantID || d.CorrelationID != a.CorrelationID || d.TraceParent != a.TraceParent || d.DecisionID == a.DecisionID ||
+		port.ValidateAuthorizationForRequest(d, action, kind, id) != nil {
+		return "", port.ErrAuthorizationUnavailable
+	}
+	return d.DecisionID, nil
+}
+
+func (s *Development) access(ctx context.Context, p devops.ResourceID, a port.Authorization, auth TaskAuthorization, write bool) (x developmentAccess, err error) {
+	if s == nil || auth == nil || a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, p) != nil {
+		return x, port.ErrPermissionDenied
+	}
+	for _, r := range s.routes {
+		if r.Owner == a.Subject.ID && r.Project == p && r.Tenant == a.TenantID {
+			x.route = r
+			break
+		}
+	}
+	r := x.route
+	if r.Owner == "" {
+		return x, port.ErrPermissionDenied
+	}
+	if _, err = grant(a, auth, iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, p); err != nil {
+		return x, err
+	}
+	if write {
+		if s.admission.config.SalesClosed {
+			return x, ErrPreconditionFailed
+		}
+		if _, err = grant(a, auth, iam.ActionDevOpsRequirementEdit, iam.ResourceDevOpsProject, p); err != nil {
+			return x, err
+		}
+		if x.decision, err = grant(a, auth, iam.ActionDevOpsReleaseStart, iam.ResourceDevOpsProject, p); err != nil {
+			return x, err
+		}
+	}
+	err = s.admission.workflowTx(ctx, r.Tenant, func(t WorkflowTransaction, _ time.Time) error {
+		c, b, err := loadGitLab(ctx, t, devops.ResourceScope{TenantID: r.Tenant}, p, r.Source, r.Repository)
+		if err != nil {
+			return err
+		}
+		d, ok, err := t.ActiveWorkflow(ctx, p, r.Workflow)
+		if err != nil {
+			return err
+		}
+		if !ok || d.Digest != r.Digest || c.Spec.GitLabAccess != "" || d.Subject != "CHANGE" {
+			return ErrPreconditionFailed
+		}
+		x.connection, x.binding, x.definition = c, b, d
+		return nil
+	})
+	if err != nil {
+		return x, err
+	}
+	if _, err = grant(a, auth, iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, x.binding.Metadata.ID); err != nil {
+		return x, err
+	}
+	for _, id := range x.definition.Graph.Pipelines() {
+		if _, err = grant(a, auth, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, id); err != nil {
+			return x, err
+		}
+	}
+	return x, nil
+}
+
+// Recheck frozen authorities inside each serializable write. IAM and remote
+// Git operations always happen outside the transaction retry loop.
+func (x developmentAccess) verify(ctx context.Context, t WorkflowTransaction, write bool) error {
+	r := x.route
+	c, b, err := loadGitLab(ctx, t, x.connection.Metadata.Scope, r.Project, r.Source, r.Repository)
+	if err != nil {
+		return err
+	}
+	d, ok, err := t.ActiveWorkflow(ctx, r.Project, r.Workflow)
+	if err != nil {
+		return err
+	}
+	if !ok || d.Digest != r.Digest || domain.SourceSpecDigest(c.Spec) != domain.SourceSpecDigest(x.connection.Spec) || c.Spec.GitLabAccess != "" || b.Metadata.ID != x.binding.Metadata.ID || b.ContentDigest != x.binding.ContentDigest {
+		return domain.ErrFlowConflict
+	}
+	if !write {
+		return nil
+	}
+	acts, err := t.LoadMatchingActiveRevisions(ctx, b.Metadata.ID, b.ContentDigest)
+	if err != nil {
+		return err
+	}
+	targets := map[devops.ResourceID]devops.PipelineRevisionReference{}
+	for _, a := range acts {
+		if a.Pipeline.ActiveRevision != nil {
+			targets[a.Pipeline.Metadata.ID] = *a.Pipeline.ActiveRevision
+		}
+	}
+	if !d.SupportsChange(targets) {
+		return ErrPreconditionFailed
+	}
+	return nil
+}
+func latestTasks(rows []DevelopmentRecord) []domain.DevelopmentTask {
+	tasks := []domain.DevelopmentTask{}
+	for j, r := range rows {
+		if j+1 == len(rows) || r.Task.ID != rows[j+1].Task.ID {
+			tasks = append(tasks, r.Task)
+		}
+	}
+	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].Updated.After(tasks[j].Updated) })
+	return tasks
+}
+func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Authorization, id string, auth TaskAuthorization) (DevelopmentPage, error) {
+	var zero DevelopmentPage
+	if id != "" && !domain.ValidDevelopmentID(id) {
+		return zero, domain.ErrDevelopment
+	}
+	x, err := s.access(ctx, p, a, auth, false)
+	if err != nil {
+		return zero, err
+	}
+	r := x.route
+	page := DevelopmentPage{Scope: x.binding.Metadata.Scope, Project: p, Owner: r.Owner, Repository: x.binding.Spec.RepositoryPath, Target: x.binding.Spec.TrustedDefaultBranch, Workflow: x.definition.Name}
+	err = s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
+		t, ok := tx.(developmentTransaction)
+		if !ok {
+			return ErrPreconditionFailed
+		}
+		if err := x.verify(ctx, t, false); err != nil {
+			return err
+		}
+		rows, err := t.DevelopmentRecords(ctx, r, id)
+		if err != nil {
+			return err
+		}
+		page.Items = []DevelopmentView{}
+		for _, d := range latestTasks(rows) {
+			if !d.Matches(r, x.binding, x.connection) {
+				continue
+			}
+			view := DevelopmentView{DevelopmentTask: d}
+			if id != "" && d.State == domain.TaskInReview {
+				i, found, err := t.LoadWorkflow(ctx, p, d.InstanceID())
+				if err != nil {
+					return err
+				}
+				view.StateOfFlow = "PENDING"
+				if found {
+					if i.Start.Trigger != d.Trigger() || i.Start.Digest != d.Digest || i.Start.Workflow != d.Workflow {
+						return ErrReplayConflict
+					}
+					view.Instance = i.Start.ID
+					view.StateOfFlow = i.State
+					for _, n := range x.definition.Graph.Nodes {
+						if n.Kind == "PIPELINE" {
+							view.Runs = append(view.Runs, DevelopmentRun{n.ID, n.Pipeline, i.Steps[n.ID]})
+						}
+					}
+				}
+			}
+			page.Items = append(page.Items, view)
+		}
+		if id != "" && len(page.Items) != 1 {
+			return ErrPreconditionFailed
+		}
+		return nil
+	})
+	if err != nil {
+		return zero, err
+	}
+	for _, v := range page.Items {
+		for _, run := range v.Runs {
+			if run.Run != "" {
+				if _, err := grant(a, auth, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, run.Run); err != nil {
+					return zero, err
+				}
+			}
+		}
+	}
+	return page, nil
+}
+
+func (s *Development) Change(ctx context.Context, p devops.ResourceID, a port.Authorization, cmd domain.DevelopmentCommand, key string, auth TaskAuthorization) (domain.DevelopmentTask, error) {
+	var zero domain.DevelopmentTask
+	if key == "" || !cmd.Valid() {
+		return zero, domain.ErrDevelopment
+	}
+	x, err := s.access(ctx, p, a, auth, true)
+	if err != nil {
+		return zero, err
+	}
+	raw, _ := json.Marshal(cmd)
+	rec := DevelopmentRecord{Key: domain.ContentDigest([]byte(key)), Request: domain.ContentDigest(raw)}
+	result, err := s.transition(ctx, x, cmd, rec, "", "", 0)
+	if err != nil {
+		return zero, err
+	}
+	if cmd.Action == "CREATE" || result.Version == cmd.Expected+2 {
+		return result, nil
+	}
+	if result.Version == cmd.Expected {
+		tip, base, err := s.git.Prepare(ctx, x.connection, result)
+		if err != nil {
+			return zero, err
+		}
+		if tip == "" {
+			return zero, domain.ErrDevelopmentUnavailable
+		}
+		rec.Task = result
+		result, err = s.transition(ctx, x, cmd, rec, tip, base, 0)
+		if err != nil {
+			return zero, err
+		}
+	}
+	if result.Version == cmd.Expected+2 {
+		return result, nil
+	}
+	if result.Version != cmd.Expected+1 {
+		return zero, domain.ErrFlowConflict
+	}
+	tip, iid, err := s.git.Apply(ctx, x.connection, result)
+	if err != nil {
+		return zero, err
+	}
+	if tip == "" {
+		return zero, domain.ErrDevelopmentUnavailable
+	}
+	rec.Task = result
+	return s.transition(ctx, x, cmd, rec, tip, result.Base, iid)
+}
+
+func (s *Development) transition(ctx context.Context, x developmentAccess, cmd domain.DevelopmentCommand, rec DevelopmentRecord, tip, base string, iid uint64) (domain.DevelopmentTask, error) {
+	var out, zero domain.DevelopmentTask
+	r := x.route
+	err := s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, at time.Time) error {
+		t, ok := tx.(developmentTransaction)
+		if !ok {
+			return ErrPreconditionFailed
+		}
+		if err := x.verify(ctx, t, true); err != nil {
+			return err
+		}
+		rows, err := t.DevelopmentRecords(ctx, r, "")
+		if err != nil {
+			return err
+		}
+		var last DevelopmentRecord
+		draft := rec
+		count := 0
+		for _, row := range rows {
+			d := row.Task
+			if d.Version == 1 {
+				count++
+			}
+			if d.ID == cmd.ID {
+				last = row
+			}
+			if row.Key == rec.Key {
+				if rec.Request != row.Request || !d.Matches(r, x.binding, x.connection) {
+					return domain.ErrFlowConflict
+				}
+				if d.Version == 1 || d.Version == cmd.Expected+2 {
+					out = d
+					return nil
+				}
+			}
+		}
+		if cmd.Action == "CREATE" {
+			if count >= 100 {
+				return ErrPreconditionFailed
+			}
+			var revision uint64
+			if cmd.Requirement != "" {
+				revision, err = t.DevelopmentRequirement(ctx, r, cmd.Requirement)
+				if err != nil {
+					return err
+				}
+			}
+			if cmd.RequirementVersion != revision {
+				return domain.ErrFlowConflict
+			}
+			out, err = domain.NewDevelopmentTask(r, x.binding, x.connection, cmd, revision, rec.Key, at)
+		} else {
+			d := last.Task
+			if !d.Matches(r, x.binding, x.connection) || d.Version < cmd.Expected || d.Version > cmd.Expected+2 {
+				return domain.ErrFlowConflict
+			}
+			if d.Version > cmd.Expected {
+				if last.Request != rec.Request {
+					return domain.ErrFlowConflict
+				}
+				if d.Version == cmd.Expected+2 {
+					out = d
+					return nil
+				}
+				draft.Key = last.Key
+			}
+			if d.Requirement != "" && d.Version == cmd.Expected {
+				rev, e := t.DevelopmentRequirement(ctx, r, d.Requirement)
+				if e != nil {
+					return e
+				}
+				if rev != d.RequirementVersion {
+					return domain.ErrFlowConflict
+				}
+			}
+			if tip == "" || d.Version > rec.Task.Version {
+				out = d
+				return nil
+			}
+			if d != rec.Task {
+				return domain.ErrFlowConflict
+			}
+			out, err = d.Advance(tip, base, iid, at)
+		}
+		if err != nil {
+			return err
+		}
+		draft.Task = out
+		return t.AppendDevelopment(ctx, draft, x.decision)
+	})
+	if err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+// Poll samples only the confirmed branch, MR and tips. The API cannot supply
+// an event or completion. An old admitted run can still drain after a change.
+func (s *Development) Poll(ctx context.Context) error {
+	var problems []error
+	for _, r := range s.routes {
+		var pending []domain.DevelopmentTask
+		err := s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
+			t, ok := tx.(developmentTransaction)
+			if !ok {
+				return ErrPreconditionFailed
+			}
+			records, err := t.DevelopmentRecords(ctx, r, "")
+			if err != nil {
+				return err
+			}
+			pending = nil
+			for _, d := range latestTasks(records) {
+				if d.DevelopmentRoute != r || d.State != domain.TaskInReview {
+					continue
+				}
+				i, ok, err := t.LoadWorkflow(ctx, r.Project, d.InstanceID())
+				if err != nil {
+					return err
+				}
+				if !ok || i.State == "RUNNING" {
+					pending = append(pending, d)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		for _, d := range pending {
+			w := WorkflowSubscription{Tenant: r.Tenant, Project: r.Project, Source: r.Source, Repository: r.Repository, Branch: d.Branch, Workflow: r.Workflow, Digest: r.Digest}
+			obs, err := s.admission.observeBranch(ctx, s.reader, w)
+			if err == nil && (obs == nil || obs.sourceDigest != d.SourceDigest || obs.fact != d.Trigger()) {
+				obs = &workflowObservation{}
+				err = domain.ErrFlowConflict
+			}
+			if _, e := s.admission.driveWorkflow(ctx, w, obs, err); e != nil {
+				problems = append(problems, e)
+			}
+		}
+	}
+	return errors.Join(problems...)
+}
+func (s *Development) Watch(ctx context.Context, interval time.Duration, report func(error)) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if err := s.Poll(ctx); err != nil && report != nil {
+			report(err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
