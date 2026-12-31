@@ -1153,3 +1153,113 @@ func TestWorkflowGraphLimits(t *testing.T) {
 		t.Fatal("accepted 129 links")
 	}
 }
+
+func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.T) {
+	now := time.Now().UTC()
+	actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "editor"}
+	job := func(id, stage string, parents ...string) WorkflowNode {
+		return WorkflowNode{ID: id, Name: id, Stage: stage, Kind: "PIPELINE", KindVersion: 1, Mode: "INVOKE", Pipeline: "build", Needs: append([]string{}, parents...)}
+	}
+	a, b, c := job("a", "first"), job("b", "first"), job("c", "second", "b")
+	join := WorkflowNode{ID: "join", Name: "Join", Stage: "end", Kind: "JOIN", KindVersion: 1, Needs: []string{"a", "c"}}
+	graph := WorkflowGraph{Stages: []WorkflowStage{{"first", "Parallel"}, {"second", "Dependent"}, {"end", "Result"}}, Nodes: []WorkflowNode{join, c, a, b}}
+	setup := func(g WorkflowGraph) (WorkflowDefinition, WorkflowStart) {
+		t.Helper()
+		zero := uint64(0)
+		d, err := (WorkflowDefinition{}).Apply("org", "shop", actor, WorkflowCommand{Action: "SAVE", Expected: &zero, Name: "Review", Subject: "CHANGE", Graph: &g}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err = d.Apply("org", "shop", actor, WorkflowCommand{Action: "ACTIVATE", ID: d.ID, Digest: d.Digest, Expected: &d.Revision}, now.Add(time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := WorkflowChange{Scope: d.Scope, Project: d.Project, Source: "git", Repository: "123", Binding: "binding", BindingDigest: ContentDigest([]byte("bound")), Branch: "topic", Target: "main", Change: normalizedChange().Change}
+		return d, WorkflowStart{ID: fact.InstanceID(d.ID), Trigger: fact, Workflow: d.ID, Revision: d.Revision, Digest: d.Digest, At: now.Add(2 * time.Second), Targets: map[devops.ResourceID]devops.PipelineRevisionReference{"build": {ID: "pipeline-revision-" + devops.ResourceID(strings.Repeat("e", 48)), ContentDigest: ContentDigest([]byte("build")), Revision: 3}}}
+	}
+	d, start := setup(graph)
+	for _, outcome := range []devops.PipelineRunState{devops.PipelineRunFailed, devops.PipelineRunCancelled, devops.PipelineRunSucceeded} {
+		i, err := RestoreWorkflow(d, start, nil)
+		if err != nil || len(i.Ready()) != 2 {
+			t.Fatal(err, i.Steps)
+		}
+		event := func(n WorkflowNode, result devops.PipelineRunState) WorkflowEvent {
+			e, err := i.expected(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Sequence = len(i.Events) + 1
+			e.Kind = WorkflowInvoked
+			if result != "" {
+				e.Kind = WorkflowCompleted
+				e.Outcome = result
+			}
+			e.At = start.At.Add(time.Duration(e.Sequence) * time.Second)
+			return e
+		}
+		apply := func(e WorkflowEvent) {
+			t.Helper()
+			if err := i.Apply(e); err != nil {
+				t.Fatal(err)
+			}
+			if err := i.Apply(e); err != nil || len(i.Events) != e.Sequence {
+				t.Fatal("redelivery", err)
+			}
+		}
+		if i.Apply(event(c, "")) == nil || i.Apply(event(a, outcome)) == nil {
+			t.Fatal("premature call or result")
+		}
+		apply(event(a, ""))
+		apply(event(b, ""))
+		if i.Steps["a"].Run == i.Steps["b"].Run {
+			t.Fatal("invocation collision")
+		}
+		wrong := event(a, outcome)
+		wrong.Node = "b"
+		if i.Apply(wrong) == nil {
+			t.Fatal("sibling result")
+		}
+		wrong = event(a, outcome)
+		wrong.Sequence++
+		if i.Apply(wrong) == nil {
+			t.Fatal("gap")
+		}
+		apply(event(b, devops.PipelineRunSucceeded))
+		if len(i.Ready()) != 1 || i.Ready()[0].ID != "c" {
+			t.Fatal("unrelated branch blocked c")
+		}
+		apply(event(c, ""))
+		apply(event(a, outcome))
+		if i.State != "RUNNING" {
+			t.Fatal("lost in-flight branch")
+		}
+		apply(event(c, devops.PipelineRunSucceeded))
+		recovered, err := RestoreWorkflow(d, start, i.Events)
+		if err != nil || recovered.State != i.State || len(recovered.Ready()) != 0 {
+			t.Fatal("restore", err)
+		}
+		if outcome == devops.PipelineRunSucceeded {
+			if recovered.State != "SUCCEEDED" || recovered.Steps["join"].State != "SUCCEEDED" {
+				t.Fatal("join did not run")
+			}
+		} else if recovered.State != "FAILED" || recovered.Steps["join"].State != "SKIPPED" {
+			t.Fatal("failure missing")
+		}
+		different := start
+		different.Trigger.Change.HeadCommit = strings.Repeat("c", 40)
+		different.ID = different.Trigger.InstanceID(d.ID)
+		if _, err := RestoreWorkflow(d, different, i.Events); err == nil {
+			t.Fatal("foreign history")
+		}
+	}
+	for _, n := range []WorkflowNode{
+		{ID: "a", Name: "A", Kind: "APPROVAL", KindVersion: 1, Stage: "first", TimeoutHours: 1, Needs: []string{}},
+		{ID: "a", Name: "A", Kind: "PIPELINE", KindVersion: 1, Stage: "first", Mode: "OBSERVE", Pipeline: "build", Needs: []string{}},
+	} {
+		graph.Nodes[2] = n
+		def, fact := setup(graph)
+		if _, err := RestoreWorkflow(def, fact, nil); !errors.Is(err, ErrInvalidFlow) {
+			t.Fatal("unsupported node ran", n.Kind, err)
+		}
+	}
+}

@@ -2549,6 +2549,64 @@ REVOKE ALL ON FUNCTION delivery.check_workflow_definition() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER workflow_definition BEFORE INSERT ON delivery.workflow_definitions
     FOR EACH ROW EXECUTE FUNCTION delivery.check_workflow_definition();
 
+-- The definition and start are immutable. Only the control plane appends
+-- facts. A dispatch and its one concrete run must commit in the same transaction.
+CREATE TABLE IF NOT EXISTS delivery.workflow_instances (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    workflow_id text COLLATE "C" NOT NULL,
+    revision bigint NOT NULL,
+    id text COLLATE "C" NOT NULL CHECK (id ~ '^instance-[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    PRIMARY KEY (tenant_id,id),
+    FOREIGN KEY (tenant_id,project_id,workflow_id,revision)
+        REFERENCES delivery.workflow_definitions(tenant_id,project_id,workflow_id,revision),
+    CHECK ((document->>'id'=id AND document->>'workflowId'=workflow_id
+        AND (document->>'revision')::bigint=revision AND document->>'digest' ~ '^sha256:[a-f0-9]{64}$'
+        AND document#>>'{trigger,scope,tenantId}'=tenant_id AND document#>>'{trigger,projectId}'=project_id
+        AND (document->>'at')::timestamptz=transaction_timestamp()
+        AND jsonb_typeof(document->'targets')='object') IS TRUE)
+);
+CREATE INDEX IF NOT EXISTS workflow_subscription ON delivery.workflow_instances
+    (tenant_id,project_id,workflow_id,(document->>'digest'),(document#>>'{trigger,sourceBranch}'));
+ALTER TABLE delivery.workflow_instances ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.workflow_instances FORCE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS delivery.workflow_node_events (
+    tenant_id text COLLATE "C" NOT NULL,
+    instance_id text COLLATE "C" NOT NULL,
+    sequence integer NOT NULL CHECK (sequence BETWEEN 1 AND 64),
+    node_id text COLLATE "C" NOT NULL,
+    kind text COLLATE "C" NOT NULL,
+    run_id text COLLATE "C",
+    source_event_id text COLLATE "C",
+    input_digest text COLLATE "C",
+    document jsonb NOT NULL,
+    PRIMARY KEY (tenant_id,instance_id,sequence),
+    UNIQUE (tenant_id,instance_id,node_id,kind),
+    FOREIGN KEY (tenant_id,instance_id) REFERENCES delivery.workflow_instances(tenant_id,id),
+    FOREIGN KEY (tenant_id,run_id,input_digest) REFERENCES delivery.pipeline_runs(tenant_id,id,input_digest)
+        DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((document->>'kind'=kind AND (document->>'sequence')::integer=sequence
+        AND document->>'nodeId'=node_id AND (document->>'recordedAt')::timestamptz=transaction_timestamp()
+        AND document->>'runId' IS NOT DISTINCT FROM run_id
+        AND document->>'sourceEventId' IS NOT DISTINCT FROM source_event_id
+        AND document->>'inputDigest' IS NOT DISTINCT FROM input_digest
+        AND ((kind='INVOCATION_BLOCKED'
+               AND document->>'reason' IN ('CHANGE_SUPERSEDED','WORKFLOW_CHANGED','REVISION_CHANGED','SALES_CLOSED')
+               AND run_id IS NULL AND input_digest IS NULL AND source_event_id IS NULL)
+           OR (kind IN ('PIPELINE_INVOKED','PIPELINE_COMPLETED') AND run_id IS NOT NULL
+               AND source_event_id IS NOT NULL AND input_digest IS NOT NULL))
+        AND CASE WHEN kind='PIPELINE_COMPLETED' THEN document->>'outcome' IN ('SUCCEEDED','FAILED','CANCELLED')
+                 ELSE NOT (document ? 'outcome') END) IS TRUE)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_dispatch
+    ON delivery.workflow_node_events(tenant_id,source_event_id) WHERE kind='PIPELINE_INVOKED';
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_run_receipt
+    ON delivery.workflow_node_events(tenant_id,run_id,kind) WHERE run_id IS NOT NULL;
+ALTER TABLE delivery.workflow_node_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.workflow_node_events FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.release_template_revisions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -3166,7 +3224,7 @@ BEGIN
         'repository_lookups', 'gitlab_grants',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -5011,6 +5069,7 @@ DECLARE
     admitted_content_digest text;
     submitted_run_count integer;
     expected_run_count bigint;
+    workflow_pipeline text;
     queued_run_count bigint;
     run_index integer;
     audit_index integer;
@@ -5135,6 +5194,32 @@ BEGIN
     PERFORM pg_advisory_xact_lock(
         hashtextextended('matrix-devops-queued-runs-v1:' || effective_tenant_id, 0)
     );
+    -- Ordinary source deliveries still fan out to every matching revision.
+    -- A workflow command is narrower: bind the sole submitted run to its
+    -- frozen definition node, project, change, revision and input before insert.
+    IF EXISTS (SELECT FROM delivery.workflow_node_events
+        WHERE tenant_id=effective_tenant_id AND source_event_id=admitted_event_id AND kind='PIPELINE_INVOKED') THEN
+        SELECT node->>'pipelineId' INTO workflow_pipeline
+        FROM delivery.workflow_node_events e
+        JOIN delivery.workflow_instances i ON i.tenant_id=e.tenant_id AND i.id=e.instance_id
+        JOIN delivery.workflow_definitions d ON d.tenant_id=i.tenant_id AND d.project_id=i.project_id
+            AND d.workflow_id=i.workflow_id AND d.revision=i.revision
+        CROSS JOIN LATERAL jsonb_array_elements(d.document#>'{graph,nodes}') node
+        WHERE e.tenant_id=effective_tenant_id AND e.source_event_id=admitted_event_id AND e.kind='PIPELINE_INVOKED'
+          AND e.run_id=submitted_runs#>>'{0,id}' AND e.input_digest=submitted_runs#>>'{0,inputDigest}'
+          AND i.project_id=admitted_project_id AND i.document#>'{trigger,change}'=submitted_event#>'{spec,change}'
+          AND i.document#>>'{trigger,repositoryBindingId}'=admitted_repository_binding_id
+          AND i.document#>>'{trigger,repositoryBindingDigest}'=admitted_repository_binding_digest
+          AND d.document->>'action'='ACTIVATE' AND d.document->>'subject'='CHANGE'
+          AND d.document->>'digest'=i.document->>'digest'
+          AND node->>'id'=e.node_id AND node->>'kind'='PIPELINE' AND node->>'kindVersion'='1'
+          AND node->>'mode'='INVOKE' AND node->>'pipelineId'=submitted_runs#>>'{0,pipelineId}'
+          AND i.document->'targets'->(node->>'pipelineId')->>'id'=submitted_runs#>>'{0,input,pipelineRevisionId}'
+          AND i.document->'targets'->(node->>'pipelineId')->>'contentDigest'=submitted_runs#>>'{0,input,pipelineRevisionDigest}';
+        IF workflow_pipeline IS NULL OR submitted_run_count<>1 THEN
+            RAISE EXCEPTION 'invalid workflow dispatch' USING ERRCODE='23503';
+        END IF;
+    END IF;
     SELECT count(*) INTO expected_run_count
       FROM delivery.pipelines AS pipeline
       JOIN delivery.pipeline_revisions AS revision
@@ -5147,7 +5232,8 @@ BEGIN
        AND revision.project_id = admitted_project_id
        AND revision.repository_binding_id = admitted_repository_binding_id
        AND revision.repository_binding_digest = admitted_repository_binding_digest
-       AND revision.document#>>'{spec,triggerPolicy}' = 'CHANGE';
+       AND revision.document#>>'{spec,triggerPolicy}' = 'CHANGE'
+       AND (workflow_pipeline IS NULL OR pipeline.id=workflow_pipeline);
     IF expected_run_count <> submitted_run_count THEN
         RAISE EXCEPTION USING ERRCODE = '23503',
             MESSAGE = 'PipelineRun fan-out does not match active revisions';
@@ -11426,7 +11512,8 @@ REVOKE ALL ON ALL TABLES IN SCHEMA delivery
 GRANT SELECT, INSERT ON delivery.executor_pools TO matrix_devops_api;
 GRANT UPDATE (runner_set,min_nodes,recycle_seconds,parallelism,paused,version,decision_id,request_id) ON delivery.executor_pools TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
-GRANT SELECT, INSERT ON delivery.team_task_revisions, delivery.workflow_definitions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.team_task_revisions, delivery.workflow_definitions,
+    delivery.workflow_instances, delivery.workflow_node_events TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_template_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;

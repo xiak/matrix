@@ -113,23 +113,8 @@ func (usecase *Usecase) admit(ctx context.Context, command Command, expected *de
 					}
 					runs[index] = run
 				}
-				queued, err := tx.QueuedRunCount(txCtx)
-				if err != nil {
-					return err
-				}
-				if queued > MaximumQueuedRuns || uint64(len(runs)) > MaximumQueuedRuns-queued {
-					return ErrQueueCapacityExceeded
-				}
-
 				admission := Admission{Event: event, Runs: runs}
-				submission := Submission{
-					Admission:   admission,
-					AuditEvents: newAuditEvents(admission, command),
-				}
-				if err := ValidateSubmission(submission); err != nil {
-					return fmt.Errorf("invalid run admission submission: %w", err)
-				}
-				if err := tx.CommitAdmission(txCtx, submission); err != nil {
+				if err := commitAdmission(txCtx, tx, admission, command); err != nil {
 					return err
 				}
 				result = Result{Admission: admission}
@@ -229,4 +214,26 @@ func mapDomainError(err error) error {
 	default:
 		return err
 	}
+}
+
+func commitAdmission(ctx context.Context, tx Transaction, admission Admission, command Command) error {
+	queued, err := tx.QueuedRunCount(ctx)
+	if err != nil {
+		return err
+	}
+	if queued > MaximumQueuedRuns || uint64(len(admission.Runs)) > MaximumQueuedRuns-queued {
+		return ErrQueueCapacityExceeded
+	}
+
+	submission := Submission{
+		Admission:   admission,
+		AuditEvents: newAuditEvents(admission, command),
+	}
+	if err := ValidateSubmission(submission); err != nil {
+		return fmt.Errorf("invalid run admission submission: %w", err)
+	}
+	if err := tx.CommitAdmission(ctx, submission); err != nil {
+		return err
+	}
+	return nil
 }

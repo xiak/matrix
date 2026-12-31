@@ -230,6 +230,10 @@ var objectID = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
 // A visible project may be empty or have a disabled or restricted repository.
 // Require a readable current default branch. Never consume a web or clone URL.
 func (s *session) defaultBranch(ctx context.Context, r devops.RepositoryBindingSpec) (string, string) {
+	return s.branchTip(ctx, r, r.TrustedDefaultBranch, true)
+}
+
+func (s *session) branchTip(ctx context.Context, r devops.RepositoryBindingSpec, branch string, primary bool) (string, string) {
 	var b struct {
 		Name    string `json:"name"`
 		Default *bool  `json:"default"`
@@ -237,14 +241,14 @@ func (s *session) defaultBranch(ctx context.Context, r devops.RepositoryBindingS
 			ID string `json:"id"`
 		} `json:"commit"`
 	}
-	status, _ := s.get(ctx, "projects/"+string(r.ExternalRepositoryID)+"/repository/branches/"+url.PathEscape(r.TrustedDefaultBranch), &b, 0)
+	status, _ := s.get(ctx, "projects/"+string(r.ExternalRepositoryID)+"/repository/branches/"+url.PathEscape(branch), &b, 0)
 	if status != domain.SourceReadable {
 		return "", status
 	}
 	if b.Default == nil || !objectID.MatchString(b.Commit.ID) || strings.Trim(b.Commit.ID, "0") == "" {
 		return "", domain.SourceUnavailable
 	}
-	if !*b.Default || b.Name != r.TrustedDefaultBranch {
+	if *b.Default != primary || b.Name != branch {
 		return "", domain.SourceChanged
 	}
 	return b.Commit.ID, domain.SourceReadable
@@ -286,12 +290,15 @@ func (o *Observer) ReadRepositories(ctx context.Context, c devops.SourceConnecti
 	if o == nil || ctx == nil || c.Spec.AdapterID != o.ID() || devops.ValidateSourceConnection(c) != nil || !q.Valid(c.Metadata.ID) || q.Confirm != nil && !devops.RepositoryMatchesSource(o.ID(), *q.Confirm) {
 		return fail(domain.SourceUnsupported)
 	}
-	if q.MergeRequest != 0 {
+	if q.MergeRequest != 0 || q.SourceBranch != "" {
 		s, _ := openService(ctx, c, o.credentials, o.trust, "")
 		if s == nil {
 			return fail(domain.SourceUnavailable)
 		}
 		defer s.close()
+		if q.SourceBranch != "" {
+			return s.openChange(ctx, *q.Confirm, q.SourceBranch)
+		}
 		change, _, status := s.mergeRequest(ctx, *q.Confirm, q.MergeRequest, 20)
 		if status != domain.SourceReadable {
 			return fail(status)

@@ -564,3 +564,69 @@ func TestProjectWriteNeverFallsBackToTheReadCredential(t *testing.T) {
 		t.Fatal("paused service opened")
 	}
 }
+
+func TestWorkflowSourceChecksExactBranchAndRefetchesMR(t *testing.T) {
+	const tip = "2222222222222222222222222222222222222222"
+	const mr = `{"iid":14,"project_id":9007199254740993,"source_project_id":9007199254740993,"target_project_id":9007199254740993,"state":"opened","source_branch":"feat/proof","target_branch":"release/stable","sha":"` + tip + `"}`
+	for _, tt := range []struct {
+		name, list, detail, status string
+		more, matched              bool
+	}{
+		{"no current MR", "[]", "", domain.SourceReadable, false, false},
+		{"stale index", "[" + strings.Replace(mr, tip, strings.Repeat("4", 40), 1) + "]", mr, domain.SourceReadable, false, true},
+		{"exact", "[" + mr + "]", mr, domain.SourceReadable, false, true},
+		{"fork", "[" + strings.Replace(mr, `"source_project_id":9007199254740993`, `"source_project_id":2`, 1) + "]", "", domain.SourceChanged, false, false},
+		{"ambiguous", "[" + mr + "," + mr + "]", "", domain.SourceChanged, false, false},
+		{"paged", "[" + mr + "]", "", domain.SourceUnavailable, true, false},
+		{"moved", "[" + mr + "]", strings.Replace(mr, tip, strings.Repeat("3", 40), 1), domain.SourceChanged, false, false},
+		{"wrong source", "[" + mr + "]", strings.Replace(mr, "feat/proof", "feat/other", 1), domain.SourceChanged, false, false},
+		{"wrong target", "[" + mr + "]", strings.Replace(mr, "release/stable", "main", 1), domain.SourceChanged, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.EscapedPath() {
+				case single + "/merge_requests":
+					if r.URL.RawQuery != "page=1&per_page=2&scope=all&source_branch=feat%2Fproof&state=opened&target_branch=release%2Fstable" {
+						t.Error("unscoped query")
+					}
+					if tt.more {
+						w.Header().Set("X-Next-Page", "2")
+					}
+					fmt.Fprint(w, tt.list)
+				case single:
+					fmt.Fprint(w, row)
+				case head:
+					fmt.Fprint(w, proof)
+				case single + "/repository/branches/feat%2Fproof":
+					fmt.Fprint(w, `{"name":"feat/proof","default":false,"commit":{"id":"`+tip+`"}}`)
+				case single + "/merge_requests/14":
+					if tt.detail == "" {
+						t.Error("unapproved MR")
+					}
+					fmt.Fprint(w, tt.detail)
+				default:
+					t.Error("unexpected route")
+					w.WriteHeader(404)
+				}
+			})
+			spec := candidate(c)
+			q := domain.RepositoryLookup{Confirm: &spec, SourceBranch: "feat/proof"}
+			got := o.ReadRepositories(t.Context(), c, q)
+			if !got.Valid(c.Metadata.ID, q) || got.Status != tt.status || (got.Change != nil) != tt.matched {
+				t.Fatal(got)
+			}
+			q.SourceBranch = "other"
+			if tt.matched && got.Valid(c.Metadata.ID, q) {
+				t.Fatal("foreign branch response")
+			}
+			q.MergeRequest = 14
+			if q.Valid(c.Metadata.ID) {
+				t.Fatal("ambiguous request")
+			}
+			q.MergeRequest, q.Actor, q.Project = 0, "alice", "project"
+			if q.Valid(c.Metadata.ID) {
+				t.Fatal("personal discovery authorized automation")
+			}
+		})
+	}
+}
