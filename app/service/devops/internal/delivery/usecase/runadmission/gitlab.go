@@ -129,7 +129,7 @@ func (u *Usecase) observeBranch(ctx context.Context, reader MergeRequestReader, 
 	if obs.Change == nil {
 		return &workflowObservation{}, nil
 	}
-	return &workflowObservation{version: c.Metadata.ResourceVersion, fact: domain.WorkflowTrigger{
+	return &workflowObservation{sourceDigest: domain.SourceSpecDigest(c.Spec), version: c.Metadata.ResourceVersion, fact: domain.WorkflowTrigger{
 		Scope: scope, Project: w.Project, Source: w.Source, Repository: w.Repository, Binding: b.Metadata.ID,
 		BindingDigest: b.ContentDigest, Branch: w.Branch, Target: spec.TrustedDefaultBranch, Change: *obs.Change}}, nil
 }

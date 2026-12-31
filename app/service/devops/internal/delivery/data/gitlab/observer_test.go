@@ -91,6 +91,104 @@ func candidate(c devops.SourceConnection) devops.RepositoryBindingSpec {
 	return devops.RepositoryBindingSpec{SourceConnectionID: c.Metadata.ID, ExternalRepositoryID: "9007199254740993", RepositoryPath: "acme/back/services", TrustedDefaultBranch: "release/stable"}
 }
 
+type taskCredential struct{ *identity }
+
+func (i taskCredential) Resolve(_ context.Context, scope devops.ResourceScope, ref devops.ResourceID) (sourcecredential.Material, error) {
+	c := i.connection
+	want, err := sourcecredential.GitLabDevelopmentReference(c.Metadata.ID, c.Spec.EndpointOrigin, c.Spec.FetchCredentialRef, candidate(c).ExternalRepositoryID)
+	if err != nil || c.Metadata.Scope != scope || ref != want {
+		return sourcecredential.Material{}, errors.New("wrong task credential")
+	}
+	return sourcecredential.NewMaterial(sourcecredential.PurposeGitLabDevelopment, []byte(sampleToken), nil)
+}
+
+func TestTaskGitLabWriteRequiresProjectRoleExactBranchAndNoClosedMR(t *testing.T) {
+	for _, variant := range []string{"reader", "mismatched", "closed", "recovered"} {
+		t.Run(variant, func(t *testing.T) {
+			base, tip := strings.Repeat("1", 40), strings.Repeat("b", 40)
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != "GET" || req.Header.Get("PRIVATE-TOKEN") != sampleToken || req.Header.Get("Authorization") != "" {
+					t.Error("unexpected write or identity")
+					w.WriteHeader(403)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch req.URL.EscapedPath() {
+				case single:
+					project := row
+					if variant != "reader" {
+						project = strings.Replace(row, ":20}", ":30}", 1)
+					}
+					fmt.Fprint(w, project)
+				case head:
+					fmt.Fprint(w, proof)
+				case single + "/merge_requests":
+					if req.URL.Query().Get("state") != "all" || !strings.HasPrefix(req.URL.Query().Get("source_branch"), "feat/devops-candidates/task-") {
+						t.Error("missing task history")
+					}
+					fmt.Fprint(w, `[{"state":"closed","iid":17}]`)
+				default:
+					const prefix = single + "/repository/branches/"
+					branch := strings.TrimPrefix(req.URL.Path, prefix)
+					if !strings.HasPrefix(branch, "feat/devops-candidates/task-") {
+						t.Error("unexpected ref")
+					}
+					commit := base
+					if variant == "mismatched" {
+						branch = "another"
+					}
+					if variant == "closed" {
+						commit = tip
+					}
+					fmt.Fprintf(w, `{"name":%q,"default":false,"commit":{"id":%q}}`, branch, commit)
+				}
+			}))
+			defer srv.Close()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			c, err := domain.NewSourceConnection(devops.CreateSourceConnectionRequest{ID: "gitlab-source", Name: "gitlab-source", Spec: devops.SourceConnectionSpec{AdapterID: devops.GitLabAdapterID, EndpointOrigin: srv.URL, FetchCredentialRef: "project-api"}}, devops.ResourceScope{TenantID: "tenant-one"}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, _, err = domain.ObserveSourceConnectionHealth(c, c.Metadata.ResourceVersion, domain.SourceConnectionHealthObservation{Health: devops.SourceConnectionReady, Reason: devops.SourceConnectionReasonObserved}, now.Add(time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := &identity{c, x509.NewCertPool()}
+			id.roots.AddCert(srv.Certificate())
+			writer := TaskWriter{taskCredential{id}, trust{id}}
+			b := bind(t, c, candidate(c))
+			route := domain.DevelopmentRoute{Tenant: c.Metadata.Scope.TenantID, Project: b.ProjectID, Owner: "dev", Source: c.Metadata.ID, Repository: b.Spec.ExternalRepositoryID, Workflow: "flow-" + strings.Repeat("b", 32), Digest: domain.ContentDigest([]byte("flow"))}
+			d, err := domain.NewDevelopmentTask(route, b, c, domain.DevelopmentCommand{Action: "CREATE", Title: "Review"}, 0, domain.ContentDigest([]byte("retry")), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			advance := func(sha string) {
+				d, err = d.Advance(sha, base, 0, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			advance(base)
+			if variant == "closed" {
+				advance(base)
+				advance(tip)
+			}
+			got, mr, err := writer.Apply(t.Context(), c, d)
+			want := domain.ErrFlowConflict
+			if variant == "reader" {
+				want = domain.ErrPublicationDenied
+			}
+			if variant == "recovered" {
+				if err != nil || got != base || mr != 0 {
+					t.Fatal("could not reconcile created branch", err)
+				}
+			} else if !errors.Is(err, want) || got != "" || mr != 0 {
+				t.Fatal("wrong result", got, mr, err)
+			}
+		})
+	}
+}
+
 func TestProjectDiscoveryConfirmationAndBinding(t *testing.T) {
 	o, c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {

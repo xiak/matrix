@@ -2586,6 +2586,33 @@ CREATE OR REPLACE TRIGGER workflow_definition BEFORE INSERT ON delivery.workflow
 
 -- The definition and start are immutable. Only the control plane appends
 -- facts. A dispatch and its one concrete run must commit in the same transaction.
+CREATE TABLE IF NOT EXISTS delivery.development_tasks (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    owner_id text COLLATE "C" NOT NULL CHECK (owner_id <> ''),
+    task_id text COLLATE "C" NOT NULL CHECK (task_id ~ '^task-[a-f0-9]{32}$'),
+    version integer NOT NULL CHECK (version BETWEEN 1 AND 5),
+    predecessor integer GENERATED ALWAYS AS (nullif(version-1,0)) STORED,
+    binding_id text COLLATE "C" NOT NULL,
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text COLLATE "C" NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    decision_id text NOT NULL CHECK (decision_id <> ''),
+    document jsonb NOT NULL,
+    PRIMARY KEY (tenant_id,project_id,owner_id,task_id,version),
+    FOREIGN KEY (tenant_id,project_id,owner_id,task_id,predecessor)
+        REFERENCES delivery.development_tasks(tenant_id,project_id,owner_id,task_id,version),
+    FOREIGN KEY (tenant_id,binding_id,project_id) REFERENCES delivery.repository_bindings(tenant_id,id,project_id),
+    CHECK ((document->>'tenantId'=tenant_id AND document->>'projectId'=project_id AND
+      document->>'ownerId'=owner_id AND document->>'id'=task_id AND document->>'bindingId'=binding_id AND
+      document->>'sourceBranch'='feat/devops-candidates/'||task_id AND (document->>'version')::integer=version AND
+      document->>'state'=(ARRAY['TODO','BRANCH_PENDING','DEVELOPING','MR_PENDING','IN_REVIEW'])[version] AND
+      (document->>'updatedAt')::timestamptz=transaction_timestamp()) IS TRUE)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS development_request
+    ON delivery.development_tasks(tenant_id,project_id,owner_id,key_digest) WHERE version IN (1,2,4);
+ALTER TABLE delivery.development_tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.development_tasks FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.workflow_instances (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -3264,7 +3291,7 @@ BEGIN
         'repository_lookups', 'gitlab_grants', 'jira_grants', 'jira_grant_log',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'development_tasks', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -11563,7 +11590,7 @@ GRANT UPDATE (version,sealed) ON delivery.jira_grants TO matrix_devops_api;
 GRANT INSERT ON delivery.jira_grant_log TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.hosting_observations TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.team_task_revisions, delivery.workflow_definitions,
-    delivery.workflow_instances, delivery.workflow_node_events TO matrix_devops_api;
+    delivery.workflow_instances, delivery.workflow_node_events, delivery.development_tasks TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.release_template_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.plan_policy_revisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.requirement_revisions TO matrix_devops_api;

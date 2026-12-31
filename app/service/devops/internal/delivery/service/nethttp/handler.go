@@ -14,6 +14,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/pipelineconfiguration"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runcontrol"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/sourceingress"
 )
@@ -44,6 +45,7 @@ type Config struct {
 	Readiness     func(context.Context) (devopsv1.Readiness, error)
 	NewRequestID  func() (string, error)
 	Mainline      *mainline.Ledger
+	Development   *runadmission.Development
 	SourceIngress SourceIngress
 	RunControl    RunControl
 }
@@ -120,6 +122,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/plan-policy", value.planPolicy)
 	routes.HandleFunc("/v1/projects/{projectId}/release-permissions", value.releasePermissions)
 	routes.HandleFunc("/v1/projects/{projectId}/workflow-models", value.workflowDefinitions)
+	routes.HandleFunc("/v1/projects/{projectId}/development-tasks", value.developmentTasks)
 	routes.HandleFunc("/v1/projects/{projectId}/workflow-node-types", value.workflowNodeTypes)
 	routes.HandleFunc("/v1/projects/{projectId}/release-templates", value.releaseTemplates)
 	routes.HandleFunc("/v1/projects/{projectId}/release-flow", value.releaseFlow)

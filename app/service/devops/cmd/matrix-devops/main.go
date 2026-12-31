@@ -21,11 +21,13 @@ import (
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitlab"
 	iamhttp "github.com/xiak/matrix/app/service/devops/internal/delivery/data/iamhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/jira"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/paashttp"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcetrustfile"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	devopshttp "github.com/xiak/matrix/app/service/devops/internal/delivery/service/nethttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
@@ -277,7 +279,36 @@ func run(ctx context.Context) error {
 		return errors.New("hosting signer configured without writer")
 	}
 
+	var development *runadmission.Development
+	if path := os.Getenv("MATRIX_DEVOPS_TASK_ROUTES_FILE"); path != "" {
+		data, err := processconfig.ReadFile(path, devopsv1.MaxDocumentBytes, true)
+		if err != nil {
+			return err
+		}
+		var routes []domain.DevelopmentRoute
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if !json.Valid(data) || decoder.Decode(&routes) != nil {
+			return errors.New("invalid task development routes")
+		}
+		keys, err := sourcecredentialfile.NewResolver(sourcecredential.PurposeGitLabDevelopment, os.Getenv("MATRIX_DEVOPS_TASK_GITLAB_ROOT"))
+		if err != nil {
+			return err
+		}
+		trust, err := sourcetrustfile.NewResolver(os.Getenv("MATRIX_DEVOPS_TASK_TRUST_ROOT"))
+		if err != nil {
+			return err
+		}
+		development, err = runadmission.NewDevelopment(admission, routes, gitlab.TaskWriter{Credentials: keys, Trust: trust}, repository)
+		if err != nil {
+			return err
+		}
+		life, stop := context.WithCancel(ctx)
+		defer stop()
+		go development.Watch(life, 15*time.Second, func(error) { fmt.Fprintln(os.Stderr, "development task reconciliation pending") })
+	}
 	handler, err := devopshttp.NewHandler(authorizer, workflow, devopshttp.Config{
+		Development:   development,
 		Mainline:      ledger,
 		SourceIngress: ingress, RunControl: runController,
 		Readiness: func(readinessContext context.Context) (devopsv1.Readiness, error) {

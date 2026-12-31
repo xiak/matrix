@@ -2246,6 +2246,12 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request("workflow-node-types?project=elsewhere", "", 400)
 	request("workflow-node-types", body, 405)
 	request("workflow-models?id=all", "", 400)
+	request("development-tasks?id=all", "", 400)
+	request("development-tasks?owner=other", "", 400)
+	request("development-tasks", `{"action":"CREATE","title":"dev"}`, 400)
+	for _, extra := range []string{`"sourceBranch":"main"`, `"mergeRequest":12`, `"ownerId":"other"`, `"headCommit":"123"`, `"title":"duplicate"`, `"workflowState":"SUCCEEDED"`} {
+		request("development-tasks", `{"action":"CREATE","title":"dev",`+extra+`}`, 400, "task")
+	}
 	request("workflow-models?revision=0", "", 400)
 	const draft = `{"action":"SAVE","expectedRevision":0,"name":"Workflow","subject":"RELEASE","graph":{"stages":[{"id":"s","name":"Stage"}],"nodes":[{"id":"a","name":"Approval","stageId":"s","kind":"APPROVAL","kindVersion":1,"needs":[],"timeoutHours":12}]}}`
 	for _, field := range []string{`"actorId":"other"`, `"mode":""`, `"timeoutHours":1`, `"needs":null`, `"parameters":[]`, `"availability":"EXECUTABLE"`, `"status":"RUNNING"`, `"code":"WF-010"`} {
@@ -2324,6 +2330,7 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 		t.Fatal("workflow node catalog", err)
 	}
 	request("workflow-models", draft, 403, "model-save")
+	request("development-tasks", `{"action":"CREATE","title":"dev"}`, 403, "task")
 	request("workflow-models", strings.Replace(draft, `"id":"s"`, `"layout":{"position":{"x":-30,"y":0},"width":360},"id":"s"`, 1), 403, "model-layout")
 	digests := make(map[string]bool)
 	for _, definition := range catalog.Items {

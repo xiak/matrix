@@ -1,0 +1,191 @@
+package gitlab
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/sourcecredential"
+	"github.com/xiak/matrix/app/service/devops/sourcetrust"
+)
+
+// TaskWriter never accepts arbitrary refs, URLs, payloads, or user OAuth grants.
+type TaskWriter struct {
+	Credentials CredentialResolver
+	Trust       TrustResolver
+}
+
+func (w TaskWriter) open(ctx context.Context, c devops.SourceConnection, d domain.DevelopmentTask) (*session, error) {
+	if !d.Valid() || w.Credentials == nil || w.Trust == nil || c.Metadata.Scope.TenantID != d.Tenant || c.Metadata.ID != d.Source || domain.SourceSpecDigest(c.Spec) != d.SourceDigest ||
+		c.Status.Health != devops.SourceConnectionReady || c.Spec.AdapterID != devops.GitLabAdapterID || c.Spec.GitLabAccess != "" || devops.ValidateSourceConnection(c) != nil ||
+		devops.ValidateRepositoryBindingSpec(d.Spec()) != nil {
+		return nil, domain.ErrPublicationDenied
+	}
+	origin := c.Spec.EndpointOrigin
+	ref, err := sourcecredential.GitLabDevelopmentReference(d.Source, origin, c.Spec.FetchCredentialRef, d.Repository)
+	if _, managed := sourcetrust.PublicOrigin(origin); managed || err != nil {
+		return nil, domain.ErrPublicationDenied
+	}
+	s, reason := openReference(ctx, c, w.Credentials, w.Trust, ref)
+	if reason != "" {
+		return nil, domain.ErrDevelopmentUnavailable
+	}
+	return s, nil
+}
+func taskSourceError(status string) error {
+	switch status {
+	case domain.SourceDenied:
+		return domain.ErrPublicationDenied
+	case domain.SourceChanged:
+		return domain.ErrFlowConflict
+	}
+	return domain.ErrDevelopmentUnavailable
+}
+func (w TaskWriter) Prepare(ctx context.Context, c devops.SourceConnection, d domain.DevelopmentTask) (string, string, error) {
+	s, err := w.open(ctx, c, d)
+	if err != nil {
+		return "", "", err
+	}
+	defer s.close()
+	base, status := s.verifyProject(ctx, d.Spec(), 30)
+	if status != domain.SourceReadable {
+		return "", "", taskSourceError(status)
+	}
+	head, status, absent := s.lookupBranch(ctx, d.Spec(), d.Branch, false)
+	if d.State == domain.TaskTodo && absent {
+		return base, base, nil
+	}
+	if status != domain.SourceReadable {
+		return "", "", taskSourceError(status)
+	}
+	if d.State == domain.TaskDeveloping && (head == d.Base || head == base) {
+		return "", "", domain.ErrNoTaskCommit
+	}
+	if d.State != domain.TaskDeveloping {
+		return "", "", domain.ErrFlowConflict
+	}
+	iid, err := s.taskMerge(ctx, d)
+	if err != nil {
+		return "", "", err
+	}
+	if iid != 0 {
+		return "", "", domain.ErrFlowConflict
+	}
+	return head, base, nil
+}
+
+// Include closed requests. Replaying an interrupted confirmation must never
+// create another MR after somebody closed the original.
+func (s *session) taskMerge(ctx context.Context, d domain.DevelopmentTask) (uint64, error) {
+	query := url.Values{"scope": {"all"}, "state": {"all"}, "source_branch": {d.Branch}, "per_page": {"2"}, "page": {"1"}}
+	var rows []struct {
+		IID   uint64 `json:"iid"`
+		Title string `json:"title"`
+		State string `json:"state"`
+	}
+	status, more := s.get(ctx, "projects/"+string(d.Repository)+"/merge_requests?"+query.Encode(), &rows, 0)
+	if status != domain.SourceReadable {
+		return 0, taskSourceError(status)
+	}
+	if rows == nil || more || len(rows) > 1 {
+		return 0, domain.ErrFlowConflict
+	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	row := rows[0]
+	if row.State != "opened" || row.Title != taskTitle(d) || row.IID == 0 {
+		return 0, domain.ErrFlowConflict
+	}
+	return row.IID, nil
+}
+func taskTitle(d domain.DevelopmentTask) string { return "Draft: Matrix " + d.ID }
+func (s *session) create(ctx context.Context, path string, fields map[string]string, result any) error {
+	raw, _ := json.Marshal(fields)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.origin+"/api/v4/projects/"+path, bytes.NewReader(raw))
+	if err != nil {
+		return domain.ErrDevelopmentUnavailable
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("PRIVATE-TOKEN", string(s.credential.Current))
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return domain.ErrDevelopmentUnavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return domain.ErrPublicationDenied
+	}
+	if resp.StatusCode != http.StatusCreated || !readJSON(resp, result) {
+		return domain.ErrDevelopmentUnavailable
+	}
+	return nil
+}
+func (w TaskWriter) Apply(ctx context.Context, c devops.SourceConnection, d domain.DevelopmentTask) (string, uint64, error) {
+	s, err := w.open(ctx, c, d)
+	if err != nil {
+		return "", 0, err
+	}
+	defer s.close()
+	base, status := s.verifyProject(ctx, d.Spec(), 30)
+	if status != domain.SourceReadable {
+		return "", 0, taskSourceError(status)
+	}
+	if base != d.Base {
+		return "", 0, domain.ErrFlowConflict
+	}
+	tip, status, absent := s.lookupBranch(ctx, d.Spec(), d.Branch, false)
+	if d.State == domain.TaskBranchPending && absent {
+		var created struct {
+			Name string `json:"name"`
+		}
+		if err := s.create(ctx, string(d.Repository)+"/repository/branches", map[string]string{"branch": d.Branch, "ref": d.Base}, &created); err != nil {
+			return "", 0, err
+		}
+		if created.Name != d.Branch {
+			return "", 0, domain.ErrFlowConflict
+		}
+		tip, status = s.branchTip(ctx, d.Spec(), d.Branch, false)
+	}
+	if status != domain.SourceReadable {
+		return "", 0, taskSourceError(status)
+	}
+	if d.State == domain.TaskBranchPending && tip == base {
+		return tip, 0, nil
+	}
+	if d.State != domain.TaskMRPending || tip != d.Head {
+		return "", 0, domain.ErrFlowConflict
+	}
+	iid, err := s.taskMerge(ctx, d)
+	if err != nil {
+		return "", 0, err
+	}
+	if iid == 0 {
+		var created struct {
+			IID     uint64 `json:"iid"`
+			Project int64  `json:"project_id"`
+			Title   string `json:"title"`
+		}
+		if err := s.create(ctx, string(d.Repository)+"/merge_requests", map[string]string{"source_branch": d.Branch, "target_branch": d.Target, "title": taskTitle(d)}, &created); err != nil {
+			return "", 0, err
+		}
+		if created.IID == 0 || strconv.FormatInt(created.Project, 10) != string(d.Repository) || created.Title != taskTitle(d) {
+			return "", 0, domain.ErrFlowConflict
+		}
+		iid = created.IID
+	}
+	change, branch, status := s.mergeRequest(ctx, d.Spec(), iid, 30)
+	if status != domain.SourceReadable {
+		return "", 0, taskSourceError(status)
+	}
+	if branch != d.Branch || change.HeadCommit != d.Head || change.TrustedBaseCommit != base {
+		return "", 0, domain.ErrFlowConflict
+	}
+	return tip, iid, nil
+}

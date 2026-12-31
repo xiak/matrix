@@ -118,6 +118,10 @@ func writeDelivery(w http.ResponseWriter, r *http.Request, result any, err error
 		writeProblem(w, requestID(r), 403, devops.ErrorForbidden, "Delivery denied", "the requested delivery is not authorized", false)
 	case errors.Is(err, domain.ErrInvalidTeamTask):
 		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid team task", "check the project task action, parameters and revision", false)
+	case errors.Is(err, domain.ErrDevelopment):
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid development task", "check the task action, title and revision", false)
+	case errors.Is(err, domain.ErrNoTaskCommit):
+		writeProblem(w, requestID(r), 412, devops.ErrorPreconditionFailed, "No new task commit", "push a new commit to the development branch", false)
 	case errors.Is(err, domain.ErrTeamTaskConflict):
 		writeProblem(w, requestID(r), 409, devops.ErrorConflict, "Team task changed", "reload project tasks and verify the selected versions", false)
 	case errors.Is(err, domain.ErrInvalidFlow):

@@ -102,6 +102,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		"GRANT UPDATE (document) ON delivery.team_task_revisions TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.team_task_revisions TO matrix_devops_worker",
 		"GRANT UPDATE (document) ON delivery.workflow_definitions TO matrix_devops_api",
+		"GRANT UPDATE (document) ON delivery.development_tasks TO matrix_devops_api",
+		"GRANT SELECT (document) ON delivery.development_tasks TO matrix_devops_worker",
+		"ALTER TABLE delivery.development_tasks NO FORCE ROW LEVEL SECURITY",
 		"GRANT SELECT (document) ON delivery.workflow_definitions TO matrix_devops_worker",
 		"GRANT DELETE ON delivery.workflow_node_events TO matrix_devops_api",
 		"GRANT SELECT (document) ON delivery.workflow_instances TO matrix_devops_worker",
@@ -4291,6 +4294,37 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	})
 }
 
+type developmentProvider struct {
+	fail     bool
+	number   uint64
+	observed domain.DevelopmentTask
+}
+
+func (p *developmentProvider) Prepare(_ context.Context, _ devopsv1.SourceConnection, d domain.DevelopmentTask) (string, string, error) {
+	if d.State == domain.TaskTodo {
+		return strings.Repeat("1", 40), strings.Repeat("1", 40), nil
+	}
+	// main is allowed to advance during development. Pin it again at submission.
+	return strings.Repeat("8", 40), strings.Repeat("7", 40), nil
+}
+func (p *developmentProvider) Apply(_ context.Context, _ devopsv1.SourceConnection, d domain.DevelopmentTask) (string, uint64, error) {
+	if p.fail {
+		p.fail = false
+		return "", 0, domain.ErrDevelopmentUnavailable
+	}
+	if d.State == domain.TaskBranchPending {
+		return d.Base, 0, nil
+	}
+	return d.Head, p.number, nil
+}
+func (p *developmentProvider) LookupRepositories(_ context.Context, _ devopsv1.SourceConnection, q domain.RepositoryLookup) (domain.RepositoryObservation, time.Time, error) {
+	if q.SourceBranch != p.observed.Branch || q.Confirm == nil || *q.Confirm != p.observed.Spec() {
+		return domain.RepositoryObservation{}, time.Time{}, errors.New("unexpected task scope")
+	}
+	c := p.observed.Trigger().Change
+	return domain.RepositoryObservation{Status: domain.SourceReadable, Items: []devopsv1.RepositoryBindingSpec{*q.Confirm}, SourceBranch: q.SourceBranch, Change: &c}, time.Now().UTC(), nil
+}
+
 type workflowSource struct{ head string }
 
 func (p workflowSource) LookupRepositories(_ context.Context, c devopsv1.SourceConnection, q domain.RepositoryLookup) (domain.RepositoryObservation, time.Time, error) {
@@ -4427,15 +4461,21 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 	if _, err := admission.WorkflowInstance(ctx, tenant, "another", first.Start.ID); err == nil {
 		t.Fatal("project crossed")
 	}
-	succeed := func(id devopsv1.ResourceID) {
+	finishRun := func(id devopsv1.ResourceID, timeout bool) {
 		var r devopsv1.PipelineRun
 		if err := admin.QueryRow(ctx, `SELECT document FROM delivery.pipeline_runs WHERE tenant_id=$1 AND id=$2`, tenant, id).Scan(&r); err != nil {
 			t.Fatal(err)
 		}
-		for _, state := range []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying, devopsv1.PipelineRunReporting, devopsv1.PipelineRunSucceeded} {
+		states := []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunVerifying, devopsv1.PipelineRunReporting, devopsv1.PipelineRunSucceeded}
+		if timeout {
+			states = []devopsv1.PipelineRunState{devopsv1.PipelineRunFetching, devopsv1.PipelineRunFailed}
+		}
+		for _, state := range states {
 			reason := devopsv1.PipelineRunReason("")
 			if state == devopsv1.PipelineRunSucceeded {
 				reason = devopsv1.PipelineRunReasonCompleted
+			} else if state == devopsv1.PipelineRunFailed {
+				reason = devopsv1.PipelineRunReasonDeadlineExceeded
 			}
 			r, err = domain.AdvancePipelineRun(r, state, reason, r.UpdatedAt.Add(time.Microsecond))
 			if err != nil {
@@ -4444,6 +4484,7 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		graphFixtureExec(t, ctx, admin, `UPDATE delivery.pipeline_runs SET document=$3,state=$4,stage=$5,reason=$6,resource_version=$7,updated_at=$8,completed_at=$8 WHERE tenant_id=$1 AND id=$2`, tenant, id, r, r.Status.State, r.Status.Stage, r.Status.Reason, r.Status.ResourceVersion, r.UpdatedAt)
 	}
+	succeed := func(id devopsv1.ResourceID) { finishRun(id, false) }
 	succeed(first.Steps["a"].Run)
 	if got, err := admission.PollGitLabWorkflow(ctx, reader, wrong); err == nil || len(got) != 0 {
 		t.Fatal("wrong subscription acknowledged completion", err)
@@ -4474,6 +4515,152 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 	if err := admin.QueryRow(ctx, `SELECT count(*) FILTER(WHERE pipeline_id=$2),count(*) FILTER(WHERE pipeline_id<>$2) FROM delivery.pipeline_runs WHERE tenant_id=$1`, tenant, pipeline).Scan(&selected, &extra); err != nil || selected != 3 || extra != 0 {
 		t.Fatal("workflow scope", selected, extra, err)
 	}
+
+	t.Run("development resumes persisted intents and exposes only this task's admitted runs", func(t *testing.T) {
+		actor := authorize(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
+		permit := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			return authorize(a, k, id), nil
+		}
+		route := domain.DevelopmentRoute{Tenant: tenant, Project: project, Owner: actor.Subject.ID, Source: source, Repository: "151", Workflow: active.ID, Digest: active.Digest}
+		provider := &developmentProvider{fail: true, number: 23}
+		restart := func() *runadmission.Development {
+			live, err := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{route}, provider, provider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return live
+		}
+		if _, err := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{route, route}, provider, provider); err == nil {
+			t.Fatal("ambiguous grant")
+		}
+		tasks := restart()
+		another := actor
+		another.Subject.ID = "another-user"
+		if _, err := tasks.Read(ctx, project, another, "", permit); !errors.Is(err, port.ErrPermissionDenied) {
+			t.Fatal("foreign owner", err)
+		}
+		req := domain.RequirementCommand{Action: "SAVE", Expected: &zero, Title: "Address", Release: "march", PlannedAt: time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC), Risk: "MEDIUM", Design: "delivery", Criteria: "check address", Changes: []domain.RequirementChange{}}
+		if _, err := ledger.Requirement(ctx, "", project, "address", 0, actor, &req, "task-req", permit); err != nil {
+			t.Fatal("requirement", err)
+		}
+		create := domain.DevelopmentCommand{Action: "CREATE", Title: "Check new address", Requirement: "address", RequirementVersion: 1}
+		stale := create
+		stale.RequirementVersion = 2
+		if _, err := tasks.Change(ctx, project, actor, stale, "stale", permit); !errors.Is(err, domain.ErrFlowConflict) {
+			t.Fatal("foreign revision", err)
+		}
+		d, err := tasks.Change(ctx, project, actor, create, "task-new", permit)
+		if err != nil || d.Version != 1 || d.Requirement != "address" {
+			t.Fatal("create", d, err)
+		}
+		if duplicate, err := tasks.Change(ctx, project, actor, create, "task-new", permit); err != nil || duplicate != d {
+			t.Fatal("replay", err)
+		}
+		create.Title = "different"
+		if _, err := tasks.Change(ctx, project, actor, create, "task-new", permit); !errors.Is(err, domain.ErrFlowConflict) {
+			t.Fatal("reused key", err)
+		}
+		start := domain.DevelopmentCommand{ID: d.ID, Expected: 1, Action: "START"}
+		submit := domain.DevelopmentCommand{ID: d.ID, Expected: 3, Action: "SUBMIT"}
+		if _, err := tasks.Change(ctx, project, actor, submit, "early", permit); !errors.Is(err, domain.ErrFlowConflict) {
+			t.Fatal("early MR", err)
+		}
+		if _, err := tasks.Change(ctx, project, actor, start, "start", permit); !errors.Is(err, domain.ErrDevelopmentUnavailable) {
+			t.Fatal("lost response", err)
+		}
+		tasks = restart()
+		get := func() runadmission.DevelopmentView {
+			page, err := tasks.Read(ctx, project, actor, d.ID, permit)
+			if err != nil || len(page.Items) != 1 {
+				t.Fatal("details", err)
+			}
+			return page.Items[0]
+		}
+		if get().State != domain.TaskBranchPending {
+			t.Fatal("lost intent")
+		}
+		if started, err := tasks.Change(ctx, project, actor, start, "retry", permit); err != nil || started.Version != 3 {
+			t.Fatal("recover", err)
+		}
+		provider.fail = true
+		if _, err := tasks.Change(ctx, project, actor, submit, "submit", permit); !errors.Is(err, domain.ErrDevelopmentUnavailable) || get().State != domain.TaskMRPending {
+			t.Fatal("lost MR", err)
+		}
+		tasks = restart()
+		review, err := tasks.Change(ctx, project, actor, submit, "submit", permit)
+		if err != nil || review.Base != strings.Repeat("7", 40) || review.MR != 23 {
+			t.Fatal("submit", err)
+		}
+		provider.observed = review
+		provider.observed.Head = strings.Repeat("f", 40)
+		if err := tasks.Poll(ctx); !errors.Is(err, domain.ErrFlowConflict) || get().Instance != "" {
+			t.Fatal("admitted stale change", err)
+		}
+		provider.observed = review
+		if err := tasks.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		running := get()
+		if running.Instance != review.InstanceID() || len(running.Runs) != 2 || running.Runs[0].Run == "" || running.Runs[1].State != "WAITING" {
+			t.Fatal("running", running)
+		}
+		denied := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if a == iamv1.ActionDevOpsRunRead {
+				return port.Authorization{}, port.ErrActionDenied
+			}
+			return permit(a, k, id)
+		}
+		if got, err := tasks.Read(ctx, project, actor, d.ID, denied); !errors.Is(err, port.ErrPermissionDenied) || len(got.Items) > 0 {
+			t.Fatal("disclosed run", err)
+		}
+		succeed(running.Runs[0].Run)
+		if err := tasks.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		next := get().Runs[1]
+		if next.Run == "" || next.Run == running.Runs[0].Run {
+			t.Fatal("second step", next)
+		}
+		succeed(next.Run)
+		for range 2 {
+			if err := tasks.Poll(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if done := get(); done.StateOfFlow != "SUCCEEDED" || done.Runs[1].Run != next.Run || done.Instance != running.Instance {
+			t.Fatal("result", done)
+		}
+
+		// A fetch timeout must terminate this task's check, not borrow a
+		// previous success or dispatch its successor.
+		provider.number = 24
+		d, err = tasks.Change(ctx, project, actor, create, "timeout-task", permit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start.ID, submit.ID = d.ID, d.ID
+		if _, err := tasks.Change(ctx, project, actor, start, "timeout-branch", permit); err != nil {
+			t.Fatal(err)
+		}
+		provider.observed, err = tasks.Change(ctx, project, actor, submit, "timeout-mr", permit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tasks.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		other := get()
+		if other.Instance == running.Instance || len(other.Runs) != 2 || other.Runs[0].Run == running.Runs[0].Run {
+			t.Fatal("task reused previous check", other)
+		}
+		finishRun(other.Runs[0].Run, true)
+		if err := restart().Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if failed := get(); failed.StateOfFlow != "FAILED" || failed.Runs[0].State != "FAILED" || failed.Runs[1].State != "SKIPPED" || failed.Runs[1].Run != "" {
+			t.Fatal("continued after checkout timeout", failed)
+		}
+	})
 
 	// The two subscriptions consume the same run journal but have separate
 	// inboxes. Only the Jira subscription can claim the external transition.

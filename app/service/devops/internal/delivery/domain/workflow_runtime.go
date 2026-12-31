@@ -101,6 +101,22 @@ func (c WorkflowTrigger) executable(d WorkflowDefinition, targets map[devops.Res
 	if targets == nil || len(targets) != len(d.Graph.Pipelines()) || jira && (!c.Ticket.Valid() || d.Subject != "REQUIREMENT") || !jira && d.Subject != "CHANGE" {
 		return false
 	}
+	if !d.executableNodes(jira, targets) {
+		return false
+	}
+	if len(targets) == 0 {
+		return jira && c == (WorkflowTrigger{Scope: c.Scope, Project: c.Project, Ticket: c.Ticket})
+	}
+	return devops.ValidateID("source", string(c.Source)) == nil && devops.ValidateID("repository", string(c.Repository)) == nil &&
+		devops.ValidateID("binding", string(c.Binding)) == nil && devops.ValidateDigest("bindingDigest", c.BindingDigest) == nil &&
+		devops.ValidateTrustedDefaultBranch(c.Branch) == nil && devops.ValidateTrustedDefaultBranch(c.Target) == nil &&
+		c.Branch != c.Target && devops.ValidateChangeIdentity(c.Change) == nil && c.Change.HeadCommit != c.Change.TrustedBaseCommit
+}
+
+func (d WorkflowDefinition) SupportsChange(targets map[devops.ResourceID]devops.PipelineRevisionReference) bool {
+	return d.Subject == "CHANGE" && d.Action == "ACTIVATE" && d.executableNodes(false, targets)
+}
+func (d WorkflowDefinition) executableNodes(jira bool, targets map[devops.ResourceID]devops.PipelineRevisionReference) bool {
 	pulls, invocations := 0, 0
 	for _, n := range d.Graph.Nodes {
 		if n.KindVersion != 1 || jira && len(n.Needs) == 0 && n.Kind != "JIRA_SYNC" {
@@ -126,16 +142,7 @@ func (c WorkflowTrigger) executable(d WorkflowDefinition, targets map[devops.Res
 			return false
 		}
 	}
-	if jira && pulls != 1 {
-		return false
-	}
-	if invocations == 0 {
-		return jira && c == (WorkflowTrigger{Scope: c.Scope, Project: c.Project, Ticket: c.Ticket})
-	}
-	return invocations <= 32 && devops.ValidateID("source", string(c.Source)) == nil && devops.ValidateID("repository", string(c.Repository)) == nil &&
-		devops.ValidateID("binding", string(c.Binding)) == nil && devops.ValidateDigest("bindingDigest", c.BindingDigest) == nil &&
-		devops.ValidateTrustedDefaultBranch(c.Branch) == nil && devops.ValidateTrustedDefaultBranch(c.Target) == nil &&
-		c.Branch != c.Target && devops.ValidateChangeIdentity(c.Change) == nil && c.Change.HeadCommit != c.Change.TrustedBaseCommit
+	return invocations <= 32 && (jira && pulls == 1 || !jira && invocations > 0)
 }
 
 // RestoreWorkflow checks the whole executable vocabulary before the first

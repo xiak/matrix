@@ -27,12 +27,13 @@ const (
 type Purpose string
 
 const (
-	PurposeWebhook      Purpose = "WEBHOOK"
-	PurposeFetch        Purpose = "FETCH"
-	PurposeGitLabAPI    Purpose = "GITLAB_API"
-	PurposeGitLabReport Purpose = "GITLAB_REPORT"
-	PurposeGitLabOAuth  Purpose = "GITLAB_OAUTH"
-	PurposeReport       Purpose = "REPORT"
+	PurposeWebhook           Purpose = "WEBHOOK"
+	PurposeFetch             Purpose = "FETCH"
+	PurposeGitLabAPI         Purpose = "GITLAB_API"
+	PurposeGitLabReport      Purpose = "GITLAB_REPORT"
+	PurposeGitLabDevelopment Purpose = "GITLAB_DEVELOPMENT"
+	PurposeGitLabOAuth       Purpose = "GITLAB_OAUTH"
+	PurposeReport            Purpose = "REPORT"
 )
 
 // Material is a copied credential set. Call Clear as soon as the values are
@@ -51,7 +52,7 @@ type materialDocument struct {
 
 func ValidatePurpose(value Purpose) error {
 	switch value {
-	case PurposeWebhook, PurposeFetch, PurposeReport, PurposeGitLabAPI, PurposeGitLabReport, PurposeGitLabOAuth:
+	case PurposeWebhook, PurposeFetch, PurposeReport, PurposeGitLabAPI, PurposeGitLabReport, PurposeGitLabDevelopment, PurposeGitLabOAuth:
 		return nil
 	default:
 		return errors.New("source credential purpose is invalid")
@@ -170,12 +171,20 @@ func GitLabAPIReference(connection devopsv1.ResourceID, origin string, ref devop
 // GitLabReportReference grants status writes only for one GitLab project
 // on the service connection. Installing the API credential never opts in.
 func GitLabReportReference(connection devopsv1.ResourceID, origin string, ref, repository devopsv1.ResourceID) (devopsv1.ResourceID, error) {
+	return gitLabWriteReference("matrix-gitlab-report-v1", connection, origin, ref, repository)
+}
+
+// GitLabDevelopmentReference opts one project into task branches and draft MRs.
+func GitLabDevelopmentReference(connection devopsv1.ResourceID, origin string, ref, repository devopsv1.ResourceID) (devopsv1.ResourceID, error) {
+	return gitLabWriteReference("matrix-gitlab-development-v1", connection, origin, ref, repository)
+}
+func gitLabWriteReference(purpose string, connection devopsv1.ResourceID, origin string, ref, repository devopsv1.ResourceID) (devopsv1.ResourceID, error) {
 	api, err := GitLabAPIReference(connection, origin, ref)
 	if err != nil || !devopsv1.RepositoryMatchesSource(devopsv1.GitLabAdapterID, devopsv1.RepositoryBindingSpec{ExternalRepositoryID: repository}) {
-		return "", errors.New("invalid GitLab report route")
+		return "", errors.New("invalid GitLab project write route")
 	}
 	h := sha256.New()
-	writeFramed(h, "matrix-gitlab-report-v1")
+	writeFramed(h, purpose)
 	writeFramed(h, string(api))
 	writeFramed(h, string(repository))
 	return devopsv1.ResourceID(hex.EncodeToString(h.Sum(nil))), nil
@@ -226,7 +235,7 @@ func validValue(purpose Purpose, value []byte) bool {
 		return err == nil
 	}
 	minimum := 32
-	if purpose == PurposeGitLabAPI || purpose == PurposeGitLabReport {
+	if purpose == PurposeGitLabAPI || purpose == PurposeGitLabReport || purpose == PurposeGitLabDevelopment {
 		// Self-managed GitLab also issues 20-character tokens without a prefix.
 		minimum = 20
 	}

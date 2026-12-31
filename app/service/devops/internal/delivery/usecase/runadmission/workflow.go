@@ -86,10 +86,11 @@ func (u *Usecase) WorkflowInstance(ctx context.Context, tenant devops.TenantID, 
 }
 
 type workflowObservation struct {
-	snapshot domain.JiraIssue
-	moves    []domain.JiraMove
-	fact     domain.WorkflowTrigger
-	version  uint64
+	sourceDigest string
+	snapshot     domain.JiraIssue
+	moves        []domain.JiraMove
+	fact         domain.WorkflowTrigger
+	version      uint64
 }
 
 func (w WorkflowSubscription) matches(c domain.WorkflowTrigger) bool {

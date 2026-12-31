@@ -4,6 +4,7 @@ load("//tools/bazel:go.bzl", "matrix_go_library")
 matrix_go_library(
     name = "runadmission",
     srcs = [
+        "development.go",
         "gitlab.go",
         "jira.go",
         "service.go",
@@ -15,6 +16,7 @@ matrix_go_library(
     deps = [
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
+        "//api/iam/v1:iam",
         "//app/service/devops/internal/delivery/domain",
         "//app/service/devops/internal/delivery/port",
     ],

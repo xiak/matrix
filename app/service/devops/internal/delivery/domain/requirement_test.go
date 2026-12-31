@@ -10,6 +10,68 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestTaskBranchAndReviewAreDistinctDurableSteps(t *testing.T) {
+	now := time.Now().UTC()
+	r := DevelopmentRoute{Tenant: "tenant", Project: "shop", Source: "external", Repository: "151", Owner: "alice", Workflow: "flow-" + strings.Repeat("a", 32), Digest: ContentDigest([]byte("flow"))}
+	var b devops.RepositoryBinding
+	b.ProjectID = r.Project
+	b.Metadata.Scope.TenantID = r.Tenant
+	b.Metadata.ID = "shop-repo"
+	b.Spec = devops.RepositoryBindingSpec{SourceConnectionID: r.Source, ExternalRepositoryID: r.Repository, RepositoryPath: "shop/repo", TrustedDefaultBranch: "main"}
+	b.ContentDigest = ContentDigest([]byte("binding"))
+	var src devops.SourceConnection
+	src.Metadata.ID = r.Source
+	src.Metadata.Scope = b.Metadata.Scope
+	src.Spec.AdapterID = devops.GitLabAdapterID
+	src.Spec.EndpointOrigin = "https://git.example.test"
+	cmd := DevelopmentCommand{Action: "CREATE", Title: "Shipping", Requirement: "shipping", RequirementVersion: 3}
+	seed := ContentDigest([]byte("retry"))
+	if _, err := NewDevelopmentTask(r, b, src, cmd, 4, seed, now); err == nil {
+		t.Fatal("stale requirement")
+	}
+	d, err := NewDevelopmentTask(r, b, src, cmd, 3, seed, now)
+	if err != nil || d.State != TaskTodo || d.Branch == "main" {
+		t.Fatal(d, err)
+	}
+	src.Metadata.ResourceVersion++
+	if !d.Matches(r, b, src) {
+		t.Fatal("health observation detached the task")
+	}
+	src.Spec.EndpointOrigin = "https://other.example.test"
+	if d.Matches(r, b, src) {
+		t.Fatal("changed origin")
+	}
+	a, basis, head := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("f", 40)
+	step := func(tip, base string, mr uint64, want string) {
+		t.Helper()
+		next, err := d.Advance(tip, base, mr, now)
+		if want == "" {
+			if err == nil {
+				t.Fatal("accepted invalid transition", next)
+			}
+			return
+		}
+		if err != nil || next.State != want || next.Branch != d.Branch || next.Version != d.Version+1 {
+			t.Fatal("invalid transition", next, err)
+		}
+		d = next
+	}
+	step(a, a, 12, "")
+	step(a, a, 0, TaskBranchPending)
+	step(basis, basis, 0, "")
+	step(a, a, 0, TaskDeveloping)
+	step(a, basis, 0, "")
+	step(head, basis, 0, TaskMRPending)
+	step(head, basis, 0, "")
+	step(a, basis, 12, "")
+	step(head, a, 12, "")
+	step(head, basis, 12, TaskInReview)
+	step(head, basis, 12, "")
+	if d.Trigger().Change.TrustedBaseCommit != basis || d.Trigger().Change.HeadCommit != head || !ValidWorkflowInstanceID(d.InstanceID()) {
+		t.Fatal("unbound result")
+	}
+}
+
 func TestRequirementTracksDesignDeferralAndAcceptanceSeparately(t *testing.T) {
 	now := time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC)
 	editor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "editor"}
