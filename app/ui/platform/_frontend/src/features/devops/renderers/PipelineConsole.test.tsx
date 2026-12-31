@@ -5681,14 +5681,25 @@ it.each(["existing", "grant", "cancel"])("checks the personal GitLab grant for o
   });
   const linked = { status: "LINKED", userId: "17", username: "alice", expiresAt: 2020000000 };
   const item = connectedGitLab();
-  const f = await visitRepositories([repoPage([]), repoPage([{ ...teamSource, personal: true }]),
+  const second = repoItem("team-git-43", teamSource.id);
+  second.metadata.name = second.metadata.id;
+  second.spec.externalRepositoryId = "43";
+  second.spec.repositoryPath = "shop/docs";
+  const f = await visitRepositories([repoPage([]), repoPage([personalSource]),
     ...(scenario === "existing" ? [] : [gitLabPersonalView({ status: "UNLINKED" }), gitLabPersonalView({ status: "AUTHORIZE",
-      clientId: "public-gitlab-application", state, redirectUri: "https://console.example/console/gitlab-return/", challenge: "a".repeat(43) })]), gitLabPersonalView(linked), verifiedGitLab(), Response.json(item, { status: 201 }), repoPage([item])]);
+      clientId: "public-gitlab-application", state, redirectUri: "https://console.example/console/gitlab-return/", challenge: "a".repeat(43) })]), gitLabPersonalView(linked),
+    verifiedGitLab(), Response.json(item, { status: 201 }), repoPage([item]),
+    ...(scenario === "grant" ? [repoPage([personalSource]), linkedGitLab(),
+      Response.json({ ...discoveryPage, sourceConnectionId: teamSource.id, items: [second.spec] }),
+      Response.json(second, { status: 201 }), repoPage([item, second])] : [])]);
   await enterAddress();
   vi.stubGlobal("location", new URL("https://console.example/console/"));
   fireEvent.click(projectAction("connect-repository"));
   if (scenario !== "existing") {
-    await waitFor(() => expect(document.querySelector('a[data-action="visit-gitlab"]')).toBeTruthy());
+    await waitFor(() => {
+      expect(document.querySelector('a[data-action="visit-gitlab"]')).toBeTruthy();
+      expect(notify).toBeTypeOf("function");
+    });
     expect(f).toHaveBeenCalledTimes(6);
     expect(document.querySelector("[data-gitlab-access] header")?.textContent).toContain("shop/checkout");
     if (scenario === "cancel") {
@@ -5700,8 +5711,15 @@ it.each(["existing", "grant", "cancel"])("checks the personal GitLab grant for o
     await act(async () => notify("grant".repeat(8)));
   }
   await waitFor(() => expect(bindingRow(item.metadata.id)).toBeTruthy());
+  if (scenario === "grant") {
+    await enterAddress("https://git.example:8443/shop/docs.git");
+    fireEvent.click(projectAction("connect-repository"));
+    await waitFor(() => expect(bindingRow(second.metadata.id)).toBeTruthy());
+    expect(bindingRow(item.metadata.id)).toBeTruthy();
+    expect(document.querySelector("[data-gitlab-account]")).toBeNull();
+  }
   expect(f.mock.calls.filter(([path]) => path.endsWith("/gitlab-account")).map(([, r]) => JSON.parse(r.body).action))
-    .toEqual(scenario === "existing" ? ["STATUS"] : ["STATUS", "AUTHORIZE", "EXCHANGE"]);
+    .toEqual(scenario === "existing" ? ["STATUS"] : ["STATUS", "AUTHORIZE", "EXCHANGE", "STATUS"]);
 });
 
 async function accessGitLab(responses: Response[]) {
@@ -5756,7 +5774,10 @@ it.each(["cancel", "approve"])("shows the signed-in Matrix account separately fr
   await accessButton("grant-status");
   await accessButton("begin-grant");
   const consent = () => document.querySelector<HTMLElement>('[data-gitlab-account="AUTHORIZE"]');
-  await waitFor(() => expect(consent()).toBeTruthy());
+  await waitFor(() => {
+    expect(consent()).toBeTruthy();
+    expect(notify).toBeTypeOf("function");
+  });
   const panel = consent()!;
   expect(panel.querySelector("[data-matrix-account] strong")?.textContent).toBe("matrix-member");
   expect(panel.querySelector("[data-matrix-account] [aria-hidden]")?.textContent).toBe("M");
