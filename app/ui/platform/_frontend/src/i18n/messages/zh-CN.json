@@ -1927,6 +1927,27 @@
     "unconfirmed": "已收到保存回执，暂时无法核实当前版本，请刷新。"
   },
   "Requirements": {
+    "delivery": {
+      "title": "交付核对",
+      "snapshot": "验收回执",
+      "READY": "已核实 {count}/{total}",
+      "BLOCKED": "已核实 {count}/{total}，暂不能验收",
+      "ACCEPTED": "已确认 {count}/{total}",
+      "sealed": "验收依据为需求 v{version} 的部署记录。后续发布或回滚不改变这份回执。",
+      "digest": "交付摘要",
+      "receipt": "部署回执 · v{version}",
+      "operation": "部署操作",
+      "manifest": "制品清单摘要",
+      "PENDING": "等待部署完成",
+      "SUPERSEDED": "当前部署候选已更换，请核对关联变更",
+      "FAILED": "交付失败，请检查运行记录",
+      "ROLLBACK_PENDING": "正在等待回滚完成",
+      "ROLLED_BACK": "已回滚，请重新核对变更",
+      "ROLLBACK_FAILED": "回滚失败，需确认环境状态",
+      "UNVERIFIED": "无法核实部署回执",
+      "DEPLOYED": "已部署",
+      "refresh": "请刷新需求，核对当前部署后再验收。"
+    },
     "tasks": {
       "title": "任务验收",
       "snapshot": "验收时的任务记录",

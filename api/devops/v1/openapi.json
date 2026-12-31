@@ -58,6 +58,41 @@
       }
     },
     "schemas": {
+      "AcceptRequirement": {
+        "additionalProperties": false,
+        "description": "Review the current signed deployments first. Submit the observed delivery digest and, for tracked work, the observed task digest. A changed observation requires a fresh decision.",
+        "properties": {
+          "action": {
+            "enum": [
+              "ACCEPT"
+            ],
+            "type": "string"
+          },
+          "deliveryDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "expectedVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "taskDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "deliveryDigest",
+          "expectedVersion",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ActivatePlanPolicy": {
         "additionalProperties": false,
         "properties": {
@@ -2896,7 +2931,6 @@
               "APPROVE",
               "RETURN",
               "DEFER",
-              "ACCEPT",
               "REPORT_DEFECT"
             ],
             "type": "string"
@@ -11245,12 +11279,187 @@
           },
           {
             "$ref": "#/components/schemas/DecideRequirement"
+          },
+          {
+            "$ref": "#/components/schemas/AcceptRequirement"
           }
         ]
       },
       "RequirementCursor": {
         "pattern": "^[a-z0-9][a-z0-9-]{0,47}[.][a-f0-9]{64}$",
         "type": "string"
+      },
+      "RequirementDelivery": {
+        "additionalProperties": false,
+        "description": "Current reviewed inputs in saved order, or the immutable snapshot taken at acceptance. A blocked check carries no digest. Historical reviews never include live status.",
+        "else": {
+          "properties": {
+            "items": {
+              "not": {
+                "contains": {
+                  "properties": {
+                    "status": {
+                      "not": {
+                        "enum": [
+                          "DEPLOYED"
+                        ],
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "digest"
+          ]
+        },
+        "if": {
+          "properties": {
+            "status": {
+              "enum": [
+                "BLOCKED"
+              ],
+              "type": "string"
+            }
+          }
+        },
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementDeployment"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "requirementVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "status": {
+            "enum": [
+              "READY",
+              "BLOCKED",
+              "ACCEPTED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "requirementVersion",
+          "status"
+        ],
+        "then": {
+          "properties": {
+            "digest": false,
+            "items": {
+              "contains": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "enum": [
+                        "DEPLOYED"
+                      ],
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "type": "object"
+      },
+      "RequirementDeployment": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "receipt": false
+          }
+        },
+        "if": {
+          "properties": {
+            "status": {
+              "enum": [
+                "DEPLOYED"
+              ],
+              "type": "string"
+            }
+          }
+        },
+        "properties": {
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/RequirementDeploymentReceipt"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "SUPERSEDED",
+              "FAILED",
+              "ROLLBACK_PENDING",
+              "ROLLED_BACK",
+              "ROLLBACK_FAILED",
+              "UNVERIFIED",
+              "DEPLOYED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputDigest",
+          "pipelineId",
+          "runId",
+          "status"
+        ],
+        "then": {
+          "required": [
+            "receipt"
+          ]
+        },
+        "type": "object"
+      },
+      "RequirementDeploymentReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "manifestDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "operationId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "manifestDigest",
+          "operationId",
+          "runId",
+          "version"
+        ],
+        "type": "object"
       },
       "RequirementID": {
         "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
@@ -11309,6 +11518,9 @@
             ],
             "type": "string"
           },
+          "taskStartVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
           "title": {
             "maxLength": 120,
             "minLength": 1,
@@ -11332,6 +11544,74 @@
         ],
         "type": "object"
       },
+      "RequirementTaskGate": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "merged": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "openDefects": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "passed": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requirementVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "returned": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "BLOCKED",
+              "STALE",
+              "READY"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "untested": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "merged",
+          "openDefects",
+          "passed",
+          "pending",
+          "requirementVersion",
+          "returned",
+          "status",
+          "total",
+          "untested"
+        ],
+        "type": "object"
+      },
       "RequirementVersion": {
         "maximum": 9007199254740991,
         "minimum": 1,
@@ -11339,6 +11619,31 @@
       },
       "RequirementView": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "deliveryCheck": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "READY",
+                    "BLOCKED"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "state": {
+              "enum": [
+                "ACCEPTED"
+              ],
+              "type": "string"
+            }
+          }
+        },
         "properties": {
           "action": {
             "enum": [
@@ -11374,6 +11679,9 @@
             "maxLength": 1500,
             "minLength": 1,
             "type": "string"
+          },
+          "deliveryCheck": {
+            "$ref": "#/components/schemas/RequirementDelivery"
           },
           "design": {
             "maxLength": 1500,
@@ -11427,6 +11735,12 @@
             ],
             "type": "string"
           },
+          "taskGate": {
+            "$ref": "#/components/schemas/RequirementTaskGate"
+          },
+          "taskStartVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
           "title": {
             "maxLength": 120,
             "minLength": 1,
@@ -11457,6 +11771,23 @@
           "updatedAt",
           "version"
         ],
+        "then": {
+          "properties": {
+            "deliveryCheck": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "ACCEPTED"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "required": [
+            "deliveryCheck"
+          ]
+        },
         "type": "object"
       },
       "ResolvedCheck": {

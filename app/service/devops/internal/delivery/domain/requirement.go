@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -23,6 +24,114 @@ type RequirementChange struct {
 	Pipeline    devops.ResourceID `json:"pipelineId"`
 	Run         devops.ResourceID `json:"runId"`
 	InputDigest string            `json:"inputDigest"`
+}
+
+// DeploymentReceipt records the immutable history entry chosen at acceptance.
+// Its run is also checked against the ordered reference in the reviewed revision.
+type DeploymentReceipt struct {
+	Run       devops.ResourceID `json:"runId"`
+	Version   uint64            `json:"version"`
+	Operation devops.ResourceID `json:"operationId"`
+	Manifest  string            `json:"manifestDigest"`
+}
+
+type CheckedChange struct {
+	RequirementChange
+	Status  string             `json:"status"`
+	Receipt *DeploymentReceipt `json:"receipt,omitempty"`
+}
+
+type RequirementDelivery struct {
+	Revision uint64          `json:"requirementVersion"`
+	Status   string          `json:"status"`
+	Items    []CheckedChange `json:"items"`
+	Digest   string          `json:"digest,omitempty"`
+}
+
+// An unconfirmed delivery never discloses details of a newer, unrelated run.
+// Only the exact signed candidate can supply a receipt.
+func (link RequirementChange) CheckDeployment(current *Delivery, rollingBack, verified bool) CheckedChange {
+	item := CheckedChange{RequirementChange: link, Status: "PENDING"}
+	switch {
+	case current == nil:
+	case current.Candidate.RunID != link.Run:
+		item.Status = "SUPERSEDED"
+	case current.Candidate.Input != link.InputDigest:
+		item.Status = "UNVERIFIED"
+	case current.Phase == RolledBack:
+		item.Status = "ROLLED_BACK"
+	case current.Phase == RollbackFailed:
+		item.Status = "ROLLBACK_FAILED"
+	case rollingBack || current.Phase == RollingBack:
+		item.Status = "ROLLBACK_PENDING"
+	case current.Phase == Superseded:
+		item.Status = "SUPERSEDED"
+	case current.Phase == BuildFailed || current.Phase == PublishFailed || current.Phase == DeployFailed:
+		item.Status = "FAILED"
+	case current.Phase == Deployed:
+		item.Status = "UNVERIFIED"
+		if verified && current.Artifact != nil && current.Handoff.Observed != 0 {
+			item.Status = "DEPLOYED"
+			item.Receipt = &DeploymentReceipt{Run: link.Run, Version: current.Version, Operation: current.Handoff.Operation, Manifest: current.Artifact.ManifestDigest}
+		}
+	}
+	return item
+}
+
+// Bind the signer's view to the tenant, project, reviewed revision and exact
+// ordered inputs. A redeployment of the same run changes this commitment.
+func (r Requirement) CheckDelivery(items []CheckedChange) (*RequirementDelivery, error) {
+	if len(items) == 0 || len(items) != len(r.Changes) || len(items) > 8 || r.Version == 0 || r.State != "REVIEWED" && r.State != "ACCEPTED" {
+		return nil, ErrRequirementConflict
+	}
+	check := &RequirementDelivery{Revision: r.Version, Status: "READY", Items: items}
+	for i, item := range items {
+		if item.RequirementChange != r.Changes[i] {
+			return nil, ErrRequirementConflict
+		}
+		rec := item.Receipt
+		if item.Status != "DEPLOYED" {
+			if rec != nil || r.State == "ACCEPTED" {
+				return nil, ErrRequirementConflict
+			}
+			check.Status = "BLOCKED"
+			continue
+		}
+		if rec == nil || rec.Run != item.Run || rec.Version == 0 || rec.Version > devops.MaximumContractInteger ||
+			devops.ValidateID("operationId", string(rec.Operation)) != nil || devops.ValidateDigest("manifestDigest", rec.Manifest) != nil {
+			return nil, ErrRequirementConflict
+		}
+	}
+	if check.Status == "BLOCKED" {
+		return check, nil
+	}
+	if r.State == "ACCEPTED" {
+		if r.Version < 2 {
+			return nil, ErrRequirementConflict
+		}
+		check.Revision--
+		check.Status = "ACCEPTED"
+	}
+	raw, err := json.Marshal([]any{"requirement-delivery-v1", r.Scope.TenantID, r.Project, r.ID, check.Revision, items})
+	if err != nil {
+		return nil, err
+	}
+	check.Digest = ContentDigest(raw)
+	return check, nil
+}
+
+func (check *RequirementDelivery) Confirm(expected string) ([]DeploymentReceipt, error) {
+	if check == nil || check.Status != "READY" || expected == "" || expected != check.Digest || len(check.Items) == 0 {
+		return nil, ErrRequirementConflict
+	}
+	receipts := make([]DeploymentReceipt, 0, len(check.Items))
+	for _, item := range check.Items {
+		if item.Receipt == nil || item.Status != "DEPLOYED" {
+			return nil, ErrRequirementConflict
+		}
+		receipts = append(receipts, *item.Receipt)
+	}
+	return receipts, nil
 }
 
 type RequirementSummary struct {
@@ -53,18 +162,19 @@ type Requirement struct {
 }
 
 type RequirementCommand struct {
-	TaskDigest string              `json:"taskDigest,omitempty"`
-	Jira       TicketRevision      `json:"jira,omitzero"`
-	Action     string              `json:"action"`
-	Expected   *uint64             `json:"expectedVersion"`
-	Title      string              `json:"title,omitempty"`
-	Release    string              `json:"release,omitempty"`
-	PlannedAt  time.Time           `json:"plannedAt,omitzero"`
-	Design     string              `json:"design,omitempty"`
-	Criteria   string              `json:"criteria,omitempty"`
-	Risk       string              `json:"risk,omitempty"`
-	Changes    []RequirementChange `json:"changes,omitzero"`
-	Reason     string              `json:"reason,omitempty"`
+	DeliveryDigest string              `json:"deliveryDigest,omitempty"`
+	TaskDigest     string              `json:"taskDigest,omitempty"`
+	Jira           TicketRevision      `json:"jira,omitzero"`
+	Action         string              `json:"action"`
+	Expected       *uint64             `json:"expectedVersion"`
+	Title          string              `json:"title,omitempty"`
+	Release        string              `json:"release,omitempty"`
+	PlannedAt      time.Time           `json:"plannedAt,omitzero"`
+	Design         string              `json:"design,omitempty"`
+	Criteria       string              `json:"criteria,omitempty"`
+	Risk           string              `json:"risk,omitempty"`
+	Changes        []RequirementChange `json:"changes,omitzero"`
+	Reason         string              `json:"reason,omitempty"`
 }
 
 func validProjectText(s string, limit int, lines bool) bool {
@@ -82,6 +192,9 @@ func validProjectText(s string, limit int, lines bool) bool {
 func ValidRequirementRelease(name string) bool { return validProjectText(name, 64, false) }
 
 func (c RequirementCommand) Validate() error {
+	if (c.Action == "ACCEPT") != (c.DeliveryDigest != "") || c.DeliveryDigest != "" && devops.ValidateDigest("deliveryDigest", c.DeliveryDigest) != nil {
+		return ErrInvalidRequirement
+	}
 	if c.TaskDigest != "" && (c.Action != "ACCEPT" || devops.ValidateDigest("taskDigest", c.TaskDigest) != nil) {
 		return ErrInvalidRequirement
 	}

@@ -233,11 +233,15 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 		live.Deliveries = []domain.Delivery{done}
 		proof := evidence
 		proof.Records = append(slices.Clone(proof.Records), RecordedTransition{Delivery: done, Receipt: receipt})
-		item := domain.Requirement{Scope: r.Scope, Project: r.ProjectID, Changes: []domain.RequirementChange{{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}}}
+		item := domain.Requirement{RequirementSummary: domain.RequirementSummary{ID: "quote", Version: 2, State: "REVIEWED"}, Scope: r.Scope, Project: r.ProjectID, Changes: []domain.RequirementChange{{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}}}
 		reads := map[devops.ResourceID]port.Authorization{r.PipelineID: {Resource: iam.ResourceReference{Kind: iam.ResourcePipeline, ID: string(r.PipelineID)}}}
 		inspect := func() error {
 			tx := &releaseChecks{sources: map[devops.ResourceID]ReleaseSource{r.PipelineID: {Timeline: live, Evidence: []RunEvidence{proof}}}}
-			attested, err := acceptDeployments(t.Context(), tx, item, reads)
+			check, err := checkDeployments(t.Context(), tx, item, reads)
+			if err != nil {
+				return err
+			}
+			attested, err := check.Confirm(check.Digest)
 			if err == nil && (len(attested) != 1 || attested[0].Manifest != v.ManifestDigest || attested[0].Run != r.ID || attested[0].Operation != h.Operation || attested[0].Version != done.Version) {
 				t.Fatal("wrong deployment attestation")
 			}

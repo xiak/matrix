@@ -2124,6 +2124,13 @@ func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) 
 	const decide = `{"action":"APPROVE","expectedVersion":1,"reason":"secret-design"}`
 	const save = `{"action":"SAVE","expectedVersion":0,"title":"Freight","design":"secret-design","criteria":"4999 and 5000","release":"cart","risk":"HIGH","plannedAt":"2027-03-12T10:30:00Z","changes":[]}`
 	request("/rate?version=1", decide, 400)
+	digest := "sha256:" + strings.Repeat("b", 64)
+	accept := strings.Replace(decide, "APPROVE", "ACCEPT", 1)
+	observed := accept[:len(accept)-1] + `,"deliveryDigest":"` + digest + `"}`
+	tracked := observed[:len(observed)-1] + `,"taskDigest":"` + digest + `"}`
+	for _, body := range []string{accept, observed[:len(observed)-1] + `,"taskDigest":null}`, tracked[:len(tracked)-1] + `,"changes":null}`, strings.Replace(tracked, "ACCEPT", "APPROVE", 1), strings.Replace(observed, digest, "x", 1)} {
+		request("/rate", body, 400)
+	}
 	for _, body := range []string{
 		decide[:len(decide)-1] + `,"action":"RETURN"}`,
 		decide[:len(decide)-1] + `,"actor":"someone"}`,
@@ -2148,7 +2155,7 @@ func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) 
 		case iamv1.ActionDevOpsProjectRead, iamv1.ActionDevOpsRequirementRead:
 			d.DecisionID = "permitted-" + string(q.Action)
 			return nil
-		case iamv1.ActionDevOpsRequirementEdit, iamv1.ActionDevOpsRequirementReview:
+		case iamv1.ActionDevOpsRequirementEdit, iamv1.ActionDevOpsRequirementReview, iamv1.ActionDevOpsRequirementAccept:
 			return port.ErrActionDenied
 		default:
 			t.Fatal("unrelated permission", q.Action)
@@ -2157,6 +2164,8 @@ func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) 
 	}
 	request("/rate", save, 403)
 	request("/rate", decide, 403)
+	request("/rate", observed, 403)
+	request("/rate", tracked, 403)
 	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
 		if q.Action == iamv1.ActionDevOpsRequirementRead {
 			d.Subject.ID = "another-user"

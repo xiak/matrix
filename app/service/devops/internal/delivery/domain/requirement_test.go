@@ -10,6 +10,81 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestRequirementDeliveryBindsEveryReviewedInputAndReceipt(t *testing.T) {
+	input := ContentDigest([]byte("input"))
+	r := Requirement{Scope: devops.ResourceScope{TenantID: "one"}, Project: "shop", RequirementSummary: RequirementSummary{ID: "quote", State: "REVIEWED", Version: 3},
+		Changes: []RequirementChange{{Pipeline: "tax", Run: "pipeline-run-" + devops.ResourceID(strings.Repeat("a", 48)), InputDigest: input},
+			{Pipeline: "shipping", Run: "pipeline-run-" + devops.ResourceID(strings.Repeat("b", 48)), InputDigest: input}}}
+	deployed := func(i int) Delivery {
+		return Delivery{Version: 6, Phase: Deployed, Candidate: Candidate{RunID: r.Changes[i].Run, Input: input}, Handoff: Handoff{Operation: "op", Observed: 2},
+			Artifact: &ArtifactVersion{ManifestDigest: ContentDigest([]byte("manifest"))}}
+	}
+	first, second := deployed(0), deployed(1)
+	tax, shipping := r.Changes[0].CheckDeployment(&first, false, true), r.Changes[1].CheckDeployment(&second, false, true)
+	complete, err := r.CheckDelivery([]CheckedChange{tax, shipping})
+	if err != nil || complete.Status != "READY" || complete.Digest == "" {
+		t.Fatal(complete, err)
+	}
+	got, err := complete.Confirm(complete.Digest)
+	if err != nil || len(got) != 2 || got[1].Run != second.Candidate.RunID {
+		t.Fatal(got, err)
+	}
+	for _, items := range [][]CheckedChange{{tax}, {shipping, tax}, {tax, tax}} {
+		if _, err = r.CheckDelivery(items); err == nil {
+			t.Fatal("invalid receipt membership", items)
+		}
+	}
+	for _, mutate := range []func(*Delivery){
+		func(d *Delivery) { d.Version++ },
+		func(d *Delivery) { d.Handoff.Operation = "later" },
+		func(d *Delivery) { d.Artifact.ManifestDigest = ContentDigest([]byte("other")) },
+	} {
+		next := deployed(1)
+		mutate(&next)
+		check, e := r.CheckDelivery([]CheckedChange{tax, r.Changes[1].CheckDeployment(&next, false, true)})
+		if e != nil || check.Status != "READY" {
+			t.Fatal(check, e)
+		}
+		if _, e := check.Confirm(complete.Digest); e == nil {
+			t.Fatal("accepted an unseen redeployment")
+		}
+	}
+	checks := map[string]CheckedChange{"PENDING": r.Changes[1].CheckDeployment(nil, false, false),
+		"SUPERSEDED":       r.Changes[1].CheckDeployment(&first, false, true),
+		"ROLLBACK_PENDING": r.Changes[1].CheckDeployment(&second, true, true),
+		"UNVERIFIED":       r.Changes[1].CheckDeployment(&second, false, false)}
+	for phase, status := range map[DeliveryPhase]string{DeployFailed: "FAILED", RolledBack: "ROLLED_BACK", RollbackFailed: "ROLLBACK_FAILED"} {
+		d := second
+		d.Phase = phase
+		checks[status] = r.Changes[1].CheckDeployment(&d, false, true)
+	}
+	for status, blocked := range checks {
+		check, e := r.CheckDelivery([]CheckedChange{tax, blocked})
+		if e != nil || check.Digest != "" || check.Status != "BLOCKED" || blocked.Status != status || blocked.Receipt != nil || blocked.Run != r.Changes[1].Run {
+			t.Fatal(status, check, e)
+		}
+		if _, e := check.Confirm(complete.Digest); e == nil {
+			t.Fatal("partial delivery", status)
+		}
+	}
+	rec := r
+	rec.State = "ACCEPTED"
+	rec.Version++
+	sealed, err := rec.CheckDelivery([]CheckedChange{tax, shipping})
+	if err != nil || sealed.Status != "ACCEPTED" || sealed.Digest != complete.Digest {
+		t.Fatal(sealed, err)
+	}
+	if _, err = sealed.Confirm(complete.Digest); err == nil {
+		t.Fatal("historical receipt authorized a new write")
+	}
+	swapped := *shipping.Receipt
+	swapped.Run = tax.Run
+	shipping.Receipt = &swapped
+	if _, err = rec.CheckDelivery([]CheckedChange{tax, shipping}); err == nil {
+		t.Fatal("accepted a receipt for another run")
+	}
+}
+
 func TestIterationMovesOnlyTheSelectedRequirementRevision(t *testing.T) {
 	plan := NewDevelopmentPlan()
 	first, second, third := uint64(0), uint64(1), uint64(2)
@@ -238,7 +313,7 @@ func TestTaskBranchAndReviewAreDistinctDurableSteps(t *testing.T) {
 			}
 			req.TaskGate = g
 			actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "business"}
-			accept := RequirementCommand{Expected: &req.Version, Action: "ACCEPT", Reason: "meets scope"}
+			accept := RequirementCommand{Expected: &req.Version, Action: "ACCEPT", DeliveryDigest: ContentDigest([]byte("receipt")), Reason: "meets scope"}
 			for _, digest := range []string{"", gate(old).Digest} {
 				accept.TaskDigest = digest
 				if _, err := req.Apply(actor, accept, now); err == nil {
@@ -323,7 +398,11 @@ func TestRequirementTracksDesignDeferralAndAcceptanceSeparately(t *testing.T) {
 		r = next
 	}
 	decide := func(action string) RequirementCommand {
-		return RequirementCommand{Action: action, Reason: "explicit decision"}
+		cmd := RequirementCommand{Action: action, Reason: "explicit decision"}
+		if action == "ACCEPT" {
+			cmd.DeliveryDigest = ContentDigest([]byte("live"))
+		}
+		return cmd
 	}
 	apply(editor, c, "DRAFT")
 	for _, action := range []string{"APPROVE", "RETURN", "ACCEPT", "REPORT_DEFECT"} {

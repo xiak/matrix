@@ -19,8 +19,16 @@ export type TaskGate = {
   requirementVersion: number; status: "READY" | "BLOCKED" | "STALE"; digest: string;
   total: number; merged: number; untested: number; pending: number; returned: number; passed: number; openDefects: number;
 };
+const deploymentStates = ["PENDING", "FAILED", "SUPERSEDED", "ROLLBACK_PENDING", "ROLLED_BACK", "ROLLBACK_FAILED", "UNVERIFIED", "DEPLOYED"] as const;
+type DeploymentCheck = ChangeReference & {
+  status: typeof deploymentStates[number];
+  receipt?: { runId: string; version: number; operationId: string; manifestDigest: string };
+};
+export type RequirementDelivery = {
+  requirementVersion: number; status: "READY" | "BLOCKED" | "ACCEPTED"; items: DeploymentCheck[]; digest?: string;
+};
 export type Requirement = ProjectScope & RequirementSummary & RequirementContent & {
-  taskGate?: TaskGate;
+  taskGate?: TaskGate; deliveryCheck?: RequirementDelivery;
   owner: string; actor: string; action: Decision | "SAVE"; reason?: string; actors?: { id: string; username: string }[];
 };
 export type RequirementPage = ProjectScope & { items: RequirementSummary[]; nextAfter?: string };
@@ -93,7 +101,7 @@ export type ReleaseIntegration = ProjectScope & {
 };
 export type RequirementCommand = { expectedVersion: number } & (
   | ({ action: "SAVE" } & RequirementContent)
-  | { action: Decision; reason: string; taskDigest?: string }
+  | { action: Decision; reason: string; taskDigest?: string; deliveryDigest?: string }
 );
 const cursor = /^[a-z0-9][a-z0-9-]{0,47}\.[a-f0-9]{64}$/;
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
@@ -614,12 +622,36 @@ export function requirementsClient(tenant: string, project: string, credential: 
         tested > merged || merged - tested > openDefects || openDefects > total - passed ||
         gate.status !== (!total ? "STALE" : passed === total ? "READY" : "BLOCKED")) reject();
   }
+  function verifyDelivery(item: Requirement, check: RequirementDelivery) {
+    const accepted = item.state === "ACCEPTED";
+    if (!check || (!accepted && item.state !== "REVIEWED") || !positive(check.requirementVersion) ||
+        check.requirementVersion !== item.version - Number(accepted) || !item.changes.length ||
+        !Array.isArray(check.items) || check.items.length !== item.changes.length) reject();
+    let complete = true;
+    check.items.forEach((row, i) => {
+      const link = item.changes[i]!;
+      if (!row || row.pipelineId !== link.pipelineId || row.runId !== link.runId ||
+          row.inputDigest !== link.inputDigest || !deploymentStates.includes(row.status)) reject();
+      const receipt = row.receipt;
+      if (row.status === "DEPLOYED") {
+        if (!receipt || receipt.runId !== link.runId || !positive(receipt.version) ||
+            !principal(receipt.operationId) || !digest(receipt.manifestDigest)) reject();
+      } else {
+        if (receipt !== undefined || accepted) reject();
+        complete = false;
+      }
+    });
+    if (check.status !== (accepted ? "ACCEPTED" : complete ? "READY" : "BLOCKED") ||
+        (complete ? !digest(check.digest ?? "") : check.digest !== undefined)) reject();
+  }
   function detail(item: Requirement, id: string, version?: number) {
     if (!scoped(item) || item.id !== id || (version !== undefined && version !== item.version)) reject();
     checkSummary(item);
     checkContent(item);
     if (item.taskStartVersion !== undefined && !item.changes.length) reject();
     if (item.taskGate !== undefined) verifyGate(item, item.taskGate);
+    if (item.deliveryCheck !== undefined) verifyDelivery(item, item.deliveryCheck);
+    if (item.state === "ACCEPTED" && !item.deliveryCheck) reject();
     if (!principal(item.owner) || !principal(item.actor) || typeof item.action !== "string" ||
         !Object.hasOwn(outcome, item.action) || outcome[item.action] !== item.state ||
         (item.action === "SAVE" ? item.reason !== undefined || item.owner !== item.actor :
@@ -678,6 +710,7 @@ export function requirementsClient(tenant: string, project: string, credential: 
       const { body, status } = await requestJSONResponse<Requirement>(
         root + "/" + id + (version === undefined ? "" : "?version=" + version), { method: "GET", headers, signal });
       if (status !== 200) reject();
+      if (version !== undefined && body?.state !== "ACCEPTED" && body?.deliveryCheck !== undefined) reject();
       return detail(body, id, version);
     },
     async duty(release: string, channel: DutyChannel, version: number | undefined, signal: AbortSignal) {
@@ -825,7 +858,7 @@ export function requirementsClient(tenant: string, project: string, credential: 
             body.submittedAt !== last.submittedAt || body.expiresAt !== last.expiresAt)) reject();
       return body;
     },
-    async submit(id: string, command: RequirementCommand, key: string, signal: AbortSignal) {
+    async submit(id: string, command: RequirementCommand, key: string, signal: AbortSignal, observed?: RequirementDelivery) {
       checkProject();
       if (!validRequirementId(id) || !key || !Number.isSafeInteger(command.expectedVersion) || command.expectedVersion < 0) reject();
       if (command.action === "SAVE") {
@@ -833,6 +866,10 @@ export function requirementsClient(tenant: string, project: string, credential: 
         if (!validText("title", command.title) || !validText("release", command.release) ||
             planTime(command.plannedAt.slice(0, -1)) !== command.plannedAt) reject();
       } else if (!positive(command.expectedVersion) || !validText("reason", command.reason)) reject();
+      if (command.action === "ACCEPT") {
+        if (!observed || observed.status !== "READY" || observed.requirementVersion !== command.expectedVersion ||
+            !digest(command.deliveryDigest ?? "") || observed.digest !== command.deliveryDigest) reject();
+      } else if ("deliveryDigest" in command) reject();
       if ("taskDigest" in command && (command.action !== "ACCEPT" || !digest(command.taskDigest ?? ""))) reject();
       const { status, body } = await requestJSONResponse<Requirement>(root + "/" + id, {
         method: "POST", signal, headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": key },
@@ -840,7 +877,16 @@ export function requirementsClient(tenant: string, project: string, credential: 
       });
       if (status !== 200 || body.action !== command.action) reject();
       const item = detail(body, id, command.expectedVersion + 1);
-      if (command.action === "ACCEPT" && item.taskGate?.digest !== command.taskDigest) reject();
+      if (command.action === "ACCEPT") {
+        const check = item.deliveryCheck;
+        if (!observed || !check || check.digest !== command.deliveryDigest || item.taskGate?.digest !== command.taskDigest ||
+            check.items.length !== observed.items.length || check.items.some((row, i) => {
+              const prior = observed.items[i];
+              return !prior || prior.pipelineId !== row.pipelineId || prior.runId !== row.runId ||
+                prior.inputDigest !== row.inputDigest || prior.receipt?.version !== row.receipt?.version ||
+                prior.receipt?.operationId !== row.receipt?.operationId || prior.receipt?.manifestDigest !== row.receipt?.manifestDigest;
+            })) reject();
+      }
       if (command.action === "SAVE" ? !sameRevision(item.jira, command.jira) || item.changes.length !== command.changes.length ||
           command.changes.some((ref) => !item.changes.some((c) => c.pipelineId === ref.pipelineId &&
             c.runId === ref.runId && c.inputDigest === ref.inputDigest)) : item.reason !== command.reason) reject();

@@ -20,6 +20,28 @@ func TestEveryDevOpsOpenAPISchemaCompiles(t *testing.T) {
 	}
 }
 
+func TestRequirementApprovalAndAcceptanceAreSeparateCommands(t *testing.T) {
+	doc := loadDevOpsOpenAPI(t)
+	schema := compileDevOpsOpenAPISchema(t, doc, "RequirementCommand")
+	d := "sha256:" + strings.Repeat("b", 64)
+	cmd := map[string]any{"action": "ACCEPT", "reason": "checked quote", "expectedVersion": 2}
+	if schema.Validate(cmd) == nil {
+		t.Fatal("missing delivery observation")
+	}
+	cmd["deliveryDigest"] = d
+	if err := schema.Validate(cmd); err != nil {
+		t.Fatal(err)
+	}
+	cmd["taskDigest"] = d
+	if err := schema.Validate(cmd); err != nil {
+		t.Fatal(err)
+	}
+	cmd["action"] = "APPROVE"
+	if schema.Validate(cmd) == nil {
+		t.Fatal("approval accepted unrelated evidence")
+	}
+}
+
 func TestDevOpsExamplesValidateAgainstOpenAPI(t *testing.T) {
 	document := loadDevOpsOpenAPI(t)
 	examples := map[string]string{

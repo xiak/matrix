@@ -15,11 +15,11 @@ import (
 // command always uses the current head, never a caller-selected revision.
 func (t mainlineTx) Requirement(ctx context.Context, id string, version uint64, key string) (mainline.RequirementRecord, error) {
 	var out mainline.RequirementRecord
-	var raw []byte
+	var raw, receipts []byte
 	var v uint64
 	err := t.tx.QueryRow(ctx, `SELECT r.document,coalesce(r.version,0),coalesce(r.owner_decision,''),r.decision_ids,
  CASE WHEN r.key_digest=$6 AND r.actor_id=$5 THEN r.key_digest ELSE '' END,
- coalesce(r.request_digest,'')
+ coalesce(r.request_digest,''),r.acceptance
  FROM delivery.projects p
  LEFT JOIN LATERAL (
    SELECT * FROM delivery.requirement_revisions
@@ -29,7 +29,7 @@ func (t mainlineTx) Requirement(ctx context.Context, id string, version uint64, 
       NULLIF($4::bigint,0),
       (SELECT max(version) FROM delivery.requirement_revisions WHERE tenant_id=p.tenant_id AND project_id=p.id AND requirement_id=$3))
  ) r ON true WHERE p.tenant_id=$1 AND p.id=$2`,
-		t.auth.TenantID, t.auth.Resource.ID, id, version, t.auth.Subject.ID, key).Scan(&raw, &v, &out.OwnerDecision, &out.Decisions, &out.KeyDigest, &out.RequestDigest)
+		t.auth.TenantID, t.auth.Resource.ID, id, version, t.auth.Subject.ID, key).Scan(&raw, &v, &out.OwnerDecision, &out.Decisions, &out.KeyDigest, &out.RequestDigest, &receipts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, domain.ErrPublicationDenied
 	}
@@ -42,6 +42,13 @@ func (t mainlineTx) Requirement(ctx context.Context, id string, version uint64, 
 	}
 	r := &out.Item
 	if decodeDocument("Requirement", raw, r) != nil || r.ID != id || r.Version != v || string(r.Project) != t.auth.Resource.ID || r.Scope.TenantID != t.auth.TenantID || r.Jira != (domain.TicketRevision{}) && !r.Jira.Valid() || len(out.Decisions) < 3 || r.Changes == nil || len(r.Changes) > 8 || r.TaskGate != nil && (r.Action != "ACCEPT" || !r.TaskGate.Allows(v-1)) {
+		return mainline.RequirementRecord{}, domain.ErrPublicationDenied
+	}
+	if r.State == "ACCEPTED" {
+		if r.Action != "ACCEPT" || decodeDocument("DeploymentReceipt", receipts, &out.Acceptance) != nil || len(out.Acceptance) == 0 || len(out.Acceptance) != len(r.Changes) {
+			return mainline.RequirementRecord{}, domain.ErrPublicationDenied
+		}
+	} else if r.Action == "ACCEPT" || len(receipts) > 0 && string(receipts) != "null" {
 		return mainline.RequirementRecord{}, domain.ErrPublicationDenied
 	}
 	return out, nil

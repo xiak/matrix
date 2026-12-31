@@ -1467,7 +1467,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if v, e := recordRequirement(who, id, "approve", act("APPROVE", 2)); e != nil || v.Version != 3 || v.State != "REVIEWED" {
 			t.Fatal("design", e)
 		}
-		if _, e := recordRequirement(who, id, "accept", act("ACCEPT", 3)); !errors.Is(e, domain.ErrRequirementConflict) {
+		early := act("ACCEPT", 3)
+		early.DeliveryDigest = domain.ContentDigest([]byte("not-deployed"))
+		if _, e := recordRequirement(who, id, "accept", early); !errors.Is(e, domain.ErrRequirementConflict) {
 			t.Fatal("no deployment", e)
 		}
 		if v, e := recordRequirement(project, id, "defer", act("DEFER", 3)); e != nil || v.State != "DEFERRED" {
@@ -3210,21 +3212,34 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			reviewer.Subject.ID = "reviewer"
 			draft := save(0)
 			draft.Changes = []domain.RequirementChange{{Pipeline: r.PipelineID, Run: r.ID, InputDigest: r.InputDigest}}
+			seen := make(map[string]string)
 			for _, id := range []string{"quote", "quote-after"} {
 				if _, e := recordRequirement(editor, id, "create", draft); e != nil {
 					t.Fatal(e)
 				}
-				if _, e := recordRequirement(reviewer, id, "review", act("APPROVE", 1)); e != nil {
-					t.Fatal(e)
+				review, e := recordRequirement(reviewer, id, "review", act("APPROVE", 1))
+				if e != nil || review.DeliveryCheck == nil || review.DeliveryCheck.Status != "READY" || review.DeliveryCheck.Revision != 2 {
+					t.Fatal("approval preview", review.DeliveryCheck, e)
+				}
+				seen[id] = review.DeliveryCheck.Digest
+				if history, e := ledger.Requirement(ctx, "", projectID, id, 2, reviewer, nil, "", permit(reviewer)); e != nil || history.DeliveryCheck != nil {
+					t.Fatal("live check attached to a historical review", e)
 				}
 			}
 			if got, e := ledger.Integration(ctx, projectID, "quote", 2, reviewer, permit(reviewer)); e != nil || got.Status != "MERGED" || len(got.Items) != 1 || got.Items[0].Commit != candidate.Commit {
 				t.Fatal("paired merge and push must confirm the reviewed input", got, e)
 			}
 			accept := func(id string) (mainline.RequirementView, error) {
-				return recordRequirement(reviewer, id, "confirm", act("ACCEPT", 2))
+				cmd := act("ACCEPT", 2)
+				cmd.DeliveryDigest = seen[id]
+				return recordRequirement(reviewer, id, "confirm", cmd)
 			}
-			if result, e := accept("quote"); e != nil || result.State != "ACCEPTED" || result.Version != 3 {
+			wrong := act("ACCEPT", 2)
+			wrong.DeliveryDigest = seen["quote-after"]
+			if _, err := recordRequirement(reviewer, "quote", "confirm", wrong); !errors.Is(err, domain.ErrRequirementConflict) {
+				t.Fatal("different requirement shared a receipt", err)
+			}
+			if result, e := accept("quote"); e != nil || result.State != "ACCEPTED" || result.Version != 3 || result.DeliveryCheck == nil || result.DeliveryCheck.Status != "ACCEPTED" || result.DeliveryCheck.Digest != seen["quote"] {
 				t.Fatal("signed approval", e)
 			}
 
@@ -3307,6 +3322,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					t.Fatal("missing linked work", review.TaskGate, e)
 				}
 				sign := act("ACCEPT", 4)
+				if review.DeliveryCheck == nil || review.DeliveryCheck.Status != "READY" {
+					t.Fatal("delivery missing", review.DeliveryCheck)
+				}
+				sign.DeliveryDigest = review.DeliveryCheck.Digest
 				if _, e := recordRequirement(reviewer, id, "accept-empty", sign); !errors.Is(e, domain.ErrRequirementConflict) {
 					t.Fatal("unsigned tasks", e)
 				}
@@ -3322,7 +3341,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				sign.TaskDigest = current.TaskGate.Digest
 				for range 2 {
 					signed, e := recordRequirement(reviewer, id, "confirm", sign)
-					if e != nil || signed.State != "ACCEPTED" || signed.TaskGate == nil || *signed.TaskGate != *current.TaskGate {
+					if e != nil || signed.State != "ACCEPTED" || signed.TaskGate == nil || *signed.TaskGate != *current.TaskGate || signed.DeliveryCheck == nil || signed.DeliveryCheck.Digest != sign.DeliveryDigest || signed.DeliveryCheck.Status != "ACCEPTED" {
 						t.Fatal("acceptance replay", signed.TaskGate, e)
 					}
 				}
@@ -3331,8 +3350,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if err := admin.QueryRow(ctx, `SELECT acceptance FROM delivery.requirement_revisions WHERE tenant_id=$1 AND project_id=$2 AND requirement_id='quote' AND version=3`, editor.TenantID, projectID).Scan(&raw); err != nil {
 				t.Fatal(err)
 			}
-			var receipts []mainline.DeploymentReceipt
-			want := mainline.DeploymentReceipt{Run: r.ID, Version: stage.Version, Operation: stage.Handoff.Operation, Manifest: stage.Artifact.ManifestDigest}
+			var receipts []domain.DeploymentReceipt
+			want := domain.DeploymentReceipt{Run: r.ID, Version: stage.Version, Operation: stage.Handoff.Operation, Manifest: stage.Artifact.ManifestDigest}
 			if json.Unmarshal(raw, &receipts) != nil || len(receipts) != 1 || receipts[0] != want {
 				t.Fatal("lost immutable deployment receipt")
 			}
@@ -3341,11 +3360,23 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, r.Scope.TenantID, r.PipelineID, candidate.Revision, r.ID, view.Subject, request, view.DecisionID, view.RequestID, "release-rollback"); e != nil {
 				t.Fatal(e)
 			}
+			if waiting, e := ledger.Requirement(ctx, "", projectID, "quote-after", 0, reviewer, nil, "", permit(reviewer)); e != nil || waiting.DeliveryCheck == nil || waiting.DeliveryCheck.Digest != "" || waiting.DeliveryCheck.Status != "BLOCKED" || waiting.DeliveryCheck.Items[0].Status != "ROLLBACK_PENDING" || waiting.DeliveryCheck.Items[0].Receipt != nil {
+				t.Fatal("rollback preview", waiting.DeliveryCheck, e)
+			}
 			if _, e := accept("quote-after"); !errors.Is(e, domain.ErrRequirementConflict) {
 				t.Fatal("pending rollback", e)
 			}
-			if old, e := accept("quote"); e != nil || old.Version != 3 || old.State != "ACCEPTED" {
+			if old, e := accept("quote"); e != nil || old.Version != 3 || old.State != "ACCEPTED" || old.DeliveryCheck == nil || old.DeliveryCheck.Digest != seen["quote"] {
 				t.Fatal("lost original receipt after rollback request", e)
+			}
+			for _, version := range []uint64{0, 3} {
+				old, e := ledger.Requirement(ctx, "", projectID, "quote", version, reviewer, nil, "", permit(reviewer))
+				if e != nil || old.DeliveryCheck == nil || old.DeliveryCheck.Status != "ACCEPTED" || old.DeliveryCheck.Revision != 2 || old.DeliveryCheck.Digest != seen["quote"] || old.DeliveryCheck.Items[0].Receipt == nil || *old.DeliveryCheck.Items[0].Receipt != want {
+					t.Fatal("historical decision lost its signed deployment", e)
+				}
+			}
+			if _, e := recordRequirement(reviewer, "quote", "confirm", wrong); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("reused key for a different delivery", e)
 			}
 			edition, e := ledger.SoftwareRelease(ctx, "", projectID, r.PipelineID, tag, editor, nil, "", permit(editor))
 			if e != nil || edition.State != "PUBLISHED" || edition.Version != 3 || edition.ManifestDigest != proof.ManifestDigest {

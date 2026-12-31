@@ -12,7 +12,7 @@ import { decisions, validText, type Decision, type RequirementState } from "../d
 import { deliveryClient, type DeliveryRoutes, type ChangeReference } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import {
-  requirementsClient, type Requirement, type RequirementCommand, type RequirementPage
+  requirementsClient, type Requirement, type RequirementCommand, type RequirementPage, type RequirementDelivery
 } from "../repositories/requirements";
 import { DirectoryFooter, DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
 import { RunDetails } from "./DeliveryWorkbench";
@@ -48,8 +48,8 @@ function State({ value }: { value: RequirementState }) {
   return <Badge status={tone}>{t(value)}</Badge>;
 }
 
-export function TaskGateSummary({ gate, accepted, missingChanges }: {
-  gate: NonNullable<Requirement["taskGate"]>; accepted?: boolean; missingChanges?: boolean;
+export function TaskGateSummary({ gate, accepted, missingChanges, alongsideDelivery }: {
+  gate: NonNullable<Requirement["taskGate"]>; accepted?: boolean; missingChanges?: boolean; alongsideDelivery?: boolean;
 }) {
   const t = useTranslations("Requirements.tasks");
   const stale = gate.status === "STALE";
@@ -69,7 +69,7 @@ export function TaskGateSummary({ gate, accepted, missingChanges }: {
       </>}
     </div>
     {stale ? <p>{t("relink")}</p> : ready ?
-      <p>{accepted ? t("sealed", { version: gate.requirementVersion }) : t(missingChanges ? "link" : "sign")}</p> :
+      !alongsideDelivery && <p>{accepted ? t("sealed", { version: gate.requirementVersion }) : t(missingChanges ? "link" : "sign")}</p> :
       <div className={styles.row}>
         {reasons.map(([key, count]) => count > 0 && <span key={key}>{t(key, { count })}</span>)}
         {gate.openDefects > 0 && <span>{t("retest")}</span>}
@@ -193,6 +193,36 @@ function Directory({ client, source, linked, result, pages, browse, initial, rem
   </>;
 }
 
+function DeliverySummary({ check }: { check: RequirementDelivery }) {
+  const t = useTranslations("Requirements.delivery");
+  const sealed = check.status === "ACCEPTED";
+  const count = check.items.filter(row => row.status === "DEPLOYED").length;
+  return <section data-delivery-check={check.status} className={styles.taskGate} aria-label={t(sealed ? "snapshot" : "title")}>
+    <div className={styles.row}>
+      <strong>{t(sealed ? "snapshot" : "title")}</strong>
+      <Badge status={check.status === "BLOCKED" ? "warning" : "success"}>
+        {t(check.status, { count, total: check.items.length })}
+      </Badge>
+      {check.digest && <span className={styles.row}>{t("digest")}<Table.Identifier value={check.digest} /></span>}
+    </div>
+    {sealed && <p>{t("sealed", { version: check.requirementVersion })}</p>}
+    <ul className={styles.deployments}>
+      {check.items.map(row => <li key={row.runId} data-deployment-status={row.status}>
+        <div className={styles.row}>
+          <bdi>{row.pipelineId}</bdi>
+          <Table.Identifier value={row.runId} />
+          {!row.receipt && <span>{t(row.status)}</span>}
+        </div>
+        {row.receipt && <details data-deployment-receipt="">
+          <summary>{t("receipt", { version: row.receipt.version })}</summary>
+          <div className={styles.row}>{t("operation")}<Table.Identifier value={row.receipt.operationId} /></div>
+          <div className={styles.row}>{t("manifest")}<Table.Identifier value={row.receipt.manifestDigest} /></div>
+        </details>}
+      </li>)}
+    </ul>
+  </section>;
+}
+
 function RecordPage({ client, source, selection, salesClosed, subjectId, open, project }: {
   project: ResourceChoice;
   client: Client; source: Source; selection: Selection | "new"; salesClosed: boolean; subjectId?: string;
@@ -209,7 +239,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
   const [tasks, showTasks] = useState(false);
   const taskText = useTranslations("DevelopmentTasks");
   const item = receipt ?? result?.data;
-  const canAccept = !!item?.changes.length && (!item.taskGate || item.taskGate.status === "READY");
+  const canAccept = item?.deliveryCheck?.status === "READY" && (!item.taskGate || item.taskGate.status === "READY");
   const history = selection !== "new" && selection.version !== undefined;
   const [editing, edit] = useState(selection === "new");
   const [evidence, inspect] = useState<ChangeReference>();
@@ -230,8 +260,9 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
     if (command.action === "SAVE") {
       if (!editing || item?.state === "ACCEPTED") return;
     } else if (!item || !(decisions[item.state] as readonly Decision[]).includes(command.action) ||
-        (command.action !== "DEFER" && subjectId === item.owner) || (command.action === "ACCEPT" && !canAccept)) return;
-    if (command.action === "ACCEPT" && item?.taskGate) command = { ...command, taskDigest: item.taskGate.digest };
+        (command.action !== "DEFER" && subjectId === item.owner) || (command.action === "ACCEPT" && (!canAccept || problem))) return;
+    if (command.action === "ACCEPT") command = { ...command, deliveryDigest: item?.deliveryCheck?.digest,
+      ...(item?.taskGate && { taskDigest: item.taskGate.digest }) };
     const controller = new AbortController();
     request.current = controller;
     // Keep the same resource for retries, including an unconfirmed first save.
@@ -249,7 +280,8 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
     fail(undefined);
     decide(undefined);
     try {
-      const saved = await client.submit(id, command, key.current.token, controller.signal);
+      const saved = await client.submit(id, command, key.current.token, controller.signal,
+        command.action === "ACCEPT" ? item?.deliveryCheck : undefined);
       if (controller.signal.aborted) return;
       key.current = undefined;
       edit(false);
@@ -327,8 +359,13 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
       }}
       onSave={content => void submit({ action: "SAVE", expectedVersion: item?.version ?? 0, ...content })} /> :
       item && <>
-        {item.taskGate && !problem && <TaskGateSummary gate={item.taskGate} accepted={item.state === "ACCEPTED"}
-          missingChanges={!item.changes.length} />}
+        {!problem && (item.taskGate || item.deliveryCheck) && <div>
+          {item.taskGate && <TaskGateSummary gate={item.taskGate} accepted={item.state === "ACCEPTED"}
+            missingChanges={!item.changes.length} alongsideDelivery={!!item.deliveryCheck} />}
+          {item.deliveryCheck && <DeliverySummary check={item.deliveryCheck} />}
+        </div>}
+        {!history && item.state === "REVIEWED" && item.changes.length > 0 && !item.deliveryCheck && !problem &&
+          <p>{t("delivery.refresh")}</p>}
         {item.changes.length > 0 && !problem && !busy && !reviewing && !decision &&
           <WorkflowTrace key={item.version} {...source} members={item.changes} />}
         <Details item={item} busy={busy} inspect={inspect}
@@ -346,7 +383,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
           {[...decisions[item.state]].reverse().map((action) => <Button key={action} data-action={action} aria-haspopup="dialog"
             variant={action === "APPROVE" || action === "ACCEPT" ? "primary" : "secondary"}
             disabled={busy || problem === "changed" || (action !== "DEFER" && subjectId === item.owner) ||
-              (action === "ACCEPT" && !canAccept)} onClick={() => decide(action)}>{t(action)}</Button>)}
+              (action === "ACCEPT" && (!canAccept || !!problem))} onClick={() => decide(action)}>{t(action)}</Button>)}
         </FormActions>}
         {decision && !salesClosed && !history && <DecisionPrompt action={decision} item={item} close={() => decide(undefined)}
           onConfirm={(reason) => void submit({ action: decision, expectedVersion: item.version, reason })} />}
@@ -420,6 +457,7 @@ function DecisionPrompt({ action, item, close, onConfirm }: {
     <div className={styles.picker}>
       <strong>{item.title} · {item.id} · v{item.version}</strong>
       <p>{t(`confirm.${action}`)}</p>
+      {action === "ACCEPT" && item.deliveryCheck && <DeliverySummary check={item.deliveryCheck} />}
       <FormField label={t("reason")} id="requirement-reason" hint={t("reasonHint")}
         error={!!reason && !validText("reason", reason) && t("reasonHint")}>
         <Input id="requirement-reason" name="requirement-reason" value={reason} autoComplete="off" required
