@@ -12,6 +12,12 @@ BEGIN
         RAISE EXCEPTION 'delivery schema ownership is invalid';
     END IF;
 
+    IF (SELECT count(*) FROM pg_catalog.pg_index
+        WHERE indrelid=to_regclass('delivery.development_tasks') AND indisvalid AND indisunique AND indisready
+          AND indexrelid IN (to_regclass('delivery.development_repair_predecessor'),to_regclass('delivery.development_repair_round'))) <> 2 THEN
+        RAISE EXCEPTION 'development repair uniqueness is unavailable';
+    END IF;
+
     SELECT string_agg(required.name, ', ' ORDER BY required.name)
       INTO missing
       FROM (

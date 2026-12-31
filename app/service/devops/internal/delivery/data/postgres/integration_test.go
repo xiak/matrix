@@ -4301,6 +4301,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 }
 
 type developmentProvider struct {
+	head     string
 	merged   *domain.TaskMerge
 	fail     bool
 	number   uint64
@@ -4315,6 +4316,9 @@ func (p *developmentProvider) Prepare(_ context.Context, _ devopsv1.SourceConnec
 		return strings.Repeat("1", 40), strings.Repeat("1", 40), nil
 	}
 	// main is allowed to advance during development. Pin it again at submission.
+	if p.head != "" {
+		return p.head, strings.Repeat("7", 40), nil
+	}
 	return strings.Repeat("8", 40), strings.Repeat("7", 40), nil
 }
 func (p *developmentProvider) Apply(_ context.Context, _ devopsv1.SourceConnection, d domain.DevelopmentTask) (string, uint64, error) {
@@ -4877,10 +4881,159 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if _, e := qa.Test(ctx, project, actor, handoff, "failed-test", permit); !errors.Is(e, domain.ErrFlowConflict) {
 			t.Fatal("failed check sent to QA", e)
 		}
+
+		// A failed candidate cannot be passed by resubmitting it. Assign a
+		// separate repair, run its own graph and retest the new GitLab merge.
+		developer := route
+		developer.Owner = "repair-owner"
+		fixer := actor
+		fixer.Subject.ID = developer.Owner
+		asFixer := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			grant := authorize(a, k, id)
+			grant.Subject = fixer.Subject
+			return grant, nil
+		}
+		withQA := func() *runadmission.Development {
+			u, e := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{lead, developer, peer}, provider, provider)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return u
+		}
+		service := withQA()
+		original, e := service.Change(ctx, project, actor, create, "defective", permit)
+		if e != nil {
+			t.Fatal(e)
+		}
+		read := func(who port.Authorization, grant runadmission.TaskAuthorization, id string) runadmission.DevelopmentView {
+			p, e := service.Read(ctx, project, who, id, grant)
+			if e != nil || len(p.Items) != 1 {
+				t.Fatal("read defect", e)
+			}
+			return p.Items[0]
+		}
+		merge := func(task domain.DevelopmentTask, who port.Authorization, grant runadmission.TaskAuthorization, n uint64) runadmission.DevelopmentView {
+			key := task.ID
+			provider.number = n
+			provider.head = fmt.Sprintf("%040x", n)
+			provider.merged = nil
+			start.ID, submit.ID = task.ID, task.ID
+			if _, e := service.Change(ctx, project, who, start, "start-"+key, grant); e != nil {
+				t.Fatal("branch", e)
+			}
+			mr, e := service.Change(ctx, project, who, submit, "mr-"+key, grant)
+			if e != nil {
+				t.Fatal("submit", e)
+			}
+			provider.observed = mr
+			for j := range 2 {
+				if e := service.Poll(ctx); e != nil {
+					t.Fatal("drive", e)
+				}
+				progress := read(who, grant, key)
+				if len(progress.Runs) != 2 || progress.Runs[j].Run == "" || progress.Runs[j].Run == running.Runs[j].Run {
+					t.Fatal("repair checks")
+				}
+				succeed(progress.Runs[j].Run)
+			}
+			provider.merged = &domain.TaskMerge{MR: n, Head: mr.Head, Commit: fmt.Sprintf("%040x", n+100), MergedAt: time.Now().UTC().Truncate(time.Millisecond)}
+			for range 2 {
+				if e := service.Poll(ctx); e != nil {
+					t.Fatal("observe merge", e)
+				}
+			}
+			result := read(who, grant, key)
+			if result.Merge == nil || result.Merge.MR != n {
+				t.Fatal("unconfirmed repair")
+			}
+			return result
+		}
+		candidate := merge(original, actor, permit, 25)
+		planAt := uint64(5)
+		for i := range 3 {
+			who, grant := actor, runadmission.TaskAuthorization(permit)
+			if i > 0 {
+				who, grant = fixer, asFixer
+			}
+			request := domain.TaskTestCommand{Action: "REQUEST", ID: candidate.ID, Requirement: "address", Revision: 1, Commit: candidate.Merge.Commit, Reviewer: peer.Owner, Note: "Check address"}
+			if _, e := service.Test(ctx, project, who, request, "qa-"+candidate.ID, grant); e != nil {
+				t.Fatal("request repair check", e)
+			}
+			verdict := request
+			verdict.Expected, verdict.Action, verdict.Severity, verdict.Note = 1, "RETURN", "MAJOR", "Missing alternate address"
+			if i == 2 {
+				verdict.Action, verdict.Severity, verdict.Note = "PASS", "", "Both work"
+			}
+			if _, e := service.Test(ctx, project, another, verdict, "issue-"+candidate.ID, asPeer); e != nil {
+				t.Fatal("verdict", e)
+			}
+			if i == 2 {
+				break
+			}
+			request.Expected = 2
+			if _, e := service.Test(ctx, project, who, request, "bypass-"+candidate.ID, grant); !errors.Is(e, domain.ErrFlowConflict) {
+				t.Fatal("retested defective SHA", e)
+			}
+			origin := read(actor, permit, original.ID)
+			if origin.Defect == nil || origin.Defect.Status != "OPEN" || origin.Defect.Round != uint64(i) || origin.Defect.ID != original.ID {
+				t.Fatal("lost open defect", origin.Defect)
+			}
+			fix := domain.DevelopmentCommand{Action: "CREATE", Title: "Repair address", PlanVersion: &planAt, Requirement: "address", RequirementVersion: 1, FixFor: candidate.ID, FailedCommit: candidate.Merge.Commit, ReturnVersion: 2}
+			if i == 0 {
+				fix.Assignee = peer.Owner
+				if _, e := service.Change(ctx, project, actor, fix, "self-fix", permit); e == nil {
+					t.Fatal("tester fixing own failure")
+				}
+				fix.Assignee = developer.Owner
+				if _, e := service.Change(ctx, project, actor, fix, "revoked", denied); !errors.Is(e, port.ErrPermissionDenied) {
+					t.Fatal("run access", e)
+				}
+			}
+			outcomes := make(chan error, 2)
+			for _, key := range []string{"claim-", "other-"} {
+				go func() { _, e := service.Change(ctx, project, who, fix, key+fix.FixFor, grant); outcomes <- e }()
+			}
+			one, two := <-outcomes, <-outcomes
+			if !(one == nil && errors.Is(two, domain.ErrFlowConflict) || two == nil && errors.Is(one, domain.ErrFlowConflict)) {
+				t.Fatal("duplicate fix", one, two)
+			}
+			prefix := "claim-"
+			next, e := service.Change(ctx, project, who, fix, prefix+fix.FixFor, grant)
+			if errors.Is(e, domain.ErrFlowConflict) {
+				next, e = service.Change(ctx, project, who, fix, "other-"+fix.FixFor, grant)
+			}
+			if e != nil || next.Repair.ID != original.ID || next.Owner != developer.Owner || next.Repair.Round != uint64(i+1) {
+				t.Fatal("repair replay", e)
+			}
+			if page, e := service.Tests(ctx, project, another, original.ID, asPeer); e != nil || page.Items[0].Defect.Status != "FIXING" || page.Items[0].Defect.Task != "" {
+				t.Fatal("exposed unsubmitted repair", e)
+			}
+			if p, e := service.Read(ctx, project, fixer, "", asFixer); e != nil || len(p.Items) != i+1 || p.Items[0].Repair.Note != "" || p.Items[0].Defect.ID != original.ID {
+				t.Fatal("defect list scope", e)
+			}
+			if v := read(fixer, asFixer, next.ID); v.Repair.Note != verdict.Note {
+				t.Fatal("lost reproduction details")
+			}
+			candidate = merge(next, fixer, asFixer, uint64(26+i))
+			if origin := read(actor, permit, original.ID); origin.Defect.Status != "READY" || origin.TestStatus != "DEFECT" {
+				t.Fatal("closed on merge")
+			}
+		}
+		service = withQA()
+		if p, e := service.Tests(ctx, project, another, original.ID, asPeer); e != nil || p.Items[0].Defect.Status != "CLOSED" || p.Items[0].Defect.MR != 27 || p.Items[0].TestStatus != "DEFECT" {
+			t.Fatal("closure after restart", e)
+		}
+		if v := read(actor, permit, original.ID); v.Defect.Status != "CLOSED" || v.Defect.Task != "" {
+			t.Fatal("unexpected access to second repair", v.Defect)
+		}
+
 		req.Expected = &v1
 		req.Criteria = "New criteria"
 		if _, e := ledger.Requirement(ctx, "", project, "address", 0, actor, &req, "next-revision", permit); e != nil {
 			t.Fatal("new revision", e)
+		}
+		if v := read(actor, permit, original.ID); v.Defect.Status != "STALE" {
+			t.Fatal("outdated defect")
 		}
 		if p, e := qa.Tests(ctx, project, another, review.ID, asPeer); e != nil || p.Items[0].TestStatus != "STALE" || p.Items[0].Tests.Criteria != "check address" || len(p.Items[0].Tests.Events) != 4 {
 			t.Fatal("QA followed another requirement revision", e)

@@ -15,10 +15,12 @@ import (
 )
 
 type DevelopmentRecord struct {
-	Task         domain.DevelopmentTask
-	Tests        *domain.TaskVerification
-	Merge        *domain.TaskMerge
-	Key, Request string
+	OutdatedRepair bool
+	LatestRepair   *DevelopmentRecord
+	Task           domain.DevelopmentTask
+	Tests          *domain.TaskVerification
+	Merge          *domain.TaskMerge
+	Key, Request   string
 }
 type developmentTransaction interface {
 	WorkflowTransaction
@@ -65,6 +67,7 @@ type DevelopmentRun struct {
 	domain.WorkflowStep
 }
 type DevelopmentView struct {
+	Defect *DefectProgress `json:"defect,omitempty"`
 	domain.DevelopmentTask
 	TestStatus   string                   `json:"testStatus,omitempty"`
 	TestReviewer string                   `json:"testReviewerId,omitempty"`
@@ -268,7 +271,10 @@ func (s *Development) read(ctx context.Context, x developmentAccess, a port.Auth
 			} else if !slices.Contains(page.Assignees, d.Owner) || d.Owner != r.Owner && d.AssignedBy != r.Owner {
 				continue
 			}
-			view := DevelopmentView{DevelopmentTask: d, Merge: record.Merge}
+			view := DevelopmentView{DevelopmentTask: d, Merge: record.Merge, Defect: defectProgress(record, r, testing, page.Assignees)}
+			if id == "" {
+				view.Repair.Note = ""
+			}
 			if v := record.Tests; v != nil {
 				view.TestStatus = v.Status()
 				if n := len(v.Events); n > 0 {
@@ -341,6 +347,16 @@ func (s *Development) Change(ctx context.Context, p devops.ResourceID, a port.Au
 	if cmd.Assignee != "" && (!slices.Contains(s.eligible(x.route), cmd.Assignee) || cmd.Assignee == x.route.Owner) {
 		return zero, port.ErrPermissionDenied
 	}
+	if cmd.FixFor != "" {
+		// The failed task must be independently readable, including its runs.
+		prior, err := s.read(ctx, x, a, cmd.FixFor, auth, false)
+		if err != nil {
+			return zero, err
+		}
+		if prior.Items[0].Defect == nil || prior.Items[0].TestStatus != "DEFECT" || !slices.Contains(s.testers(prior.Items[0].DevelopmentTask), prior.Items[0].TestReviewer) {
+			return zero, domain.ErrFlowConflict
+		}
+	}
 	raw, _ := json.Marshal(cmd)
 	rec := DevelopmentRecord{Key: domain.ContentDigest([]byte(key)), Request: domain.ContentDigest(raw)}
 	result, err := s.transition(ctx, x, cmd, rec, "", "", 0)
@@ -409,7 +425,7 @@ func (s *Development) transition(ctx context.Context, x developmentAccess, cmd d
 		if err != nil {
 			return err
 		}
-		var last DevelopmentRecord
+		var last, failure DevelopmentRecord
 		draft := rec
 		count, assigned := 0, 0
 		for _, row := range rows {
@@ -420,6 +436,9 @@ func (s *Development) transition(ctx context.Context, x developmentAccess, cmd d
 				} else {
 					assigned++
 				}
+			}
+			if cmd.FixFor != "" && d.ID == cmd.FixFor {
+				failure = row
 			}
 			if d.ID == cmd.ID {
 				last = row
@@ -477,6 +496,20 @@ func (s *Development) transition(ctx context.Context, x developmentAccess, cmd d
 			out, err = domain.NewDevelopmentTask(owner, x.binding, x.connection, cmd, revision, rec.Key, at)
 			if cmd.Assignee != "" && err == nil {
 				out.AssignedBy = r.Owner
+			}
+			if err == nil && cmd.FixFor != "" {
+				if failure.Merge == nil || failure.Tests == nil || failure.LatestRepair != nil {
+					return domain.ErrFlowConflict
+				}
+				if _, err = s.mergeSource(ctx, t, failure.Task); err != nil {
+					return err
+				}
+				if err = out.LinkRepair(cmd, failure.Task, *failure.Merge, *failure.Tests); err != nil {
+					return err
+				}
+				if !slices.Contains(s.testers(out), out.Repair.Reporter) {
+					return port.ErrPermissionDenied
+				}
 			}
 		} else {
 			d := last.Task

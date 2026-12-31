@@ -136,6 +136,55 @@ func TestTaskBranchAndReviewAreDistinctDurableSteps(t *testing.T) {
 		if record(c, d.Owner) != nil || v.Status() != "PENDING" {
 			t.Fatal("no request")
 		}
+		rejected := v
+		bad := c
+		bad.Expected, bad.Action, bad.Severity = 1, "PASS", "BLOCKER"
+		if bad.Valid() {
+			t.Fatal("passed defect")
+		}
+		bad.Action = "RETURN"
+		if rejected.Record(d, m, TaskTestEvent{TaskTestCommand: bad, Actor: "qa", At: now}) != nil || rejected.Status() != "DEFECT" {
+			t.Fatal("lost defect")
+		}
+		again := c
+		again.Expected = 2
+		if rejected.Record(d, m, TaskTestEvent{TaskTestCommand: again, Actor: d.Owner, At: now}) == nil {
+			t.Fatal("defective merge resubmitted")
+		}
+		next := d
+		next.ID = "task-" + strings.Repeat("9", 32)
+		next.Branch = "feat/devops-candidates/" + next.ID
+		next.State, next.Version, next.MR, next.Head, next.Base = TaskTodo, 1, 0, "", ""
+		plan := uint64(3)
+		fix := cmd
+		fix.FixFor, fix.ReturnVersion, fix.FailedCommit, fix.PlanVersion = d.ID, 2, m.Commit, &plan
+		for _, mutate := range []func(*DevelopmentCommand){
+			func(x *DevelopmentCommand) { x.FailedCommit = d.Head }, func(x *DevelopmentCommand) { x.ReturnVersion++ },
+			func(x *DevelopmentCommand) { x.FixFor = next.ID }, func(x *DevelopmentCommand) { x.RequirementVersion++ },
+			func(x *DevelopmentCommand) { x.PlanVersion = nil }, func(x *DevelopmentCommand) { x.Action = "START" },
+		} {
+			other := fix
+			mutate(&other)
+			if next.LinkRepair(other, d, m, rejected) == nil {
+				t.Fatal("accepted mismatched repair")
+			}
+		}
+		if next.LinkRepair(fix, d, m, rejected) != nil || next.Repair.ID != d.ID || next.Repair.Reporter != "qa" {
+			t.Fatal("missing defect context")
+		}
+		next.State, next.Version, next.MR, next.Head, next.Base = d.State, d.Version, d.MR, d.Head, d.Base
+		if next.Valid() {
+			t.Fatal("reused failed MR")
+		}
+		next.MR++
+		if next.Valid() {
+			t.Fatal("reused failed head")
+		}
+		next.Head = strings.Repeat("9", 40)
+		if !next.Valid() || next.ConfirmedBy(TaskMerge{MR: next.MR, Head: next.Head, Commit: m.Commit, MergedAt: now}) {
+			t.Fatal("reused failed merge")
+		}
+
 		c.Expected, c.Action = 1, "PASS"
 		if record(c, "other") == nil || record(c, d.Owner) == nil || record(c, "qa") != nil || v.Status() != "PASSED" {
 			t.Fatal("incorrect sign off")

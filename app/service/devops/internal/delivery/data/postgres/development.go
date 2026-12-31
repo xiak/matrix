@@ -30,7 +30,7 @@ func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.Dev
  FROM delivery.development_tasks d LEFT JOIN delivery.development_merges m
  ON (d.tenant_id,d.project_id,d.owner_id,d.task_id,d.version)=(m.tenant_id,m.project_id,m.owner_id,m.task_id,m.task_version)
  LEFT JOIN delivery.requirement_revisions req
- ON (req.tenant_id,req.project_id,req.requirement_id,req.version)=(m.tenant_id,m.project_id,d.document->>'requirementId',(d.document->>'requirementVersion')::bigint)
+ ON (req.tenant_id,req.project_id,req.requirement_id,req.version)=(d.tenant_id,d.project_id,d.document->>'requirementId',(d.document->>'requirementVersion')::bigint)
  LEFT JOIN LATERAL (SELECT version,action FROM delivery.requirement_revisions l
    WHERE (l.tenant_id,l.project_id,l.requirement_id)=(req.tenant_id,req.project_id,req.requirement_id)
    ORDER BY version DESC LIMIT 1) latest ON true
@@ -62,29 +62,9 @@ func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.Dev
 		if decodeDocument("DevelopmentTask", raw, d) != nil || !d.Valid() || d.ID != k || d.Version != v || d.Tenant != t.tenantID || d.Project != route.Project || !testing && d.Owner != route.Owner && (!route.CanPlan || d.AssignedBy != route.Owner) {
 			return nil, domain.ErrFlowConflict
 		}
-		if merge != nil {
-			var m domain.TaskMerge
-			if decodeDocument("TaskMerge", merge, &m) != nil || !d.ConfirmedBy(m) || instance != d.InstanceID() {
-				return nil, domain.ErrFlowConflict
-			}
-			rec.Merge = &m
-			if d.Requirement != "" {
-				if criteria == "" {
-					return nil, domain.ErrFlowConflict
-				}
-				v := &domain.TaskVerification{Current: true, Criteria: criteria, Events: []domain.TaskTestEvent{}}
-				var history []domain.TaskTestEvent
-				if events != nil && decodeDocument("TaskTestEvent", events, &history) != nil {
-					return nil, domain.ErrFlowConflict
-				}
-				for _, e := range history {
-					if v.Record(*d, m, e) != nil {
-						return nil, domain.ErrFlowConflict
-					}
-				}
-				v.Current = current
-				rec.Tests = v
-			}
+		rec.OutdatedRepair = d.Repair.ID != "" && !current
+		if err := readTaskEvidence(&rec, merge, events, instance, current, criteria); err != nil {
+			return nil, err
 		}
 		if v > 1 {
 			if len(out) == 0 {
@@ -102,7 +82,115 @@ func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.Dev
 		}
 		out = append(out, rec)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Only confirmed code failures need a forward lookup. Resolve all of
+	// them in the same snapshot, without recursive queries or per-row reads.
+	roots := map[string][]int{}
+	var ids []string
+	for i, row := range out {
+		v := row.Tests
+		if v == nil || len(v.Events) == 0 || v.Events[len(v.Events)-1].Severity == "" {
+			continue
+		}
+		root := row.Task.Repair.ID
+		if root == "" {
+			root = row.Task.ID
+		}
+		if len(roots[root]) == 0 {
+			ids = append(ids, root)
+		}
+		roots[root] = append(roots[root], i)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	return out, t.latestRepairs(ctx, route, ids, roots, out)
+}
+
+func readTaskEvidence(rec *runadmission.DevelopmentRecord, merge, events []byte, instance string, current bool, criteria string) error {
+	d := &rec.Task
+	if merge != nil {
+		var m domain.TaskMerge
+		if decodeDocument("TaskMerge", merge, &m) != nil || !d.ConfirmedBy(m) || instance != d.InstanceID() {
+			return domain.ErrFlowConflict
+		}
+		rec.Merge = &m
+		if d.Requirement != "" {
+			if criteria == "" {
+				return domain.ErrFlowConflict
+			}
+			v := &domain.TaskVerification{Current: true, Criteria: criteria, Events: []domain.TaskTestEvent{}}
+			var history []domain.TaskTestEvent
+			if events != nil && decodeDocument("TaskTestEvent", events, &history) != nil {
+				return domain.ErrFlowConflict
+			}
+			for _, e := range history {
+				if v.Record(*d, m, e) != nil {
+					return domain.ErrFlowConflict
+				}
+			}
+			v.Current = current
+			rec.Tests = v
+		}
+	}
+
+	return nil
+}
+
+func (t *admissionTransaction) latestRepairs(ctx context.Context, r domain.DevelopmentRoute, ids []string, roots map[string][]int, tasks []runadmission.DevelopmentRecord) error {
+	rows, err := t.tx.Query(ctx, `SELECT root.id, f.document, m.evidence, coalesce(m.instance_id,''),
+      (SELECT jsonb_agg(e.document ORDER BY e.version) FROM delivery.development_tests e
+        WHERE (e.tenant_id,e.project_id,e.owner_id,e.task_id)=(m.tenant_id,m.project_id,m.owner_id,m.task_id))
+    FROM unnest($3::text[]) root(id)
+    JOIN LATERAL (SELECT * FROM delivery.development_tasks d
+        WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.document ? 'repair' AND d.document->'repair'->>'id'=root.id
+        ORDER BY (d.document->'repair'->>'round')::int DESC, d.version DESC LIMIT 1) f ON true
+    LEFT JOIN delivery.development_merges m ON
+       (m.tenant_id,m.project_id,m.owner_id,m.task_id,m.task_version)=(f.tenant_id,f.project_id,f.owner_id,f.task_id,f.version)`,
+		t.tenantID, r.Project, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var root, instance string
+		var raw, merge, events []byte
+		if err := rows.Scan(&root, &raw, &merge, &instance, &events); err != nil {
+			return err
+		}
+		var latest runadmission.DevelopmentRecord
+		d := &latest.Task
+		if decodeDocument("DevelopmentTask", raw, d) != nil || !d.Valid() || d.Repair.ID != root || len(roots[root]) == 0 {
+			return domain.ErrFlowConflict
+		}
+		source := tasks[roots[root][0]].Tests
+		if err = readTaskEvidence(&latest, merge, events, instance, source.Current, source.Criteria); err != nil {
+			return err
+		}
+		for _, i := range roots[root] {
+			prior := &tasks[i]
+			v := prior.Tests
+			last := v.Events[len(v.Events)-1]
+			if !d.SameDelivery(prior.Task) || d.Repair.Reporter != last.Actor || d.Repair.Round < prior.Task.Repair.Round {
+				return domain.ErrFlowConflict
+			}
+			if d.Repair.Round == prior.Task.Repair.Round {
+				if prior.Task != *d {
+					return domain.ErrFlowConflict
+				}
+				continue
+			}
+			if d.Repair.Round == prior.Task.Repair.Round+1 &&
+				(d.Repair.Previous != prior.Task.ID || d.Repair.Version != uint64(len(v.Events)) || d.Repair.FailedCommit != last.Commit ||
+					d.Repair.FailedMR != prior.Task.MR || d.Repair.FailedHead != prior.Task.Head || d.Repair.Severity != last.Severity || d.Repair.Note != last.Note) {
+				return domain.ErrFlowConflict
+			}
+			prior.LatestRepair = &latest
+		}
+	}
+	return rows.Err()
 }
 func (t *admissionTransaction) AppendDevelopment(ctx context.Context, rec runadmission.DevelopmentRecord, decision string) error {
 	d := rec.Task

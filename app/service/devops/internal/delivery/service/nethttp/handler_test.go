@@ -2252,12 +2252,12 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request("test-requests?id=all", "", 400)
 	testRequest := `{"action":"REQUEST","id":"task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requirementId":"req","requirementVersion":1,"mergeCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewerId":"qa","note":"verify","expectedVersion":0}`
 	request("test-requests", testRequest, 400)
-	for _, extra := range []string{`"actorId":"other"`, `"note":"extra"`, `"tests":null`, `"version":1`} {
+	for _, extra := range []string{`"actorId":"other"`, `"note":"extra"`, `"tests":null`, `"version":1`, `"severity":"MAJOR"`, `"defect":{"status":"CLOSED"}`} {
 		request("test-requests", strings.TrimSuffix(testRequest, "}")+","+extra+"}", 400, "test")
 	}
 	request("development-tasks", testRequest, 400, "test")
 	request("development-tasks", `{"action":"CREATE","title":"dev"}`, 400)
-	for _, extra := range []string{`"sourceBranch":"main"`, `"mergeRequest":12`, `"ownerId":"other"`, `"headCommit":"123"`, `"title":"duplicate"`, `"workflowState":"SUCCEEDED"`} {
+	for _, extra := range []string{`"sourceBranch":"main"`, `"mergeRequest":12`, `"ownerId":"other"`, `"headCommit":"123"`, `"title":"duplicate"`, `"workflowState":"SUCCEEDED"`, `"repair":{}`, `"fixFor":"other"`, `"returnVersion":2`} {
 		request("development-tasks", `{"action":"CREATE","title":"dev",`+extra+`}`, 400, "task")
 	}
 	request("workflow-models?revision=0", "", 400)
