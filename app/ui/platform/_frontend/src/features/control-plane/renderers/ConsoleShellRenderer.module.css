@@ -74,10 +74,6 @@
 
 .sider { border: 0; }
 
-.collapseButton {
-  align-self: flex-start;
-  margin: var(--xiak-space-8) calc((var(--xiak-sider-icon-width) - var(--xiak-sider-target)) / 2) var(--xiak-spacing-default);
-}
 .rail {
   overflow: hidden;
   border-color: var(--xiak-color-border-global);
@@ -231,195 +227,6 @@
   display: none;
 }
 
-.contextNavigation {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 0;
-  overflow: auto;
-  padding-block: var(--xiak-space-16) var(--xiak-space-8);
-}
-
-.contextNavigation > p {
-  flex: none;
-  margin: var(--xiak-spacing-comfortable) 0 0;
-  padding: var(--xiak-spacing-narrow) var(--xiak-navigation-inset);
-  color: var(--xiak-color-text-subtle);
-  font-size: var(--xiak-font-size-caption);
-  font-weight: var(--xiak-font-weight-medium);
-  line-height: var(--xiak-line-height-control);
-}
-.contextNavigation > p:first-child { margin-block-start: 0; }
-.contextNavigation[data-product-menu] > p { margin-block-start: var(--xiak-space-16); }
-
-.contextItem {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  flex: none;
-  min-height: var(--xiak-navigation-item-height);
-  min-width: 0;
-  grid-template-columns: var(--xiak-navigation-icon) minmax(0, 1fr);
-  gap: var(--xiak-spacing-tight);
-  align-items: center;
-  padding: var(--xiak-spacing-narrow) var(--xiak-navigation-inset);
-  color: var(--xiak-color-text-base);
-  font-size: var(--xiak-font-size-control);
-  font-weight: var(--xiak-font-weight-navigation);
-  line-height: var(--xiak-line-height-navigation);
-  outline: none;
-  transition: color var(--xiak-motion-fast) var(--xiak-ease-standard);
-}
-
-.contextItem:has(> em) { grid-template-columns: var(--xiak-navigation-icon) minmax(0, 1fr) auto; }
-
-.contextItemButton {
-  width: 100%;
-  grid-template-columns: var(--xiak-navigation-icon) minmax(0, 1fr) auto;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font-family: inherit;
-  text-align: start;
-}
-
-.contextItem::before {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: transparent;
-  content: "";
-  pointer-events: none;
-  transition: background var(--xiak-motion-fast) var(--xiak-ease-standard);
-}
-
-.contextItem:hover {
-  color: var(--xiak-color-text-strong);
-}
-.contextItem:hover::before { background: var(--xiak-color-sider-hover); }
-
-.contextItem[data-selected="true"] {
-  color: var(--xiak-color-text-strong);
-  font-weight: var(--xiak-font-weight-medium);
-}
-.contextItem[data-selected="true"]::before { background: var(--xiak-color-sider-selected); }
-.contextItem:active::before { background: var(--xiak-color-bg-control-pressed); }
-
-.contextItem:focus-visible::before {
-  outline: 0.125rem solid var(--xiak-color-border-focus);
-  outline-offset: -0.125rem;
-}
-
-.contextIcon { display: grid; place-items: center; color: var(--xiak-color-label); }
-.contextItem:hover .contextIcon { color: inherit; }
-.contextItem.returnHome {
-  margin-block-end: var(--xiak-spacing-tight);
-  gap: var(--xiak-spacing-narrow);
-  color: var(--xiak-color-text-muted);
-  font-weight: var(--xiak-font-weight-medium);
-}
-.contextItem.returnHome .contextIcon { color: inherit; }
-.contextItem.returnHome .contextIcon > svg { stroke-width: 2; }
-.contextItem.returnHome:is(:hover, :focus-visible) { color: var(--xiak-color-text-strong); }
-.contextItemButton[aria-busy="true"] { cursor: progress; }
-.contextItemButton:disabled:not([aria-busy="true"]) {
-  color: var(--xiak-color-text-disabled);
-  cursor: not-allowed;
-}
-.contextItemButton:disabled:not([aria-busy="true"]) .contextIcon { color: inherit; }
-.contextItemButton:disabled:not([aria-busy="true"])::before { background: transparent; }
-.contextItem[data-selected="true"] .contextIcon { color: var(--xiak-color-accent-text); }
-
-.contextIcon > svg {
-  width: var(--xiak-navigation-icon);
-  height: var(--xiak-navigation-icon);
-  stroke-width: 1.75;
-}
-
-.contextLabel {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  text-wrap: pretty;
-}
-
-.settingsBranch { display: grid; flex: none; min-width: 0; }
-
-.settingsBranch[data-active="true"] > .contextItemButton { color: var(--xiak-color-text-strong); }
-
-.settingsChevron {
-  width: 1rem;
-  height: 1rem;
-  color: var(--xiak-color-text-muted);
-  stroke-width: 1.75;
-  transition: transform var(--xiak-motion-fast) var(--xiak-ease-standard);
-}
-
-.contextItemButton[aria-expanded="true"] .settingsChevron { transform: rotate(90deg); }
-
-.settingsChildren {
-  position: relative;
-  display: grid;
-  gap: var(--xiak-spacing-micro);
-  margin: 0 var(--xiak-spacing-tight) var(--xiak-spacing-tight) calc(var(--xiak-spacing-default) + 0.75rem);
-  padding-left: var(--xiak-spacing-tight);
-}
-
-.settingsChildren::before {
-  position: absolute;
-  top: 0;
-  bottom: calc((var(--xiak-line-height-control) + 2 * var(--xiak-spacing-narrow)) / 2);
-  left: 0;
-  border-left: var(--xiak-border-subtle);
-  content: "";
-  pointer-events: none;
-}
-
-.settingsChild {
-  position: relative;
-  min-width: 0;
-  border-radius: var(--xiak-radius-control);
-  padding: var(--xiak-spacing-narrow) var(--xiak-spacing-tight);
-  color: var(--xiak-color-text-muted);
-  font-size: var(--xiak-font-size-small);
-  font-weight: var(--xiak-font-weight-navigation);
-  line-height: var(--xiak-line-height-navigation);
-  outline: none;
-  overflow-wrap: anywhere;
-}
-
-.settingsChildren .settingsChild::before {
-  position: absolute;
-  left: calc(-1 * var(--xiak-spacing-tight));
-  content: "";
-  pointer-events: none;
-  top: 50%;
-  width: var(--xiak-spacing-tight);
-  border-top: var(--xiak-border-subtle);
-}
-
-.settingsChild:hover { background: var(--xiak-color-sider-hover); color: var(--xiak-color-text-strong); }
-.settingsChild:active { background: var(--xiak-color-bg-control-pressed); }
-.settingsChild[data-selected="true"] { background: var(--xiak-color-sider-selected); color: var(--xiak-color-text-strong); }
-.settingsChild:focus-visible { outline: 0.125rem solid var(--xiak-color-border-focus); outline-offset: -0.125rem; }
-
-.contextItem em {
-  min-width: 1.375rem;
-  border-radius: var(--xiak-radius-pill);
-  padding: var(--xiak-spacing-micro) var(--xiak-spacing-narrow);
-  background: var(--xiak-color-bg-control-hover);
-  color: var(--xiak-color-text-subtle);
-  font-size: var(--xiak-font-size-caption);
-  font-style: normal;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
-.contextItem[data-selected="true"] em {
-  background: var(--xiak-color-accent-haze-hover);
-  color: var(--xiak-color-text-strong);
-}
-
 .mobileMenuButton {
   display: none;
   margin-inline-start: var(--xiak-header-icon-margin);
@@ -490,13 +297,7 @@
 .shellBase a[data-navigation-pending="true"] { cursor: progress; }
 
 @container matrix-control-shell (width < 35rem) {
-  .contextMenu[data-product] .contextHeader { min-height: var(--xiak-layout-header-height); }
-  .contextNavigation[data-product-menu] {
-    padding-block: var(--xiak-spacing-narrow) var(--xiak-space-16);
-    --xiak-navigation-item-height: var(--xiak-touch-target);
-  }
-  .contextNavigation[data-product-menu] .returnHome { margin-block-end: var(--xiak-spacing-narrow); }
-  .contextNavigation[data-product-menu] > p { margin-block-start: var(--xiak-spacing-tight); }
+  .contextMenu .contextHeader { min-height: var(--xiak-layout-header-height); }
 }
 
 @container matrix-control-shell (max-width: 57.5rem) {
@@ -522,7 +323,6 @@
     pointer-events: auto;
   }
 
-  .collapseButton { display: none; }
   .contextCloseButton { display: grid; }
 
   .workspacePane[data-visible="true"] {
@@ -566,69 +366,11 @@
     pointer-events: auto;
   }
   .shellBase[data-single] .contextHeader { display: none; }
-  .shellBase[data-single] .collapseButton { display: inline-grid; }
-
   /* The directory keeps the same links and scroll container at both widths. */
   .shellBase[data-collapsed] .sider {
     --xiak-layout-context-width: var(--xiak-sider-icon-width);
-    --xiak-navigation-icon: 1rem;
-    --xiak-navigation-item-height: max(2.1rem, var(--xiak-rail-target-size));
     z-index: var(--xiak-z-rail);
   }
-  .shellBase[data-collapsed] .contextNavigation { scrollbar-width: none; }
-  .shellBase[data-collapsed] .contextNavigation > p {
-    height: 0;
-    padding: 0;
-    margin-block-start: var(--xiak-spacing-tight);
-    overflow: hidden;
-  }
-  .shellBase[data-collapsed] .contextNavigation > p:first-child { margin: 0; }
-  .shellBase[data-collapsed] .contextItem {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    gap: 0;
-  }
-  .shellBase[data-collapsed] .contextItem::before {
-    width: var(--xiak-sider-target);
-    height: var(--xiak-sider-target);
-    margin: auto;
-    border-radius: var(--xiak-radius-control);
-  }
-  .shellBase[data-collapsed] .contextItem:is([data-selected="true"], [aria-expanded="true"])::before {
-    background: var(--xiak-color-sider-selected);
-  }
-  .shellBase[data-collapsed] .contextLabel {
-    position: fixed;
-    inset-inline-start: calc(var(--xiak-sider-icon-width) + var(--xiak-spacing-tight));
-    translate: 0 var(--console-menu-scroll, 0px);
-    z-index: var(--xiak-z-popover);
-    max-width: min(20rem, 60vw);
-    border-radius: var(--xiak-radius-control);
-    padding: var(--xiak-spacing-narrow) var(--xiak-spacing-tight);
-    background: var(--xiak-color-bg-tooltip);
-    color: var(--xiak-color-text-tooltip);
-    font-size: var(--xiak-font-size-small);
-    font-weight: var(--xiak-font-weight-regular);
-    opacity: 0;
-    pointer-events: none;
-  }
-  .shellBase[data-collapsed] .contextItem:focus-visible:not([aria-expanded="true"]) .contextLabel { opacity: 1; }
-  @media (hover: hover) {
-    .shellBase[data-collapsed] .contextItem:hover:not([aria-expanded="true"]) .contextLabel {
-      opacity: 1;
-      transition: opacity 0s var(--xiak-motion-fast);
-    }
-  }
-  .shellBase[data-collapsed] .contextItem em {
-    position: absolute;
-    inset: 0 var(--xiak-spacing-narrow) auto auto;
-    font-size: var(--xiak-font-size-caption);
-    line-height: 1;
-    min-width: 0;
-  }
-
   .shellBase:not([data-rail-only]) {
     --xiak-content-header-height-compact: var(--xiak-content-header-height);
     --console-page-divider: transparent;

@@ -254,11 +254,22 @@ link may expand its parent. Show accepted navigation immediately on an
 existing link and keep `aria-current` on the committed page until the
 destination takes over.
 
-A registered product supplies its own navigation in the same sidebar. The
-shell owns the return link, focus, collapse state and mobile drawer. Only
-the active authorized product can contribute actions. Discard contributions
-when the product or identity changes. Keep backend permission checks on
-every protected read and command.
+The portal and registered products share the `@ui/xiak` `Sider`. The shell
+supplies the home or return link, routing, unsaved-edit checks, collapse
+state and mobile drawer. The sidebar keeps the first link and desktop
+collapse control fixed, separated from the scrolling menu by dividers.
+On pointer devices the scrollbar appears on hover. All workspaces share
+row typography, icon spacing, keyboard controls and compact flyouts.
+
+The active product publishes a `SiderMenu` through `Sider.MenuContext`.
+Supply authorized actions with stable IDs, labels, icons and selection
+state. A flat menu can group adjacent actions with `group`. For two levels,
+use `outline(locale)` to group children by action ID. The sidebar omits
+missing actions and empty sections. Only explicitly planned children
+without an action can appear as unavailable. Update the menu when access
+changes and publish `null` on cleanup. Discard contributions when the
+product or identity changes. Check permissions on the server for every
+protected read and command.
 
 Measure click-to-selection feedback independently of content readiness.
 With a delayed route, the authorized target must show feedback while the
