@@ -49,6 +49,9 @@ type Transaction interface {
 	AssessRequirementTasks(context.Context, devops.ResourceID, []domain.Requirement) error
 	PlanPolicy(context.Context, devops.ResourceID, *uint64, string) (PlanPolicyRecord, error)
 	SavePlanPolicy(context.Context, PlanPolicyRecord) error
+	ReleaseSchedules(context.Context, string, int) ([]domain.ReleaseSchedule, error)
+	ScheduledMembers(context.Context, string, int) ([]RequirementRecord, error)
+	LastPlannedBatch(context.Context, string) (BatchRecord, error)
 	ReleaseRequirements(context.Context, devops.ResourceID, string) ([]domain.Requirement, error)
 	Requirements(context.Context, string, RequirementFilter, int) ([]domain.RequirementSummary, error)
 	SoftwareRelease(context.Context, devops.ResourceID, string, string) (SoftwareReleaseRecord, error)

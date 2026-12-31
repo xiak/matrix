@@ -126,6 +126,8 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/test-requests", value.testRequests)
 	routes.HandleFunc("/v1/projects/{projectId}/workflow-node-types", value.workflowNodeTypes)
 	routes.HandleFunc("/v1/projects/{projectId}/release-templates", value.releaseTemplates)
+	routes.HandleFunc("/v1/projects/{projectId}/release-plans", value.releasePlans)
+	routes.HandleFunc("/v1/projects/{projectId}/release-progress", value.releaseProgress)
 	routes.HandleFunc("/v1/projects/{projectId}/release-flow", value.releaseFlow)
 	routes.HandleFunc("/v1/source-connections", value.sourceConnections)
 	routes.HandleFunc("/v1/source-connections/{sourceConnectionId}", value.sourceConnection)

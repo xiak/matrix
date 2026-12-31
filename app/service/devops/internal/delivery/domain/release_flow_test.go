@@ -632,6 +632,24 @@ func TestScheduledReleaseBindsProjectChecksToEveryApprovalPath(t *testing.T) {
 	if err != nil || pass.State != "WAITING_APPROVAL" || pass.Reason != "" || !pass.FrozenBatchMatches("tenant") || pass.PlanChecks[0].InputDigest == blocked.PlanChecks[0].InputDigest {
 		t.Fatal("batch evidence", err)
 	}
+	t.Run("batch provenance survives reset and acceptance but not a replan", func(t *testing.T) {
+		p := ReleaseProgress{Project: pass.Project, Scope: heads[0].Scope, Release: plan.Release}
+		for _, h := range heads {
+			p.Members = append(p.Members, ReleaseProgressMember{RequirementSummary: h.RequirementSummary, Changes: h.Changes})
+		}
+		if err := p.CompareBatch(pass, now, false); err != nil || !p.Batch.Matches || p.Batch.Archived {
+			t.Fatal("current batch", err)
+		}
+		p.Members[0].State = "ACCEPTED"
+		p.Members[0].Version++
+		if err := p.CompareBatch(pass, now, true); err != nil || !p.Batch.Matches || !p.Batch.Archived {
+			t.Fatal("original batch", err)
+		}
+		p.Members[0].Version++
+		if err := p.CompareBatch(pass, now, true); err != nil || p.Batch.Matches {
+			t.Fatal("superseded revision", err)
+		}
+	})
 	preview, err := (PlanCheckRequest{Release: plan.Release, OpensAt: now, ClosesAt: plan.ClosesAt, Tasks: PlanTaskVersions(), TeamTasks: changed.Graph.PlanTasks()}).Check("tenant", "shop", policy, heads, update, linked)
 	if err != nil || preview.InputDigest != pass.PlanChecks[1].InputDigest {
 		t.Fatal("preview and execution disagree", err)

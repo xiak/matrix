@@ -26,6 +26,7 @@ matrix_go_library(
         "release_duty.go",
         "release_flow.go",
         "release_integration.go",
+        "release_progress.go",
         "release_template.go",
         "repository_discovery.go",
         "requirement.go",

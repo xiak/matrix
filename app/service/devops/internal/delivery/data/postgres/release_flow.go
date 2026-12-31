@@ -152,3 +152,30 @@ func (t mainlineTx) ReleaseSource(ctx context.Context, project devops.ResourceID
 	src.Evidence, err = t.FlowEvidence(ctx, nil, []devops.ResourceID{run})
 	return src, err
 }
+
+// RESET deliberately drops the plan from the live graph. Locate the latest
+// recorded decision for this release independently of the current graph.
+func (t mainlineTx) LastPlannedBatch(ctx context.Context, release string) (mainline.BatchRecord, error) {
+	var b mainline.BatchRecord
+	var raw []byte
+	var version uint64
+	err := t.tx.QueryRow(ctx, `SELECT r.version, r.document, r.recorded_at,
+ EXISTS (SELECT 1 FROM delivery.release_flow_versions newer
+   WHERE newer.tenant_id=r.tenant_id AND newer.project_id=r.project_id AND newer.version>r.version)
+ FROM delivery.release_flow_versions r
+ WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.document#>>'{plan,release}'=$3
+ ORDER BY r.version DESC LIMIT 1`, t.auth.TenantID, t.auth.Resource.ID, release).Scan(&version, &raw, &b.At, &b.Archived)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return b, nil
+	}
+	if err != nil {
+		return b, err
+	}
+	f := &b.Flow
+	if decodeDocument("ReleaseFlow", raw, f) != nil || f.Version != version || string(f.Project) != t.auth.Resource.ID ||
+		f.Plan == nil || f.Plan.Release != release || f.Graph == nil ||
+		f.Template != nil && !f.Template.ValidFor(t.auth.TenantID, f.Project) || f.Graph.Validate(true) != nil || !f.ValidPlanChecks(t.auth.TenantID) || !f.ValidInventory() {
+		return mainline.BatchRecord{}, domain.ErrPublicationDenied
+	}
+	return b, nil
+}

@@ -1,3 +1,4 @@
+import { validPlan, type ReleasePlan } from "../domain/releasePlan";
 import { requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import {
   decisions, outcome, planTime, risks, validRequirementId, validText, type Decision, type RequirementState
@@ -32,6 +33,19 @@ export type Requirement = ProjectScope & RequirementSummary & RequirementContent
   owner: string; actor: string; action: Decision | "SAVE"; reason?: string; actors?: { id: string; username: string }[];
 };
 export type RequirementPage = ProjectScope & { items: RequirementSummary[]; nextAfter?: string };
+type ReleaseSchedule = {
+  release: string; firstPlannedAt: string; lastPlannedAt: string; total: number; reviewed: number; accepted: number;
+};
+type ReleaseSchedules = ProjectScope & { items: ReleaseSchedule[]; nextAfter?: string };
+const batchStates = ["WAITING_APPROVAL", "BLOCKED", "CANCELLED", "APPROVED", "REJECTED", "RELEASING"] as const;
+export type ReleaseProgress = ProjectScope & {
+  release: string; observedAt: string; status: "EMPTY" | "LIMIT" | "IN_PROGRESS" | "READY" | "CONFLICT" | "ACCEPTED";
+  members: (RequirementSummary & { changes: ChangeReference[]; taskGate?: TaskGate; deliveryCheck?: RequirementDelivery })[];
+  batch?: { version: number; recordedAt: string; state: typeof batchStates[number]; archived: boolean; matches: boolean;
+    digest: string; plan: ReleasePlan; approvedBy?: string };
+  acceptanceDigest?: string;
+};
+const releaseCursor = (value: string) => typeof value === "string" && /^[A-Za-z0-9_-]{2,342}\.[0-9a-f]{64}$/.test(value);
 const integrationStates = ["CHECKED", "MERGED", "CHECK_INCOMPLETE", "REPLAY", "CONFIG_CHANGED", "HEAD_CHANGED",
   "BASE_CHANGED", "NOT_MERGEABLE", "CLOSED", "REVIEW_REQUIRED", "UNVERIFIED", "MERGE_UNCONFIRMED"] as const;
 type IntegrationItem = ChangeReference & Pick<ProjectChange, "repositoryBindingId" | "changeNumber" | "headCommit" | "checkState"> & {
@@ -119,10 +133,14 @@ function checkSummary(row: RequirementSummary) {
 }
 function checkContent(value: RequirementContent) {
   if (value.jira !== undefined && !validRevision(value.jira)) reject();
-  if (!validText("design", value.design) || !validText("criteria", value.criteria) || !risks.includes(value.risk) ||
-      !Array.isArray(value.changes) || value.changes.length > 8 ||
-      value.changes.some((ref) => !validReference(ref) || Object.keys(ref).length !== 3) ||
-      new Set(value.changes.map((ref) => ref.pipelineId)).size !== value.changes.length) reject();
+  if (!validText("design", value.design) || !validText("criteria", value.criteria) || !risks.includes(value.risk)) reject();
+  checkChanges(value.changes);
+}
+function checkChanges(changes: ChangeReference[]) {
+  if (!Array.isArray(changes) || changes.length > 8 ||
+      changes.some((ref) => !validReference(ref) || Object.keys(ref).length !== 3) ||
+      new Set(changes.map((ref) => ref.pipelineId)).size !== changes.length ||
+      new Set(changes.map((ref) => ref.runId)).size !== changes.length) reject();
 }
 
 const remoteCommit = (s: unknown) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
@@ -609,7 +627,7 @@ export function requirementsClient(tenant: string, project: string, credential: 
   function scoped(value: ProjectScope) {
     return value?.scope?.tenantId === tenant && value.projectId === project;
   }
-  function verifyGate(item: Requirement, gate: TaskGate) {
+  function verifyGate(item: RequirementSummary, gate: TaskGate) {
     const accepted = item.state === "ACCEPTED";
     if (!gate || !digest(gate.digest) || !positive(gate.requirementVersion) ||
         gate.requirementVersion !== item.version - Number(accepted) ||
@@ -622,7 +640,7 @@ export function requirementsClient(tenant: string, project: string, credential: 
         tested > merged || merged - tested > openDefects || openDefects > total - passed ||
         gate.status !== (!total ? "STALE" : passed === total ? "READY" : "BLOCKED")) reject();
   }
-  function verifyDelivery(item: Requirement, check: RequirementDelivery) {
+  function verifyDelivery(item: RequirementSummary & { changes: ChangeReference[] }, check: RequirementDelivery) {
     const accepted = item.state === "ACCEPTED";
     if (!check || (!accepted && item.state !== "REVIEWED") || !positive(check.requirementVersion) ||
         check.requirementVersion !== item.version - Number(accepted) || !item.changes.length ||
@@ -643,6 +661,53 @@ export function requirementsClient(tenant: string, project: string, credential: 
     });
     if (check.status !== (accepted ? "ACCEPTED" : complete ? "READY" : "BLOCKED") ||
         (complete ? !digest(check.digest ?? "") : check.digest !== undefined)) reject();
+  }
+  function verifyProgress(value: ReleaseProgress, release: string) {
+    if (!scoped(value) || value.release !== release || !isUTCInstant(value.observedAt) ||
+        !Array.isArray(value.members) || value.members.length > 20) reject();
+    const { members, batch, status, acceptanceDigest } = value;
+    if (!members.length) {
+      if ((status !== "LIMIT" && status !== "EMPTY") || batch !== undefined || acceptanceDigest !== undefined) reject();
+      return;
+    }
+    let last = "", conflict = false;
+    const runs = new Map<string, ChangeReference>();
+    const services = new Map<string, DeploymentCheck>();
+    for (const row of members) {
+      checkSummary(row);
+      checkChanges(row.changes);
+      if (row.id <= last || row.release !== release || row.taskStartVersion !== undefined && !row.changes.length) reject();
+      last = row.id;
+      if (row.taskGate !== undefined) verifyGate(row, row.taskGate);
+      if ((row.state === "ACCEPTED" || row.state === "REVIEWED" && row.changes.length > 0) !== (row.deliveryCheck !== undefined)) reject();
+      if (row.deliveryCheck !== undefined) verifyDelivery(row, row.deliveryCheck);
+      for (const ref of row.changes) {
+        const prior = runs.get(ref.runId);
+        if (prior && (prior.inputDigest !== ref.inputDigest || prior.pipelineId !== ref.pipelineId)) reject();
+        runs.set(ref.runId, ref);
+      }
+      for (const item of row.deliveryCheck?.items ?? []) {
+        const prior = services.get(item.pipelineId);
+        const a = prior?.receipt, b = item.receipt;
+        if (prior && (prior.runId !== item.runId || a && b &&
+            (a.version !== b.version || a.operationId !== b.operationId || a.manifestDigest !== b.manifestDigest))) conflict = true;
+        if (!prior || b) services.set(item.pipelineId, item);
+      }
+    }
+    const expected = conflict ? "CONFLICT" : members.every(m => m.state === "ACCEPTED") ? "ACCEPTED" :
+      members.every(m => m.state === "ACCEPTED" || m.deliveryCheck?.status === "READY" &&
+        (!m.taskGate || m.taskGate.status === "READY")) ? "READY" : "IN_PROGRESS";
+    if (runs.size > 8 || expected !== status || (expected === "ACCEPTED" ? !digest(acceptanceDigest ?? "") : acceptanceDigest !== undefined)) reject();
+    if (batch === undefined) return;
+    if (!batch || !positive(batch.version) || !isUTCInstant(batch.recordedAt) || !batchStates.includes(batch.state) ||
+        typeof batch.matches !== "boolean" || typeof batch.archived !== "boolean" || !digest(batch.digest) ||
+        !validPlan(batch.plan) || batch.plan.release !== release || (batch.approvedBy !== undefined && !principal(batch.approvedBy)) ||
+        (["APPROVED", "RELEASING"].includes(batch.state) && !batch.approvedBy)) reject();
+    const frozen = batch.plan.requirements;
+    if (batch.matches && (conflict || frozen.length !== members.length || members.some((row, i) =>
+      !["REVIEWED", "ACCEPTED"].includes(row.state) || row.id !== frozen[i]?.id ||
+      row.version - Number(row.state === "ACCEPTED") !== frozen[i]?.version ||
+      Date.parse(row.plannedAt) < Date.parse(batch.plan.opensAt) || Date.parse(row.plannedAt) >= Date.parse(batch.plan.closesAt)))) reject();
   }
   function detail(item: Requirement, id: string, version?: number) {
     if (!scoped(item) || item.id !== id || (version !== undefined && version !== item.version)) reject();
@@ -673,6 +738,32 @@ export function requirementsClient(tenant: string, project: string, credential: 
         method: "POST", signal, headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(command)
       });
       if (status !== 200 || !scoped(body) || !validJiraView(body, command)) reject();
+      return body;
+    },
+    async releasePlans(after: string | undefined, signal: AbortSignal) {
+      checkProject();
+      if (after !== undefined && !releaseCursor(after)) reject();
+      const { body, status } = await requestJSONResponse<ReleaseSchedules>(
+        projectRoot + "/release-plans" + (after ? "?after=" + after : ""), { method: "GET", headers, signal });
+      if (status !== 200 || !scoped(body) || !Array.isArray(body.items) || body.items.length > 20 ||
+          body.nextAfter !== undefined && (!releaseCursor(body.nextAfter) || body.nextAfter === after || body.items.length !== 20)) reject();
+      const seen = new Set<string>();
+      for (const item of body.items) {
+        if (!item || !validText("release", item.release) || seen.has(item.release) || !positive(item.total) ||
+            ![item.accepted, item.reviewed].every(n => Number.isSafeInteger(n) && n >= 0) || item.accepted + item.reviewed > item.total ||
+            !isUTCInstant(item.firstPlannedAt) || !isUTCInstant(item.lastPlannedAt) ||
+            Date.parse(item.firstPlannedAt) > Date.parse(item.lastPlannedAt)) reject();
+        seen.add(item.release);
+      }
+      return body;
+    },
+    async releaseProgress(release: string, signal: AbortSignal) {
+      checkProject();
+      if (!validText("release", release)) reject();
+      const { body, status } = await requestJSONResponse<ReleaseProgress>(
+        projectRoot + "/release-progress?" + new URLSearchParams({ release }), { method: "GET", headers, signal });
+      if (status !== 200) reject();
+      verifyProgress(body, release);
       return body;
     },
     async list(after: string | undefined, linked: ChangeReference | undefined, signal: AbortSignal, release?: string) {

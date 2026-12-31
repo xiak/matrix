@@ -3729,3 +3729,74 @@ func TestDutyChecksEachGrantAndNeverAcceptsAnActorFromHTTP(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func (s *releaseEvidence) ScheduledMembers(_ context.Context, release string, _ int) ([]mainline.RequirementRecord, error) {
+	if s.member.Release == release {
+		return []mainline.RequirementRecord{{Item: s.member}}, nil
+	}
+	return nil, nil
+}
+func (*releaseEvidence) LastPlannedBatch(context.Context, string) (mainline.BatchRecord, error) {
+	return mainline.BatchRecord{}, nil
+}
+func (*releaseEvidence) ReleaseSchedules(_ context.Context, after string, limit int) ([]domain.ReleaseSchedule, error) {
+	var items []domain.ReleaseSchedule
+	for _, v := range "abcdefghijklmnopqrstu" {
+		if string(v) > after && len(items) < limit {
+			items = append(items, domain.ReleaseSchedule{Release: string(v), Total: 1, First: time.Unix(1, 0), Last: time.Unix(1, 0)})
+		}
+	}
+	return items, nil
+}
+func TestReleaseSchedulesRejectInvalidQueriesAndRacingReaders(t *testing.T) {
+	viewer := &permissionViewer{}
+	store := &releaseEvidence{integrationEvidence: &integrationEvidence{}, member: domain.Requirement{
+		Scope: devopsv1.ResourceScope{TenantID: "tenant-authorized"}, Project: "shop", RequirementSummary: domain.RequirementSummary{ID: "order", Version: 2, Release: "winter + delivery", State: "REVIEWED"},
+		Changes: []domain.RequirementChange{{Run: "run-a", Pipeline: "cart", InputDigest: domain.ContentDigest([]byte("a"))}}}}
+	h, err := NewHandler(viewer, newFakeWorkflow(t), Config{Readiness: func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil }, SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: store}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/shop/release-"+path, nil)
+		req.Header.Set("Authorization", "Bearer console")
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, req)
+		if resp.Code != want || resp.Header().Get("Cache-Control") != "no-store" || want != 200 && strings.Contains(resp.Body.String(), "order") {
+			t.Fatalf("%s: got %d %s", path, resp.Code, resp.Body)
+		}
+		return resp.Body.String()
+	}
+	for _, path := range []string{"plans?after=", "plans?release=x", "plans?after=x&after=y", "progress", "progress?release=x&release=y", "progress?release=x&projectId=other", "progress?release=%20x"} {
+		read(path, 400)
+	}
+	if viewer.calls != 0 {
+		t.Fatal("invalid input reached IAM")
+	}
+	deny := true
+	viewer.check = func(q port.AuthorizationRequest, d *port.Authorization) error {
+		d.DecisionID = "read-" + strconv.Itoa(viewer.calls)
+		if q.Action == iamv1.ActionDevOpsRunRead {
+			if deny {
+				return port.ErrActionDenied
+			}
+			store.member.Version++
+		}
+		return nil
+	}
+	var page mainline.ReleaseSchedules
+	if json.Unmarshal([]byte(read("plans", 200)), &page) != nil || len(page.Items) != 20 || page.Next == "" {
+		t.Fatal("missing continuation")
+	}
+	read("plans?after="+page.Next+"0", 400)
+	var last mainline.ReleaseSchedules
+	if json.Unmarshal([]byte(read("plans?after="+page.Next, 200)), &last) != nil || len(last.Items) != 1 || last.Items[0].Release != "u" || last.Next != "" {
+		t.Fatal("release cursor")
+	}
+	read("progress?release=other", 200)
+	const path = "progress?release=winter+%2B+delivery"
+	read(path, 403)
+	deny = false
+	read(path, 409)
+}

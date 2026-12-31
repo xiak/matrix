@@ -40,8 +40,15 @@ func (t mainlineTx) Requirement(ctx context.Context, id string, version uint64, 
 		out.Item = domain.Requirement{RequirementSummary: domain.RequirementSummary{ID: id}, Project: devops.ResourceID(t.auth.Resource.ID), Scope: devops.ResourceScope{TenantID: t.auth.TenantID}}
 		return out, nil
 	}
+	if len(out.Decisions) < 3 {
+		return mainline.RequirementRecord{}, domain.ErrPublicationDenied
+	}
+	return t.decodeRequirement(out, raw, receipts, id, v)
+}
+
+func (t mainlineTx) decodeRequirement(out mainline.RequirementRecord, raw, receipts []byte, id string, v uint64) (mainline.RequirementRecord, error) {
 	r := &out.Item
-	if decodeDocument("Requirement", raw, r) != nil || r.ID != id || r.Version != v || string(r.Project) != t.auth.Resource.ID || r.Scope.TenantID != t.auth.TenantID || r.Jira != (domain.TicketRevision{}) && !r.Jira.Valid() || len(out.Decisions) < 3 || r.Changes == nil || len(r.Changes) > 8 || r.TaskGate != nil && (r.Action != "ACCEPT" || !r.TaskGate.Allows(v-1)) {
+	if decodeDocument("Requirement", raw, r) != nil || r.ID != id || r.Version != v || string(r.Project) != t.auth.Resource.ID || r.Scope.TenantID != t.auth.TenantID || r.Jira != (domain.TicketRevision{}) && !r.Jira.Valid() || r.Changes == nil || len(r.Changes) > 8 || r.TaskGate != nil && (r.Action != "ACCEPT" || !r.TaskGate.Allows(v-1)) {
 		return mainline.RequirementRecord{}, domain.ErrPublicationDenied
 	}
 	if r.State == "ACCEPTED" {
@@ -100,13 +107,20 @@ func (t mainlineTx) ReleaseRequirements(ctx context.Context, project devops.Reso
 	return heads, nil
 }
 
-func (t mainlineTx) Requirements(ctx context.Context, after string, q mainline.RequirementFilter, limit int) ([]domain.RequirementSummary, error) {
+func (t mainlineTx) requireProject(ctx context.Context) error {
 	var exists bool
 	if err := t.tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM delivery.projects WHERE tenant_id=$1 AND id=$2)`, t.auth.TenantID, t.auth.Resource.ID).Scan(&exists); err != nil {
-		return nil, err
+		return err
 	}
 	if !exists {
-		return nil, domain.ErrPublicationDenied
+		return domain.ErrPublicationDenied
+	}
+	return nil
+}
+
+func (t mainlineTx) Requirements(ctx context.Context, after string, q mainline.RequirementFilter, limit int) ([]domain.RequirementSummary, error) {
+	if err := t.requireProject(ctx); err != nil {
+		return nil, err
 	}
 	rows, err := t.tx.Query(ctx, `SELECT requirement_id,version,document->>'title',document->>'release',
  document->>'plannedAt',document->>'state',recorded_at,coalesce((document->>'taskStartVersion')::bigint,0)`+currentRequirements+
@@ -344,4 +358,55 @@ func (t mainlineTx) SaveIntegrationRecord(ctx context.Context, rec mainline.Inte
    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
 		t.auth.TenantID, t.auth.Resource.ID, d.ID, d.RequirementVersion, d.Version, t.auth.Subject.ID, d.Action, mainline.IntegrationPermission(d.Action), rec.Decisions, t.auth.RequestID, rec.KeyDigest, rec.RequestDigest, d, rec.Evidence, proof)
 	return err
+}
+
+// Group only current heads, including members beyond the first requirement page.
+// The keyset filter is on the release name, never on historical membership.
+func (t mainlineTx) ReleaseSchedules(ctx context.Context, after string, limit int) ([]domain.ReleaseSchedule, error) {
+	if err := t.requireProject(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := t.tx.Query(ctx, `SELECT (r.document->>'release') COLLATE "C" AS label,
+  min((r.document->>'plannedAt')::timestamptz), max((r.document->>'plannedAt')::timestamptz),
+  count(*), count(*) FILTER (WHERE r.document->>'state'='REVIEWED'),
+  count(*) FILTER (WHERE r.document->>'state'='ACCEPTED')`+currentRequirements+
+		` AND (r.document->>'release') COLLATE "C">$4 GROUP BY label ORDER BY label LIMIT $5`, t.auth.TenantID, t.auth.Resource.ID, "", after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []domain.ReleaseSchedule
+	for rows.Next() {
+		var s domain.ReleaseSchedule
+		if err := rows.Scan(&s.Release, &s.First, &s.Last, &s.Total, &s.Reviewed, &s.Accepted); err != nil {
+			return nil, err
+		}
+		s.First, s.Last = s.First.UTC(), s.Last.UTC()
+		items = append(items, s)
+	}
+	return items, rows.Err()
+}
+
+func (t mainlineTx) ScheduledMembers(ctx context.Context, release string, limit int) ([]mainline.RequirementRecord, error) {
+	rows, err := t.tx.Query(ctx, `SELECT r.requirement_id,r.version,r.document,r.acceptance`+currentRequirements+
+		` AND r.document->>'release'=$4 ORDER BY r.requirement_id LIMIT $5`, t.auth.TenantID, t.auth.Resource.ID, "", release, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []mainline.RequirementRecord
+	for rows.Next() {
+		var id string
+		var v uint64
+		var raw, receipts []byte
+		if err := rows.Scan(&id, &v, &raw, &receipts); err != nil {
+			return nil, err
+		}
+		r, err := t.decodeRequirement(mainline.RequirementRecord{}, raw, receipts, id, v)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, r)
+	}
+	return items, rows.Err()
 }

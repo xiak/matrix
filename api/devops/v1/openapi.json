@@ -7838,6 +7838,54 @@
         ],
         "type": "object"
       },
+      "PlannedBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "approvedBy": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "matches": {
+            "type": "boolean"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ReleasePlan"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "state": {
+            "enum": [
+              "WAITING_APPROVAL",
+              "BLOCKED",
+              "CANCELLED",
+              "APPROVED",
+              "REJECTED",
+              "RELEASING"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "archived",
+          "digest",
+          "matches",
+          "plan",
+          "recordedAt",
+          "state",
+          "version"
+        ],
+        "type": "object"
+      },
       "PlannedRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -9657,6 +9705,10 @@
         },
         "type": "object"
       },
+      "ReleaseCursor": {
+        "pattern": "^[A-Za-z0-9_-]{2,342}[.][0-9a-f]{64}$",
+        "type": "string"
+      },
       "ReleaseEdge": {
         "additionalProperties": false,
         "properties": {
@@ -10392,6 +10444,72 @@
         ],
         "type": "object"
       },
+      "ReleaseProgressMember": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementChange"
+            },
+            "maxItems": 8,
+            "minItems": 0,
+            "type": "array"
+          },
+          "deliveryCheck": {
+            "$ref": "#/components/schemas/RequirementDelivery"
+          },
+          "id": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "plannedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "DRAFT",
+              "REVIEWED",
+              "RETURNED",
+              "DEFERRED",
+              "ACCEPTED",
+              "DEFECT"
+            ],
+            "type": "string"
+          },
+          "taskGate": {
+            "$ref": "#/components/schemas/RequirementTaskGate"
+          },
+          "taskStartVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "changes",
+          "id",
+          "plannedAt",
+          "release",
+          "state",
+          "title",
+          "updatedAt",
+          "version"
+        ],
+        "type": "object"
+      },
       "ReleaseReconciliation": {
         "additionalProperties": false,
         "properties": {
@@ -10426,6 +10544,72 @@
         "required": [
           "items",
           "status"
+        ],
+        "type": "object"
+      },
+      "ReleaseSchedule": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "firstPlannedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "lastPlannedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "release": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reviewed": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "accepted",
+          "firstPlannedAt",
+          "lastPlannedAt",
+          "release",
+          "reviewed",
+          "total"
+        ],
+        "type": "object"
+      },
+      "ReleaseSchedules": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseSchedule"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "nextAfter": {
+            "$ref": "#/components/schemas/ReleaseCursor"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
         ],
         "type": "object"
       },
@@ -21597,6 +21781,145 @@
           }
         },
         "summary": "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation."
+      }
+    },
+    "/v1/projects/{projectId}/release-plans": {
+      "get": {
+        "operationId": "listReleasePlans",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "$ref": "#/components/schemas/ReleaseCursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseSchedules"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Group current requirements by exact business release across all pages"
+      }
+    },
+    "/v1/projects/{projectId}/release-progress": {
+      "get": {
+        "operationId": "getReleaseProgress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "release",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseProgress"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Reconcile a business release with the latest recorded batch, current deployment checks and signed acceptance receipts"
       }
     },
     "/v1/projects/{projectId}/release-review": {

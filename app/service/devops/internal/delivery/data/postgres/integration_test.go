@@ -1397,6 +1397,16 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		checkHeads(project, "march", 21, "rate-00")
 		checkHeads(foreign, "march", 0, "")
+		page, err := ledger.ReleaseSchedules(ctx, projectID, project, "", permit(project))
+		if err != nil || len(page.Items) != 1 || page.Items[0].Total != 22 || page.Items[0].Release != "march" {
+			t.Fatal("incomplete release scope", page, err)
+		}
+		if out, e := ledger.ReleaseProgress(ctx, projectID, "march", project, permit(project)); e != nil || out.Status != "LIMIT" || len(out.Members) != 0 || out.AcceptanceDigest != "" {
+			t.Fatal("oversized group exposed a prefix", e, out.Status)
+		}
+		if out, e := ledger.ReleaseProgress(ctx, projectID, "march", foreign, permit(foreign)); e != nil || out.Status != "EMPTY" || len(out.Members) != 0 {
+			t.Fatal("another tenant's version", e, out.Status)
+		}
 		preview := domain.PlanCheckRequest{Release: "march", OpensAt: save(0).PlannedAt, ClosesAt: save(0).PlannedAt.Add(time.Hour), Tasks: domain.PlanTaskVersions()}
 		if got, err := ledger.CheckPlan(ctx, projectID, project, preview, permit(project)); err != nil || got.Status != "LIMIT" || len(got.Checks) != 0 || len(got.Requirements) != 0 {
 			t.Fatal("checked a truncated release", err)
@@ -1518,6 +1528,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 		}
 		checkHeads(project, "march", 21, "rate-01")
+		moved, e := ledger.ReleaseSchedules(ctx, projectID, project, "", permit(project))
+		if e != nil || len(moved.Items) != 2 || moved.Items[0].Release != "march" || moved.Items[0].Total != 21 || moved.Items[1].Release != linked.Release || moved.Items[1].Total != 1 {
+			t.Fatal("moved requirement counted twice", moved, e)
+		}
 		checkHeads(project, linked.Release, 1, id)
 		checkHeads(foreign, "march", 1, id)
 		if p, e := find(project, mainline.RequirementFilter{Release: "march"}); e != nil || len(p.Items) != 20 || p.Items[0].ID != "rate-01" {
@@ -2023,13 +2037,29 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if e = write("RELEASE", "RELEASING"); e != nil {
 					return e
 				}
+				last, e := tx.LastPlannedBatch(ctx, "checkout-1")
+				if e != nil || last.Flow.Version != f.Version || last.At.IsZero() || last.Archived || last.Flow.State != "RELEASING" {
+					t.Fatal("missing planned release", e)
+				}
+				if other, e := tx.LastPlannedBatch(ctx, "Checkout-1"); e != nil || other.Flow.Version != 0 {
+					t.Fatal("ambiguous batch name", e)
+				}
+				f.Plan, f.PlanPolicy = nil, nil
+				f.Expires = time.Time{}
+				if e = write("RESET", "ARMED"); e != nil {
+					return e
+				}
+				after, e := tx.LastPlannedBatch(ctx, "checkout-1")
+				if e != nil || !after.Archived || after.Flow.Version != last.Flow.Version || after.At != last.At {
+					t.Fatal("reset erased previous decision", e)
+				}
 				return rolledBack
 			})
 			want := mainline.ErrStale
 			if probe == "valid" {
 				want = rolledBack
 			}
-			expectedStep := map[string]string{"valid": "RELEASE", "downgrade": "ACTIVATE", "omit": "START", "shift": "APPROVE", "expire": "START", "early": "RELEASE", "noPolicy": "START", "differentPolicy": "START", "shiftPolicy": "APPROVE", "overWindow": "START"}
+			expectedStep := map[string]string{"valid": "RESET", "downgrade": "ACTIVATE", "omit": "START", "shift": "APPROVE", "expire": "START", "early": "RELEASE", "noPolicy": "START", "differentPolicy": "START", "shiftPolicy": "APPROVE", "overWindow": "START"}
 			if attempted != expectedStep[probe] || !errors.Is(e, want) {
 				t.Fatalf("release storage %s at %s: %v, want %v", probe, attempted, e, want)
 			}
@@ -3346,6 +3376,49 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					}
 				}
 			})
+			plan := draft
+			plan.Release = "Checkout + 两项"
+			planProgress := func() domain.ReleaseProgress {
+				t.Helper()
+				got, e := ledger.ReleaseProgress(ctx, projectID, plan.Release, reviewer, permit(reviewer))
+				if e != nil || len(got.Members) != 2 || got.Batch != nil {
+					t.Fatal("shared deployment", e, got.Status)
+				}
+				return got
+			}
+			for _, id := range []string{"ship-one", "ship-two"} {
+				plan.Title = id
+				if _, e := recordRequirement(editor, id, "create", plan); e != nil {
+					t.Fatal(e)
+				}
+				if _, e := recordRequirement(reviewer, id, "review", act("APPROVE", 1)); e != nil {
+					t.Fatal(e)
+				}
+			}
+			denyRun := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if a == iamv1.ActionDevOpsRunRead {
+					return port.Authorization{}, port.ErrPermissionDenied
+				}
+				return permit(reviewer)(a, k, id)
+			}
+			if denied, e := ledger.ReleaseProgress(ctx, projectID, plan.Release, reviewer, denyRun); e == nil || denied.Members != nil {
+				t.Fatal("missing run access", e)
+			}
+			for i := range 2 {
+				current := planProgress()
+				if current.Status != "READY" || current.AcceptanceDigest != "" || current.Members[i].Delivery == nil || i == 1 && current.Members[0].State != "ACCEPTED" {
+					t.Fatal("premature acceptance", current)
+				}
+				cmd := act("ACCEPT", 2)
+				cmd.DeliveryDigest = current.Members[i].Delivery.Digest
+				if _, e := recordRequirement(reviewer, current.Members[i].ID, "confirm", cmd); e != nil {
+					t.Fatal(e)
+				}
+			}
+			signedPlan := planProgress()
+			if signedPlan.Status != "ACCEPTED" || signedPlan.AcceptanceDigest == "" || signedPlan.Members[0].Delivery.Digest == signedPlan.Members[1].Delivery.Digest {
+				t.Fatal("lost independent signatures", signedPlan)
+			}
 			var raw []byte
 			if err := admin.QueryRow(ctx, `SELECT acceptance FROM delivery.requirement_revisions WHERE tenant_id=$1 AND project_id=$2 AND requirement_id='quote' AND version=3`, editor.TenantID, projectID).Scan(&raw); err != nil {
 				t.Fatal(err)
@@ -3362,6 +3435,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			if waiting, e := ledger.Requirement(ctx, "", projectID, "quote-after", 0, reviewer, nil, "", permit(reviewer)); e != nil || waiting.DeliveryCheck == nil || waiting.DeliveryCheck.Digest != "" || waiting.DeliveryCheck.Status != "BLOCKED" || waiting.DeliveryCheck.Items[0].Status != "ROLLBACK_PENDING" || waiting.DeliveryCheck.Items[0].Receipt != nil {
 				t.Fatal("rollback preview", waiting.DeliveryCheck, e)
+			}
+			if after := planProgress(); after.AcceptanceDigest != signedPlan.AcceptanceDigest || after.Status != "ACCEPTED" {
+				t.Fatal("rollback rewrote the accepted release")
 			}
 			if _, e := accept("quote-after"); !errors.Is(e, domain.ErrRequirementConflict) {
 				t.Fatal("pending rollback", e)
