@@ -158,8 +158,8 @@ export function RepositoryPicker({ client, project, matrixLogin, onExpired, onDe
     <div ref={region} className={styles.picker} tabIndex={-1} data-repository-picker={project.id}>
       <strong>{t("project")} <bdi>{project.name}</bdi>{project.name !== project.id && <> · <bdi>{project.id}</bdi></>}</strong>
       {!query ? <>
-        {manual ? <FormField width="medium" label={t("connectionId")}>
-          <Input name="source-connection-id" autoComplete="off" value={source} maxLength={128}
+        {manual ? <FormField width="medium" label={t("connectionId")} error={source && !ready && t("connectionIdError")}>
+          <Input name="source-connection-id" required autoComplete="off" value={source} maxLength={128}
             onChange={e => setSource(e.currentTarget.value)} />
         </FormField> : !directory ? <span role="status">{t("loadingSources")}</span> :
           directory.error ? <>
@@ -168,7 +168,7 @@ export function RepositoryPicker({ client, project, matrixLogin, onExpired, onDe
               onClick={() => changeSources([])}>{t("retry")}</Button>
           </> : <>
             {connections?.length ? <FormField width="medium" label={t("connection")}>
-              <NativeSelect name="repository-source" value={source} onChange={e => setSource(e.currentTarget.value)}>
+              <NativeSelect name="repository-source" required value={source} onChange={e => setSource(e.currentTarget.value)}>
                 <option value="">{t("choose")}</option>
                 {connections.map(item => <option key={item.id} value={item.id}>{item.name}{item.name !== item.id && " · " + item.id}</option>)}
               </NativeSelect>
@@ -209,7 +209,7 @@ export function RepositoryPicker({ client, project, matrixLogin, onExpired, onDe
             {!submitted && <Wizard.Options label={t("bindingOptions")} invalid={!valid}>
               <FormField.Group columns={2}>
                 {choices.map(row => <FormField key={row.key} label={row.spec.repositoryPath} error={invalid(row) && t("invalidBinding")}>
-                  <Input name="binding-id" autoComplete="off" maxLength={63} value={row.binding} invalid={invalid(row)}
+                  <Input name="binding-id" required autoComplete="off" maxLength={63} value={row.binding}
                     onChange={e => {
                       const binding = e.currentTarget.value;
                       review(choices.map(item => item === row ? { ...item, binding } : item));
@@ -308,7 +308,7 @@ function GitLabConnection({ client, onExpired, onDenied, onBack }: Pick<Props, "
         <Input name="gitlab-origin" required type="url" autoComplete="off" placeholder="https://gitlab.example.com" value={endpointOrigin} maxLength={512}
           onChange={e => update("endpointOrigin", e.currentTarget.value.replace(/^(https:\/\/[^/]+)\/$/, "$1"))} />
       </FormField>
-      <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")} replaceHintOnError error={fetchCredentialRef && !validGitLabRef(fetchCredentialRef) ? t("gitLabRefHint") : undefined}>
+      <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")} replaceHintOnError error={fetchCredentialRef && !validGitLabRef(fetchCredentialRef) ? t("gitLabRefError") : undefined}>
         <Input name="gitlab-ref" required autoComplete="off" placeholder="gitlab-project-api" value={fetchCredentialRef} maxLength={128}
           onChange={e => update("fetchCredentialRef", e.currentTarget.value)} />
       </FormField>

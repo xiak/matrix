@@ -132,7 +132,7 @@ export function RepinTasks({ graph, tasks, project, header, close, confirm }: {
       {tasks.update ? <>
         <p>{t("impact")}</p>
         <TaskSelection graph={graph} tasks={tasks} compare />
-        <FormField label={f("reason")} hint={f("reasonHint")}>
+        <FormField label={f("reason")} hint={f("reasonHint")} error={reason && !validReason(note) && f("reasonHint")}>
           <Input name="repin-reason" autoComplete="off" value={reason} required onChange={e => setReason(e.currentTarget.value)} />
         </FormField>
       </> : <p role="status">{t(tasks.excessive ? "excessive" : tasks.issue === "changed" ? "readError" : tasks.issue ?? "unchanged")}</p>}

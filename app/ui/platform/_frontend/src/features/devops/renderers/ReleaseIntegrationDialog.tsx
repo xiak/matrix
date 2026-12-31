@@ -217,7 +217,7 @@ function JointPanel({ report, busy, confirm, salesClosed, ask, submit, changes }
     {!salesClosed && canTestRelease(report) && <>
       <div className={styles.jointHost}>
         <FormField id="joint-host" label={t("host")}>
-          <NativeSelect id="joint-host" name="joint-host" value={host} disabled={busy || confirm}
+          <NativeSelect id="joint-host" name="joint-host" required value={host} disabled={busy || confirm}
             onChange={(event) => select(event.currentTarget.value)}>
             <option value="" disabled>{t("select")}</option>
             {[...changes].map(([value, label]) => <option value={value} key={value}>{label}</option>)}

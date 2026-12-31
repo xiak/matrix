@@ -711,11 +711,12 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       <div className={styles.lookup}>
         <FormField label={t("projectId")}><Input ref={projectInput} name="project-id" autoComplete="off" placeholder={t("enterId")}
           autoCapitalize="none" spellCheck={false} required maxLength={128} disabled={direct === "loading"}
-          invalid={!!lookup && !pipelineID.test(lookup)} value={lookup} onChange={e => setLookup(e.currentTarget.value)} /></FormField>
+          invalid={!!lookup && !pipelineID.test(lookup)} aria-describedby={lookup && !pipelineID.test(lookup) ? "project-lookup-error" : undefined}
+          value={lookup} onChange={e => setLookup(e.currentTarget.value)} /></FormField>
         <Button data-action="open-project-by-id" type="submit" loading={direct === "loading"}
           disabled={!pipelineID.test(lookup)}>{t("openProject")}</Button>
       </div>
-      {lookup && !pipelineID.test(lookup) && <Typography.Text role="status" tone="muted">{t("projectIdHint")}</Typography.Text>}
+      {lookup && !pipelineID.test(lookup) && <FormField.Feedback id="project-lookup" error={t("projectIdHint")} />}
       {(direct === "denied" || direct === "unavailable") && <Alert status="warning">
         <span role="alert">{t(direct === "denied" ? "projectNotAccessible" : "projectUnverified")}</span>
       </Alert>}

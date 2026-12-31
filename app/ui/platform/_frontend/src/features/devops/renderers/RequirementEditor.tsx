@@ -48,10 +48,11 @@ function ChangePicker({ source, selected, onApply, onCancel }: {
       <p>{t("chooseHint")}</p>
       <TableToolbar variant="plain" labels={toolbar}
         search={{ name: "requirement-search", label: t("find"), value: search, onChange: setSearch, invalid: !validSearch(search),
+          "aria-describedby": !validSearch(search) ? "run-search-error" : undefined,
           submit: { label: t("search"), action: "search-changes", applied: query, onSubmit: value => {
             setQuery(value); browse([]); reload(n => n + 1);
           } } }} />
-      {!validSearch(search) && <Alert status="warning">{t("searchFormat")}</Alert>}
+      {!validSearch(search) && <FormField.Feedback id="run-search" error={t("searchFormat")} />}
       {!!picked.length && <div className={styles.row}>{picked.map((ref) =>
         <Button key={ref.runId} size="small" variant="secondary" title={ref.runId}
           aria-label={t("remove") + " " + shortRun(ref, markers.get(ref.runId))} onClick={() => remove(ref.runId)}>
@@ -83,6 +84,7 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
   onSave(content: RequirementContent): void; onCancel(): void;
 }) {
   const t = useTranslations("Requirements");
+  const formText = useTranslations("Collection");
   const [fields, setFields] = useState({
     title: item?.title ?? "", release: item?.release ?? "", design: item?.design ?? "", criteria: item?.criteria ?? ""
   });
@@ -96,9 +98,10 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
   function field(key: keyof typeof fields) {
     const Control = key === "design" || key === "criteria" ? TextArea : Input;
     const invalid = checked && !validText(key, fields[key]);
-    return <FormField label={t(key === "title" ? "name" : key)} id={"requirement-" + key}
-      error={invalid ? t("textError", { count: limits[key] }) : undefined}>
-      <Control id={"requirement-" + key} name={key} value={fields[key]} required invalid={invalid}
+    const label = t(key === "title" ? "name" : key);
+    return <FormField label={label} id={"requirement-" + key}
+      error={invalid && (fields[key] ? t("textError", { count: limits[key] }) : formText("fieldRequired", { label }))}>
+      <Control id={"requirement-" + key} name={key} value={fields[key]} required
         onChange={(e) => setFields({ ...fields, [key]: e.currentTarget.value })} />
     </FormField>;
   }
@@ -119,7 +122,8 @@ export function RequirementEditor({ source, item, busy, stale, onSave, onCancel 
         <FormField.Group columns={3}>
           {field("release")}
           <FormField.DateTime id="plannedAt" name="plannedAt" label={t("plannedAt")} value={plan} required
-            error={checked && !plannedAt ? t("timeError") : undefined} onChange={(e) => setPlan(e.currentTarget.value)} />
+            error={checked && !plannedAt && (plan ? t("timeError") : formText("fieldRequired", { label: t("plannedAt") }))}
+            onChange={(e) => setPlan(e.currentTarget.value)} />
           <FormField label={t("risk")} id="risk">
             <NativeSelect id="risk" name="risk" value={risk} required onChange={(e) => setRisk(e.currentTarget.value as typeof risk)}>
               {risks.map((level) => <option key={level} value={level}>{t(level)}</option>)}

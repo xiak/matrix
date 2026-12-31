@@ -31,7 +31,7 @@ export function GitLabPolicy({ policy, oauth, team, locked, onPolicy, onApp }: {
         <option value="PAUSED">{t("PAUSED")}</option>
       </NativeSelect>
     </FormField>
-    {policy === "PERSONAL" && <FormField width="medium" label={t("appRef")} hint={t(locked ? "appLocked" : "appRefHint")}
+    {policy === "PERSONAL" && <FormField width="medium" label={t("appRef")} replaceHintOnError hint={t(locked ? "appLocked" : "appRefHint")}
       error={oauth && (!validGitLabRef(oauth) || team === oauth) ? t("invalidApp") : undefined}>
       <Input name="gitlab-app" autoComplete="off" value={oauth} required maxLength={128} readOnly={locked}
         onChange={e => onApp(e.currentTarget.value)} />
@@ -228,7 +228,8 @@ function AccessSettings({ initial, project, source, matrixLogin, client, reload,
         </div>
       </div> : editing ? <>
         <span>{t("teamImpact")}</span>
-        <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")}>
+        <FormField width="medium" label={t("gitLabRef")} hint={t("gitLabRefHint")}
+          replaceHintOnError error={team && !validGitLabRef(team) && t("gitLabRefError")}>
           <Input name="team-ref" required autoComplete="off" maxLength={128} disabled={busy} value={team}
             onChange={e => setTeam(e.currentTarget.value)} />
         </FormField>

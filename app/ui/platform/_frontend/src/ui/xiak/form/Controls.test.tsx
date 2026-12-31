@@ -77,6 +77,38 @@ describe("shared themed controls", () => {
     expect(tenant.queryByRole("alert")).toBeNull();
   });
 
+  it("links implicit fields to their own feedback and retains independent descriptions after correction", async () => {
+    const user = userEvent.setup();
+    function Fields({ error }: { error?: string }) {
+      return <form aria-label="Draft">
+        <p id="scope">UTC</p>
+        <FormField label="Version" hint="Enter a release" error={error} replaceHintOnError>
+          <Input name="version" required aria-describedby="scope" />
+        </FormField>
+        <FormField label="Description" hint="Plain text"><TextArea name="notes" /></FormField>
+        <FormField label="Source" error={error}><NativeSelect name="source" required><option>main</option></NativeSelect></FormField>
+      </form>;
+    }
+    const { rerender } = render(<Fields />);
+    const version = screen.getByRole("textbox", { name: "Version", description: "Enter a release UTC" });
+    const notes = screen.getByRole("textbox", { description: "Plain text" });
+    await user.type(version, "v1");
+    rerender(<Fields error="Invalid value" />);
+    expect(screen.getByRole("textbox", { description: "Invalid value UTC" })).toBe(version);
+    const select = screen.getByRole("combobox", { description: "Invalid value" });
+    expect(select.getAttribute("aria-invalid")).toBe("true");
+    expect(version.getAttribute("aria-invalid")).toBe("true");
+    expect(notes.hasAttribute("aria-invalid")).toBe(false);
+    expect(new Set(screen.getAllByRole("alert").map(error => error.id)).size).toBe(2);
+    rerender(<Fields />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("textbox", { description: "Enter a release UTC" })).toBe(version);
+    expect(version.hasAttribute("aria-invalid")).toBe(false);
+    expect(select.hasAttribute("aria-describedby")).toBe(false);
+    expect(document.activeElement).toBe(version);
+    expect(new FormData(select.closest("form")!).get("version")).toBe("v1");
+  });
+
   it("preserves local date and second precision while switching from a hint to an error", () => {
     function PlanWindow({ error }: { error?: string }) {
       return <form aria-label="Plan">

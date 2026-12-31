@@ -49,6 +49,7 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(functi
 
 export type ExpandableSearchProps = {
   name: string; label: string; placeholder?: string; maxLength?: number; invalid?: boolean; disabled?: boolean;
+  "aria-describedby"?: string;
   labels: { clearSearch: string; collapseSearch: string };
   value: string; onChange(value: string): void;
   focusRef?: Ref<HTMLInputElement | HTMLButtonElement>; toggleAction?: string;
@@ -56,7 +57,7 @@ export type ExpandableSearchProps = {
 
 /** The leading content and search share one row. Only an explicit open moves focus. */
 export function ExpandableSearch({ children, available = true, disabled, name, label, labels, placeholder, maxLength, invalid, value, onChange,
-  focusRef, toggleAction, expanded, onExpandedChange }: ExpandableSearchProps & { children?: ReactNode; available?: boolean }) {
+  focusRef, toggleAction, expanded, onExpandedChange, "aria-describedby": description }: ExpandableSearchProps & { children?: ReactNode; available?: boolean }) {
   const [opened, setOpened] = useState(!!value);
   const open = available && (expanded ?? (opened || !!value));
   const panel = useId();
@@ -92,7 +93,7 @@ export function ExpandableSearch({ children, available = true, disabled, name, l
     }}>
       <div id={panel} className={styles.reveal} hidden={!open} inert={!open}>
         <SearchInput ref={input} className={styles.field} name={open ? name : undefined} autoComplete="off" disabled={disabled}
-          aria-label={label} placeholder={placeholder ?? label} maxLength={maxLength} invalid={invalid}
+          aria-label={label} aria-describedby={description} placeholder={placeholder ?? label} maxLength={maxLength} invalid={invalid}
           value={value} onChange={event => change(event.currentTarget.value)}
           clearAction={value ? { label: labels.clearSearch, onClear: () => change("") } : undefined} />
       </div>

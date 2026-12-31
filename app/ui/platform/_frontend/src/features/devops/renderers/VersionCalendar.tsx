@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Archive, CalendarDays, ChevronLeft, ChevronRight, GitMerge, List, Users } from "lucide-react";
-import { Button, Table, TableToolbar } from "@ui/xiak";
+import { Button, FormField, Table, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { validText, type RequirementState } from "../domain/requirement";
 import type { RequirementSummary } from "../repositories/requirements";
@@ -43,7 +43,7 @@ export function ScheduleTools({ view, update, search, inspect, duty, baseline }:
         <Button variant="ghost" data-action="version-calendar" aria-pressed={!!view.calendar}
           onClick={() => update({ ...view, calendar: true })}><CalendarDays aria-hidden />{t("title")}</Button>
       </div>} />
-    {!valid && <p className={styles.filterError} role="alert" id="release-filter-error">{r("textError", { count: 64 })}</p>}
+    {!valid && <FormField.Feedback id="release-filter" error={r("textError", { count: 64 })} />}
     {view.release && view.release !== text && <p role="status">{t("applied", { release: view.release })}</p>}
   </>;
 }

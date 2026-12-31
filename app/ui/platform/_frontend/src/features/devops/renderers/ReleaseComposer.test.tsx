@@ -839,8 +839,16 @@ it("blocks partial or unreviewed schedules and clears ready evidence after versi
   expect(start.disabled).toBe(true);
   check();
   await planCheck("ready");
+  const end = document.querySelector<HTMLInputElement>('[name="plan-closes-at"]')!;
+  choose("plan-closes-at", at(1).slice(0, 16));
+  await planCheck("duration");
+  expect(end.getAttribute("aria-invalid")).toBe("true");
+  expect(document.getElementById(end.getAttribute("aria-describedby")!)?.getAttribute("role")).toBe("alert");
+  expect(start.disabled).toBe(true);
   choose("plan-closes-at", at(2).slice(0, 16));
   await planCheck("outside");
+  expect(end.hasAttribute("aria-invalid")).toBe(false);
+  expect(end.hasAttribute("aria-describedby")).toBe(false);
   expect(start.disabled).toBe(true);
   choose("plan-closes-at", at(3).slice(0, 16));
   expect(start.disabled).toBe(false);

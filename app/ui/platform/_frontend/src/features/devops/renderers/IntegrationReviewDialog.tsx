@@ -341,9 +341,10 @@ function AdmissionPrompt({ item, report, action, busy, close, confirm }: {
           t("origin.legacy")}
       </div>}
       <p>{t(`confirm.${action}`)}</p>
-      <FormField label={labels("reason")} id="admission-reason" hint={labels("reasonHint")}>
+      <FormField label={labels("reason")} id="admission-reason" hint={labels("reasonHint")}
+        error={!!reason && !validText("reason", reason) && labels("reasonHint")}>
         <Input id="admission-reason" name="admission-reason" autoComplete="off" required disabled={busy} value={reason}
-          invalid={!!reason && !validText("reason", reason)} onChange={e => edit(e.currentTarget.value)} />
+          onChange={e => edit(e.currentTarget.value)} />
       </FormField>
     </div>
   </Dialog>;

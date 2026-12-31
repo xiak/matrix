@@ -85,6 +85,8 @@ export function PlanStart({ project, tenant, credential, routes, header, childre
   const now = useBoundaryClock(page, opens ? Date.parse(opens + "Z") - 86400000 : undefined,
     closes ? Date.parse(closes + "Z") : undefined);
   const prepared = page && preparePlan(release, opens, closes, page, now);
+  const windowError = prepared === "duration" || prepared === "tooEarly" || prepared === "closed"
+    ? <span data-plan-check={prepared}>{t(prepared)}</span> : undefined;
   const valid = validText("release", release);
   const loading = !!query && !result;
   function lookup() {
@@ -104,26 +106,27 @@ export function PlanStart({ project, tenant, credential, routes, header, childre
     <div className={styles.planForm}>
       <p>{t("instructions")}</p>
       <div className={styles.versionLookup}>
-        <FormField label={r("release")} id="plan-release">
+        <FormField label={r("release")} id="plan-release" error={release && !valid && r("textError", { count: 64 })}>
           <Input name="plan-release" id="plan-release" autoComplete="off" placeholder={t("placeholder")} value={release}
-            invalid={!!release && !valid} required onChange={(e) => { setRelease(e.currentTarget.value); search(undefined); }}
+            required onChange={(e) => { setRelease(e.currentTarget.value); search(undefined); }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); lookup(); } }} />
         </FormField>
         <Button data-action="load-plan" variant="secondary" disabled={!valid || loading} onClick={lookup}>
           {loading ? <Spinner /> : <Search aria-hidden />}{t("lookup")}</Button>
       </div>
-      {release && !valid && <Alert status="warning">{r("textError", { count: 64 })}</Alert>}
       {query && result?.error && <Alert status="warning">{r(result.error)}</Alert>}
       <FormField.Group columns={2}>
         <FormField.DateTime label={t("opensAt")} id="plan-opens-at" name="plan-opens-at" required value={opens}
+          error={prepared === "tooEarly" && windowError}
           onChange={e => open(e.currentTarget.value)} />
         <FormField.DateTime label={t("closesAt")} id="plan-closes-at" name="plan-closes-at" required value={closes}
+          error={prepared !== "tooEarly" && windowError}
           onChange={e => close(e.currentTarget.value)} />
       </FormField.Group>
       <p>{t("rules")}</p>
       {page && <>
         <strong>{t("included", { count: page.items.length })}</strong>
-        {prepared && <div role="status" data-plan-check={typeof prepared === "string" ? prepared : "ready"}>
+        {prepared && !windowError && <div role="status" data-plan-check={typeof prepared === "string" ? prepared : "ready"}>
           {typeof prepared === "string" ? <Alert status={prepared === "enterWindow" ? "info" : "warning"}>{t(prepared)}</Alert> :
             <p>{t("ready")}</p>}
         </div>}

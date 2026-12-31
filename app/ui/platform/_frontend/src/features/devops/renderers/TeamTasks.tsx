@@ -165,17 +165,17 @@ function TaskEditor({ client, current, salesClosed, subjectId, onExpired, onClos
       {action ? <>
         {current && <strong><bdi>{current.name}</bdi> · v{action === "SUBMIT" ? current.latest.version + 1 : target?.version}</strong>}
         {!current && <FormField label={t("name")} error={name && !validName(name) && t("nameError")}>
-          <Input name="task-name" value={name} disabled={busy || uncertain} onChange={e => rename(e.currentTarget.value)} />
+          <Input name="task-name" required value={name} disabled={busy || uncertain} onChange={e => rename(e.currentTarget.value)} />
         </FormField>}
         {action === "SUBMIT" ? <FormField width="short" label={t("minimum")} error={!/^[1-8]$/.test(count) && t("countError")}>
-          <Input name="minimum-pipelines" type="number" min={1} max={8} step={1} value={count}
+          <Input name="minimum-pipelines" required type="number" min={1} max={8} step={1} value={count}
             disabled={busy || uncertain} onChange={e => setCount(e.currentTarget.value)} />
         </FormField> : target && <>
           <span>{t("rule", { count: target.minimumPipelines })}</span><code>{target.definitionDigest}</code>
         </>}
         <span className={styles.hint}>{t(`impact.${action}`)}</span>
         <FormField label={t("reason")} error={reason && !validReason(reason) && t("reasonError")}>
-          <Input name="task-reason" value={reason} disabled={busy || uncertain} onChange={e => setReason(e.currentTarget.value)} />
+          <Input name="task-reason" required value={reason} disabled={busy || uncertain} onChange={e => setReason(e.currentTarget.value)} />
         </FormField>
         {uncertain && <Alert status="warning"><span role="alert">{t("uncertain")}</span></Alert>}
       </> : !row ? <Card.Loading label={m("loading")} /> : <>

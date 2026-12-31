@@ -286,7 +286,7 @@ function CountField({ name, value, max, label, change, disabled, inline, t }: {
   const editor = <div className={styles.param} data-invalid={!valid || undefined}>
     <Step number name={name} label={t("less") + " · " + label} act={down} />
     {inline && <label htmlFor={id}>{valid ? label : "1–" + max}</label>}
-    <Input name={name} id={id} inputMode="numeric" autoComplete="off" role="spinbutton" aria-label={label}
+    <Input name={name} id={id} inputMode="numeric" autoComplete="off" role="spinbutton" required={!inline} aria-label={label}
       aria-valuemin={1} aria-valuemax={max} aria-valuenow={valid ? value : undefined}
       aria-describedby={error && !inline ? id + "-error" : undefined} title={error ?? label}
       invalid={!valid} value={value} disabled={disabled}

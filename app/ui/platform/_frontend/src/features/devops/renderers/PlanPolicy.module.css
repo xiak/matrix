@@ -29,6 +29,9 @@
   border-top: var(--xiak-border-subtle);
 }
 .history > * { min-width: 0; }
+@container (width > 24rem) {
+  .history > button { align-self: start; margin-block-start: calc(var(--xiak-line-height-control) + var(--xiak-form-label-gap)); }
+}
 .record { gap: var(--xiak-spacing-narrow); }
 .comparison {
   padding: var(--xiak-spacing-comfortable);

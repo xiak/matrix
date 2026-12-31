@@ -363,9 +363,10 @@ function DecisionPrompt({ action, item, close, onConfirm }: {
     <div className={styles.picker}>
       <strong>{item.title} · {item.id} · v{item.version}</strong>
       <p>{t(`confirm.${action}`)}</p>
-      <FormField label={t("reason")} id="requirement-reason" hint={t("reasonHint")}>
+      <FormField label={t("reason")} id="requirement-reason" hint={t("reasonHint")}
+        error={!!reason && !validText("reason", reason) && t("reasonHint")}>
         <Input id="requirement-reason" name="requirement-reason" value={reason} autoComplete="off" required
-          invalid={!!reason && !validText("reason", reason)} onChange={(e) => setReason(e.currentTarget.value)} />
+          onChange={(e) => setReason(e.currentTarget.value)} />
       </FormField>
     </div>
   </Dialog>;

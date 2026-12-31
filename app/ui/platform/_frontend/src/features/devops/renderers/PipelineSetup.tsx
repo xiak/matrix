@@ -19,6 +19,11 @@ type Props = {
   onClose: () => void; onReady: (result: Timeline) => void;
 };
 type Failure = "registrationPending" | "deploymentPending" | "invalidSetup" | "changed" | "denied" | "unavailable" | "noSlots" | "observeFailed" | "hookPending";
+const resourceName = new RegExp("^" + namePattern + "$");
+const entryPoint = new RegExp("^" + entryPattern + "$");
+const repositoryPattern = "team/[a-z0-9]+(?:[._\\-][a-z0-9]+)*";
+const repositoryPath = new RegExp("^" + repositoryPattern + "$");
+
 export function PipelineSetup(props: Props) {
   // Only the project context and the explanation outlive a rejected source.
   const [attempt, discardSource] = useReducer((value: number) => value + 1, 0);
@@ -69,7 +74,7 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
   const verifyResume = !!catalog && canVerifyPoolResume(catalog);
   const canSave = Boolean(catalog && dirty && !busy && maxNodes > 0 &&
     (verifyResume ? !salesClosed && !policy.paused && !settingsChanged : catalog.online || policy.paused) &&
-    new RegExp("^" + namePattern + "$").test(policy.id));
+    resourceName.test(policy.id));
   const submit = async (action?: "add" | "save" | "refresh" | "targets" | "provision") => {
     if (busy || current.current) return;
     const controller = new AbortController();
@@ -198,9 +203,10 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
               tenant={tenant} credential={credential} catalog={catalog} salesClosed={salesClosed} />
           </Suspense> : null}
         </div>
-        <FormField label={t("poolName")}><Input name="poolId" value={policy.id} disabled={Boolean(saved?.version)}
-          pattern={namePattern} maxLength={63} required autoComplete="off"
-          onChange={(e) => setPolicy({ ...policy, id: e.currentTarget.value })} /></FormField>
+        <FormField label={t("poolName")} error={policy.id && !resourceName.test(policy.id) && t("resourceNameError")}>
+          <Input name="poolId" value={policy.id} disabled={Boolean(saved?.version)}
+            pattern={namePattern} maxLength={63} required autoComplete="off"
+            onChange={(e) => setPolicy({ ...policy, id: e.currentTarget.value })} /></FormField>
         {nodes.length > 0 && <>
           <div className={styles.header}>
             <strong>{t("poolNodes", { selected: selected.length, total: nodes.length })}</strong>
@@ -300,7 +306,8 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
       </div>
       <FormField.Group columns={3}>
         <div className={styles.fieldInfo}><strong>{t("project")}</strong><code>{project}</code></div>
-        {(["binding", "pipeline"] as const).map((field) => <FormField key={field} label={t(field)}>
+        {(["binding", "pipeline"] as const).map((field) => <FormField key={field} label={t(field)}
+          error={draft[field] && !resourceName.test(draft[field]) && t("resourceNameError")}>
           <Input name={"new-" + field} required pattern={namePattern} maxLength={63} autoComplete="off" value={draft[field]}
             placeholder={field === "binding" ? "orders-repo" : "orders-release"} disabled={busy}
             onChange={(e) => setDraft({ ...draft, [field]: e.currentTarget.value })} />
@@ -308,8 +315,9 @@ function SetupForm({ routes, project, projectName, backLabel, connections, hosti
       </FormField.Group>
       <Typography.Text tone="muted">{t("nameHint")}</Typography.Text>
       <FormField.Group columns={3}>
-        <FormField label={t("entry")} hint={t("entryHint")}><Input name="go-entry" value={draft.entry} required disabled={busy}
-          maxLength={69} pattern={entryPattern} onChange={(e) => setDraft({ ...draft, entry: e.currentTarget.value })} /></FormField>
+        <FormField label={t("entry")} hint={t("entryHint")} error={draft.entry && !entryPoint.test(draft.entry) && t("entryHint")}>
+          <Input name="go-entry" value={draft.entry} required disabled={busy}
+            maxLength={69} pattern={entryPattern} onChange={(e) => setDraft({ ...draft, entry: e.currentTarget.value })} /></FormField>
         <div className={styles.fieldInfo}><strong>{t("verification")}</strong><p>Go 1.26 · Linux/amd64</p>
           <code>go test ./... · go vet ./...</code></div>
         <div className={styles.fieldInfo}><strong>{t("destination")}</strong><p>Zot · {profile.repository}</p>
@@ -344,7 +352,8 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
   const patch = (v: Partial<Registration>) => change({ ...value, authorizeRepository: false, ...v });
   const selected = options.repositories.find((item) => item.externalRepositoryId === value.externalRepositoryId);
   const field = (key: "executorId" | "applicationId" | "deploymentId" | "component", hint: string) =>
-    <FormField key={key} label={t(key)}><Input name={key} autoComplete="off" required disabled={busy} pattern={namePattern}
+    <FormField key={key} label={t(key)} error={value[key] && !resourceName.test(value[key]) && t("resourceNameError")}>
+      <Input name={key} autoComplete="off" required disabled={busy} pattern={namePattern}
       maxLength={key === "applicationId" && value.hosting === "new" ? 50 : 63} placeholder={hint}
       value={value[key]} onChange={(e) => patch({ [key]: e.currentTarget.value })}/></FormField>;
   return <>
@@ -353,19 +362,20 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
     <Typography.Text tone="muted">{t("registerHint")}</Typography.Text>
     <FormField.Group columns={3}>
       {field("executorId", "orders-runner")}
-      <FormField label={t("zotPath")}>{options.artifactRepositories ?
+      <FormField label={t("zotPath")} error={!options.artifactRepositories && value.repository &&
+        !repositoryPath.test(value.repository) && t("repositoryPathError")}>{options.artifactRepositories ?
         <NativeSelect required disabled={busy} name="repository" value={value.repository}
           onChange={(e) => patch({ repository: e.currentTarget.value })}>
           <option value="">{t("pickRepository")}</option>
           {options.artifactRepositories.map((path) => <option key={path} value={path}
             disabled={catalog.members.some((item) => item.repository === path && item.id !== value.executorId)}>{path}</option>)}
         </NativeSelect> : <Input name="repository" required maxLength={128} autoComplete="off"
-        disabled={busy} placeholder="team/orders" pattern="team/[a-z0-9]+(?:[._\-][a-z0-9]+)*"
+        disabled={busy} placeholder="team/orders" pattern={repositoryPattern}
         value={value.repository} onChange={(e) => patch({ repository: e.currentTarget.value })} />}</FormField>
       <div className={styles.fieldInfo}><strong>{t("environment")}</strong><code>{options.sourceConnectionId} · Linux/amd64</code>
         <code title={options.registryPin}>Zot · {options.registryPin.slice(0, 19)}…</code></div>
     </FormField.Group>
-    <ChoiceGroup legend={t("permission")} disabled={busy}>
+    <ChoiceGroup legend={t("permission")} required disabled={busy}>
       {options.repositories.map((b) => <Radio key={b.externalRepositoryId} name="repositoryId" value={b.externalRepositoryId} required
           description={<code>{b.trustedDefaultBranch}</code>}
           checked={b.externalRepositoryId === value.externalRepositoryId}
@@ -381,7 +391,7 @@ function RegistrationFields({ catalog, value, change, busy, back, hosting, canPr
           patch({ hosting: mode, selectedTarget: undefined, applicationId: "", deploymentId: "", component: "web" })}>{t(mode === "new" ? "newApp" : mode === "existing" ? "liveApp" : "publishOnly")}</Button>)}
     </ChoiceGroup>
     {!hosting && <Typography.Text tone="muted">{t("noHosting")}</Typography.Text>}
-    {value.hosting === "existing" && <ChoiceGroup legend={t("liveHint")} disabled={busy}>
+    {value.hosting === "existing" && <ChoiceGroup legend={t("liveHint")} required={targets.length > 0} disabled={busy}>
       {!targets.length && <p>{t("noTargets")}</p>}
       {targets.map((item) => <Radio key={item.deploymentId + "/" + item.component} name="hostTarget" required value={item.deploymentId + "/" + item.component}
           description={<code>{t("generation")} {item.generation} · v{item.resourceVersion}</code>}
