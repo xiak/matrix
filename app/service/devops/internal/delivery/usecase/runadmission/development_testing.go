@@ -17,7 +17,7 @@ func (s *Development) testers(d domain.DevelopmentTask) []string {
 	for _, r := range s.routes {
 		candidate := r.Execution()
 		candidate.Owner = d.Owner
-		if r.CanTest && r.Owner != d.Owner && r.Owner != d.AssignedBy && candidate == d.DevelopmentRoute {
+		if r.CanTest && (d.Repair.Reporter == "" || r.Owner == d.Repair.Reporter) && r.Owner != d.Owner && r.Owner != d.AssignedBy && candidate == d.DevelopmentRoute {
 			ids = append(ids, r.Owner)
 		}
 	}
@@ -142,4 +142,46 @@ func (s *Development) Test(ctx context.Context, p devops.ResourceID, a port.Auth
 		return zero, err
 	}
 	return receipt, nil
+}
+
+// DefectProgress is the read projection of a failed check and its most recent
+// repair. A closed defect never changes the verdict on the earlier task.
+type DefectProgress struct {
+	ID       string `json:"id"`
+	Severity string `json:"severity"`
+	Round    uint64 `json:"round"`
+	Status   string `json:"status"`
+	Task     string `json:"taskId,omitempty"`
+	Owner    string `json:"ownerId,omitempty"`
+	MR       uint64 `json:"mergeRequest,omitempty"`
+}
+
+func defectProgress(row DevelopmentRecord, viewer domain.DevelopmentRoute, testing bool, assignees []string) *DefectProgress {
+	latest := row
+	if row.LatestRepair != nil {
+		latest = *row.LatestRepair
+	}
+	d := latest.Task
+	root, severity := d.Repair.ID, d.Repair.Severity
+	if v := latest.Tests; v != nil && len(v.Events) > 0 {
+		if last := v.Events[len(v.Events)-1]; last.Severity != "" {
+			if root == "" {
+				root = d.ID
+			}
+			severity = last.Severity
+		}
+	}
+	if root == "" {
+		return nil
+	}
+	status := latest.Tests.DefectStatus()
+	if row.OutdatedRepair || row.Tests != nil && !row.Tests.Current {
+		status = "STALE"
+	}
+	p := &DefectProgress{ID: root, Severity: severity, Round: d.Repair.Round, Status: status}
+	// Never expose another member's task or MR through an issue link.
+	if testing && assignedTest(latest, viewer.Owner) || !testing && (d.Owner == viewer.Owner || d.AssignedBy == viewer.Owner && slices.Contains(assignees, d.Owner)) {
+		p.Task, p.Owner, p.MR = d.ID, d.Owner, d.MR
+	}
+	return p
 }

@@ -3,11 +3,11 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, GitBranch, GitPullRequest, ListChecks, Workflow } from "lucide-react";
-import { Alert, Badge, Button, CreateButton, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, useCursorPagination } from "@ui/xiak";
+import { Alert, Badge, Button, Checkbox, CreateButton, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
-import { developmentTasks, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage } from "../repositories/developmentTasks";
+import { severities, type Severity, developmentTasks, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage } from "../repositories/developmentTasks";
 import { requirementsClient, type RequirementSummary } from "../repositories/requirements";
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
@@ -72,6 +72,7 @@ export default function DevelopmentTasks(props: Props) {
         const current = data.items[0];
         if (!current || current.headCommit !== initial?.headCommit || current.mergeRequest !== initial?.mergeRequest ||
           current.baseCommit !== initial?.baseCommit || current.workflowId !== initial?.workflowId ||
+          current.repair?.previousTaskId !== initial?.repair?.previousTaskId || current.repair?.id !== initial?.repair?.id ||
           current.ownerId !== initial?.ownerId || current.requirementId !== initial?.requirementId ||
           current.requirementVersion !== initial?.requirementVersion || current.workflowDigest !== initial?.workflowDigest || current.sourceDigest !== initial?.sourceDigest ||
           current.bindingDigest !== initial?.bindingDigest || initial?.instanceId && current.instanceId !== initial.instanceId) {
@@ -163,12 +164,22 @@ export default function DevelopmentTasks(props: Props) {
     updated: { label: t("updated"), shape: "date" }
   });
   const warning = error && <Alert status="warning"><span role="alert">{testing && error === "denied" ? qa("denied") : t(error)}</span></Alert>;
-  const action = task && task.ownerId === page?.ownerId && task.version < 5 ? task.version < 3 ? "start" : "submit" : undefined;
+  const action = task && task.defect?.status !== "STALE" && task.ownerId === page?.ownerId && task.version < 5 ? task.version < 3 ? "start" : "submit" : undefined;
   const placement = page && plannedIteration(page, { requirementId: link?.id, requirementVersion: link?.version });
   const stale = page?.plan.requirements.some(r => r.requirementId === link?.id && r.requirementVersion !== link?.version);
   const valid = !stale && title.trim() && [...title.trim()].length <= 120;
   const rows = page?.items.filter(row => !props.requirement ||
     row.requirementId === props.requirement.id && row.requirementVersion === props.requirement.version) ?? [];
+  const defects = new Map<string, Task>();
+  for (const row of rows) {
+    const issue = row.defect;
+    if (issue && (!defects.has(issue.id) || issue.taskId === row.id)) defects.set(issue.id, row);
+  }
+  const currentDefects = [...defects.values()].filter(row => row.defect?.status !== "STALE");
+  const closedCount = currentDefects.filter(row => row.defect?.status === "CLOSED").length;
+  const byDefect = queue === "openOnly" || queue === "closedOnly";
+  const filtered = byDefect ? currentDefects.filter(row => (row.defect?.status === "CLOSED") === (queue === "closedOnly"))
+    : rows.filter(row => !queue || row.testStatus === queue);
   const count = (state: Task["testStatus"]) => rows.filter(row => row.testStatus === state).length;
   return <section data-development-tasks={project.id} data-testing={testing || undefined} className={styles.page} aria-label={pageTitle}>
     <PageHeader title={creating ? t("new") : scheduling ? t("plan") : task?.title ?? pageTitle} context={props.requirement?.title ?? project.name} focus
@@ -189,12 +200,15 @@ export default function DevelopmentTasks(props: Props) {
           {t(task.version % 2 ? action : "retry")}</Button>)} />
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {page && notice && <span className={styles.inline} role="status">{notice === "tested" ? qa("submitted") : t(notice)}</span>}
-    {page && !selection && (testing || props.requirement) && rows.length > 0 && <div className={styles.inline}>
-      {testing && <div className={styles.filter}><Select name="test-filter" aria-label={t("state")} value={queue}
-        options={[{ value: "", label: qa("all") }, ...(["PENDING", "RETURNED", "PASSED", "STALE"] as const)
+    {page && !selection && (testing || props.requirement || defects.size > 0 || !!queue) && rows.length > 0 && <div className={styles.inline}>
+      {(testing || !!defects.size || !!queue) && <div className={styles.filter}><Select name="test-filter" aria-label={t("state")} value={queue}
+        options={[{ value: "", label: qa(testing ? "all" : "allTasks") },
+          { value: "openOnly", label: qa("openOnly") }, { value: "closedOnly", label: qa("closedOnly") },
+          ...(["PENDING", "RETURNED", "PASSED", "STALE"] as const)
           .map(value => ({ value, label: qa(testLabels[value]) }))]}
         onValueChange={v => { filterQueue(v); reset(); }} /></div>}
       <span data-test-summary>{qa("total", { pending: count("PENDING"), returned: count("RETURNED"), passed: count("PASSED") })}</span>
+      {!!currentDefects.length && <span data-defect-summary>{qa("defectTotal", { open: currentDefects.length - closedCount, closed: closedCount })}</span>}
     </div>}
     {!testing && page && !selection && page.plan.iterations.length > 0 && <div className={styles.filter}>
       <Select name="iteration-filter" aria-label={t("iteration")} value={filter}
@@ -203,10 +217,9 @@ export default function DevelopmentTasks(props: Props) {
         onValueChange={v => { filterBy(v); reset(); }} />
     </div>}
     {!selection ? <DirectoryTable aria-label={pageTitle} columns={columns}
-      page={paginate(rows.filter(row =>
-        (!queue || queue === row.testStatus) &&
+      page={paginate(filtered.filter(row =>
         (!filter || page && filter === (plannedIteration(page, row)?.id ?? "backlog")) &&
-        matches(row.title, row.id, row.ownerId, row.sourceBranch, row.requirementId ?? "",
+        matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, row.sourceBranch, row.requirementId ?? "",
         row.mergeRequest ? "!" + row.mergeRequest : "")))}
       loading={!result} error={warning}
       empty={search.value.trim() || queue ? empty : { title: testing ? qa("empty") : t("empty"), icon: <ListChecks aria-hidden />,
@@ -220,7 +233,8 @@ export default function DevelopmentTasks(props: Props) {
         <td {...columns.cell("iteration")}>{page && plannedIteration(page, row)?.title || t("backlog")}</td>
         <td {...columns.cell("assignee")}><bdi>{row.ownerId}</bdi></td>
         <td {...columns.cell("mr")}>{row.mergeRequest ? "!" + row.mergeRequest : "—"}</td>
-        <td {...columns.cell("status")}>{row.testStatus && row.testStatus !== "AVAILABLE" ?
+        <td {...columns.cell("status")}>{row.defect && (byDefect || row.testStatus === "DEFECT" || row.repair && row.testStatus !== "STALE") ?
+          <DefectBadge defect={row.defect} /> : row.testStatus && row.testStatus !== "AVAILABLE" ?
           <TestBadge status={row.testStatus} /> :
           <Badge status={tone(row.merge ? "MERGED" : row.state)}>{t(row.merge ? "MERGED" : row.state)}</Badge>}</td>
         <td {...columns.cell("updated")}><UtcTimestamp value={row.testUpdatedAt ?? row.merge?.mergedAt ?? row.updatedAt} precision="minute" /></td>
@@ -246,6 +260,7 @@ export default function DevelopmentTasks(props: Props) {
         <Context page={page} />
       </form>}
       {task && page && <TaskDetails key={task.id} page={page} task={task}>
+        {task.defect && <DefectDetails task={task} page={page} busy={busy} closed={salesClosed} change={change} visit={navigate} />}
         {task.tests && <TestReview key={task.tests.events.length} page={page}
           task={task} busy={busy} closed={salesClosed} change={change} />}
       </TaskDetails>}
@@ -371,11 +386,74 @@ function PlanEditor({ page, link, busy, change }: { page: TaskPage; link?: Requi
   </div>;
 }
 
-const testLabels = { AVAILABLE: "available", PENDING: "pending", RETURNED: "returned", PASSED: "passed", STALE: "stale" } as const;
+const testLabels = { DEFECT: "failed", AVAILABLE: "available", PENDING: "pending", RETURNED: "returned", PASSED: "passed", STALE: "stale" } as const;
 function TestBadge({ status }: { status: keyof typeof testLabels }) {
   const t = useTranslations("TaskTesting");
-  const color = { AVAILABLE: "neutral", PENDING: "info", RETURNED: "danger", PASSED: "success", STALE: "warning" } as const;
+  const color = { DEFECT: "danger", AVAILABLE: "neutral", PENDING: "info", RETURNED: "danger", PASSED: "success", STALE: "warning" } as const;
   return <Badge status={color[status]}>{t(testLabels[status])}</Badge>;
+}
+
+function DefectBadge({ defect }: { defect: NonNullable<Task["defect"]> }) {
+  const t = useTranslations("TaskTesting");
+  const state = defect.status;
+  return <Badge status={state === "CLOSED" ? "success" : state === "OPEN" ? "danger" :
+    state === "STALE" || state === "EVIDENCE" ? "warning" : "info"}>{t(state)}</Badge>;
+}
+
+function DefectDetails({ page, task, busy, closed, change, visit }: {
+  page: TaskPage; task: Task; busy: boolean; closed: boolean;
+  change(cmd: TaskCommand): void; visit(id: string): void;
+}) {
+  const t = useTranslations("TaskTesting");
+  const { defect, repair, merge, tests, requirementId, requirementVersion } = task;
+  const [name, edit] = useState(() => repair ? task.title :
+    [...(t("prefix") + " · " + task.title)].slice(0, 120).join("").trim());
+  const [owner, assign] = useState(task.ownerId);
+  if (!defect) return null;
+  const current = defect.taskId === task.id;
+  const failure = tests?.events.at(-1);
+  const canFix = !closed && !page.testing && current && defect.status === "OPEN" && task.testStatus === "DEFECT";
+  const people = page.assigneeIds.filter(id => id !== task.testReviewerId);
+  const valid = !!name.trim() && [...name.trim()].length <= 120 && people.includes(owner);
+  return <section data-defect={defect.id} data-defect-status={defect.status} className={styles.block}>
+    <div className={styles.inline}><h3>{t("defect")}</h3><Table.Identifier value={defect.id} />
+      <Badge status={defect.severity === "BLOCKER" ? "danger" : "warning"}>{t(defect.severity)}</Badge>
+      <DefectBadge defect={defect} />
+      {defect.round > 0 && <span>{t("round", { round: defect.round })}</span>}
+      {defect.round > 0 && defect.mergeRequest && <span>{t("repairMR", { mr: defect.mergeRequest })}</span>}
+      {!current && defect.taskId && <Button variant="ghost" size="small" data-action="open-repair" disabled={busy}
+        onClick={() => visit(defect.taskId!)}>{t("viewFix")}<ArrowRight aria-hidden /></Button>}
+    </div>
+    {failure?.severity && <div className={styles.note} data-defect-report>{failure.note}</div>}
+    {repair && <>
+      <div className={styles.inline}>
+        <span>{t("repairFrom")} · MR !{repair.failedMR}</span>
+        <Table.Identifier value={repair.failedCommit} />
+        <span>{t("reported", { name: repair.reporterId })}</span>
+      </div>
+      {failure?.severity ? <details><summary>{t("reported", { name: repair.reporterId })}</summary>
+        <div className={styles.note}>{repair.note}</div></details> : <div className={styles.note}>{repair.note}</div>}
+    </>}
+    {defect.status === "CLOSED" && <small>{t("resolved")}</small>}
+    {canFix && (defect.round >= 64 ? <small>{t("noFix")}</small> :
+      <form className={styles.fields} onSubmit={e => {
+        e.preventDefault();
+        if (!busy && valid && merge && tests && requirementId && requirementVersion) change({
+          action: "CREATE", title: name.trim(), requirementId, requirementVersion, expectedPlanVersion: page.plan.version,
+          ...(owner !== page.ownerId && { assigneeId: owner }), fixFor: task.id,
+          returnVersion: tests.events.length, failedCommit: merge.mergeCommit
+        });
+      }}>
+        <small>{t("newCommit")}</small>
+        <div className={styles.dates}>
+          <FormField label={t("fixTitle")}><Input name="repair-title" value={name} required maxLength={120}
+            disabled={busy} onChange={e => edit(e.currentTarget.value)} /></FormField>
+          <FormField label={t("fixOwner")}><Select name="repair-owner" value={owner}
+            disabled={busy || people.length === 1} options={people.map(id => ({ value: id, label: id }))} onValueChange={assign} /></FormField>
+        </div>
+        <div><Button type="submit" data-action="create-repair" loading={busy} disabled={busy || !valid}>{t("createFix")}</Button></div>
+      </form>)}
+  </section>;
 }
 
 function TestReview({ page, task, busy, closed, change }: {
@@ -383,6 +461,8 @@ function TestReview({ page, task, busy, closed, change }: {
 }) {
   const t = useTranslations("TaskTesting");
   const [note, edit] = useState("");
+  const [report, file] = useState(false);
+  const [severity, level] = useState<Severity>("MAJOR");
   const [reviewer, assign] = useState(page.reviewerIds?.[0] ?? "");
   const { tests, testStatus: status, requirementId, requirementVersion, merge } = task;
   if (!tests || !status || !merge || !requirementId || !requirementVersion) return null;
@@ -392,14 +472,14 @@ function TestReview({ page, task, busy, closed, change }: {
   const valid = !busy && validTestNote(note.trim()) && (decide || reviewer !== "");
   function send(action: TestCommand["action"]) {
     if (!valid || !requirementId || !requirementVersion || !merge || !tests) return;
-    change({ action, id: task.id, requirementId, requirementVersion, mergeCommit: merge.mergeCommit,
+    change({ action, ...(action === "RETURN" && report ? { severity } : {}), id: task.id, requirementId, requirementVersion, mergeCommit: merge.mergeCommit,
       expectedVersion: tests.events.length, reviewerId: decide ? page.ownerId : reviewer, note: note.trim() });
   }
   const history = tests.events.map(e => <li key={e.expectedVersion} data-test-event={e.action}>
-    <div className={styles.inline}><strong>{t(e.action)}</strong><bdi>{e.actorId}</bdi>
+    <div className={styles.inline}><strong>{t(e.severity ? "file" : e.action)}</strong><bdi>{e.actorId}</bdi>
       {e.action === "REQUEST" && <><ArrowRight aria-hidden /><bdi>{e.reviewerId}</bdi></>}
       <UtcTimestamp value={e.recordedAt} precision="minute" /></div>
-    <div className={styles.note}>{e.note}</div>
+    {!e.severity && <div className={styles.note}>{e.note}</div>}
   </li>);
   return <section className={styles.block} data-task-testing={status} aria-label={t("heading")}>
     <div className={styles.inline}><h3>{t("heading")}</h3><TestBadge status={status} />
@@ -409,20 +489,26 @@ function TestReview({ page, task, busy, closed, change }: {
     <div className={styles.note}><strong>{t("criteria")}</strong>{tests.criteria}</div>
     {history.length > 2 && <details><summary>{t("history")}</summary><ol>{history.slice(0, -2)}</ol></details>}
     {history.length > 0 && <ol>{history.slice(-2)}</ol>}
-    <small>{t(status === "STALE" ? "expired" : status === "RETURNED" ? "retest" : "boundary")}</small>
+    {status !== "DEFECT" && <small>{t(status === "STALE" ? "expired" : status === "RETURNED" ? "retest" : "boundary")}</small>}
     {allowed && (tests.events.length >= 64 ? <span role="status">{t("limit")}</span> :
       request && !page.reviewerIds?.length ? <span role="status">{t("noReviewer")}</span> :
       <div className={styles.fields}>
         {request && <FormField label={t("reviewer")}><Select name="test-reviewer" value={reviewer}
           disabled={busy} options={(page.reviewerIds ?? []).map(id => ({ value: id, label: id }))} onValueChange={assign} /></FormField>}
+        {decide && <Checkbox checked={report} disabled={busy} name="report-defect"
+          onChange={e => file(e.currentTarget.checked)}><span>{t("codeChange")}</span></Checkbox>}
+        {report && <FormField label={t("severity")}><Select name="defect-severity" value={severity} disabled={busy}
+          options={severities.map(value => ({ value, label: t(value) }))} onValueChange={v => level(v as Severity)} /></FormField>}
+        {report && <small>{t("fileHint")}</small>}
         <FormField label={t(request ? "scope" : "evidence")}><TextArea name="test-note" rows={3} value={note}
           required maxLength={600} disabled={busy} onChange={event => edit(event.currentTarget.value)}
           placeholder={t(request ? "scopeHint" : "noteHint")} /></FormField>
         <div className={styles.inline}>
           {request ? <Button data-action="request-testing" disabled={!valid} onClick={() => send("REQUEST")}>
-            {t(status === "RETURNED" ? "again" : "request")}</Button> : <>
-            <Button data-action="pass-testing" disabled={!valid} onClick={() => send("PASS")}>{t("pass")}</Button>
-            <Button data-action="return-testing" variant="secondary" disabled={!valid} onClick={() => send("RETURN")}>{t("reject")}</Button>
+            {t(status === "RETURNED" ? "again" : task.repair ? "recheck" : "request")}</Button> : <>
+            {!report && <Button data-action="pass-testing" disabled={!valid} onClick={() => send("PASS")}>{t("pass")}</Button>}
+            <Button data-action="return-testing" variant={report ? "primary" : "secondary"} disabled={!valid}
+              onClick={() => send("RETURN")}>{t(report ? "fileDefect" : "reject")}</Button>
           </>}
         </div>
       </div>)}

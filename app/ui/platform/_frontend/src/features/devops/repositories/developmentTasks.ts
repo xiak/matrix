@@ -17,15 +17,23 @@ export type PlanCommand = { expectedPlanVersion: number } & (
   { action: "SCHEDULE"; requirementId: string; requirementVersion: number; iterationId?: string });
 type PlanReceipt = { scope: { tenantId: string }; projectId: string; actorId: string; version: number };
 type RequirementLink = { requirementId?: string; requirementVersion?: number };
-const testStates = ["AVAILABLE", "PENDING", "PASSED", "RETURNED", "STALE"] as const;
+export const severities = ["MAJOR", "BLOCKER", "MINOR"] as const;
+export type Severity = typeof severities[number];
+const progress = ["OPEN", "FIXING", "READY", "RETEST", "EVIDENCE", "CLOSED", "STALE"] as const;
+type Repair = { id: string; round: number; previousTaskId: string; returnVersion: number; failedMR: number;
+  failedHead: string; failedCommit: string; reporterId: string; severity: Severity; note: string };
+type Defect = { id: string; round: number; severity: Severity; status: typeof progress[number];
+  taskId?: string; ownerId?: string; mergeRequest?: number };
+const testStates = ["DEFECT", "AVAILABLE", "PENDING", "PASSED", "RETURNED", "STALE"] as const;
 export type TestCommand = {
+  severity?: Severity;
   action: "REQUEST" | "RETURN" | "PASS"; id: string; requirementId: string; requirementVersion: number;
   mergeCommit: string; reviewerId: string; note: string; expectedVersion: number;
 };
 type TestEvent = TestCommand & { actorId: string; recordedAt: string };
 type TestReceipt = { scope: { tenantId: string }; projectId: string; event: TestEvent };
 export type Task = RequirementLink & {
-  assignedBy?: string;
+  assignedBy?: string; repair?: Repair; defect?: Defect;
   testStatus?: typeof testStates[number]; testReviewerId?: string; testUpdatedAt?: string;
   tests?: { current: boolean; criteria: string; events: TestEvent[] };
   merge?: { mergeRequest: number; headCommit: string; mergeCommit: string; mergedAt: string };
@@ -35,7 +43,8 @@ export type Task = RequirementLink & {
   sourceDigest: string; workflowId: string; workflowDigest: string; mergeRequest?: number; headCommit?: string;
   baseCommit?: string; instanceId?: string; workflowState?: typeof outcomes[number]; runs?: Check[];
 };
-export type TaskCommand = { action: "CREATE"; title: string; assigneeId?: string; expectedPlanVersion?: number } & RequirementLink |
+export type TaskCommand = { action: "CREATE"; title: string; assigneeId?: string; expectedPlanVersion?: number;
+  fixFor?: string; returnVersion?: number; failedCommit?: string } & RequirementLink |
   { action: "START"; id: string; expectedVersion: 1 } | { action: "SUBMIT"; id: string; expectedVersion: 3 };
 export type TaskPage = {
   testing?: true; reviewerIds?: string[];
@@ -104,6 +113,38 @@ export function validTestNote(value: string) {
     !/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value.replaceAll("\n", ""));
 }
 
+function checkDefect(task: Task, receipt: boolean, detail: boolean) {
+  const { repair: fix, defect, testStatus: status, testReviewerId: tester } = task;
+  if (fix !== undefined && (!fix || !task.requirementId || !idPattern.test(fix.id) || fix.id === task.id ||
+    !idPattern.test(fix.previousTaskId) || fix.previousTaskId === task.id || !positive(fix.round) || fix.round > 64 ||
+    (fix.round === 1) !== (fix.previousTaskId === fix.id) || !positive(fix.returnVersion) || fix.returnVersion > 64 ||
+    fix.returnVersion % 2 || !positive(fix.failedMR) || fix.failedMR === task.mergeRequest ||
+    !sha(fix.failedHead) || !sha(fix.failedCommit) || [fix.failedHead, fix.failedCommit].some(s => s === task.headCommit || s === task.merge?.mergeCommit) ||
+    (receipt || detail ? !validTestNote(fix.note) : fix.note !== "") || !severities.includes(fix.severity) || !text(fix.reporterId) ||
+    [task.ownerId, task.assignedBy].includes(fix.reporterId) || tester && tester !== fix.reporterId)) invalid();
+  if (receipt) {
+    if (defect !== undefined) invalid();
+    return;
+  }
+  if (defect === undefined) {
+    if (fix || status === "DEFECT" || task.tests?.events.at(-1)?.severity) invalid();
+    return;
+  }
+  if (!defect || !task.requirementId || defect.id !== (fix?.id ?? task.id) || !severities.includes(defect.severity) ||
+    !progress.includes(defect.status) || !Number.isInteger(defect.round) || defect.round < (fix?.round ?? 0) || defect.round > 64 ||
+    (defect.taskId === undefined ? defect.ownerId !== undefined || defect.mergeRequest !== undefined :
+      !idPattern.test(defect.taskId) || !text(defect.ownerId ?? "") || defect.mergeRequest !== undefined && !positive(defect.mergeRequest))) invalid();
+  if (defect.round === (fix?.round ?? 0)) {
+    const expected = status ? { AVAILABLE: "READY", PENDING: "RETEST", RETURNED: "EVIDENCE", DEFECT: "OPEN",
+      PASSED: "CLOSED", STALE: "STALE" }[status] : defect.status === "STALE" ? "STALE" : "FIXING";
+    const severity = task.tests?.events.at(-1)?.severity ?? (status === "DEFECT" || status === "STALE" ? undefined : fix?.severity);
+    if (defect.taskId !== task.id || defect.ownerId !== task.ownerId || defect.mergeRequest !== task.mergeRequest ||
+      defect.status !== expected || severity && severity !== defect.severity) invalid();
+  } else if (defect.taskId === task.id || status !== "DEFECT" && status !== "STALE" ||
+    (status === "STALE") !== (defect.status === "STALE")) invalid();
+  if (!fix && (status !== "DEFECT" && status !== "STALE" || !tester || detail && !task.tests?.events.at(-1)?.severity)) invalid();
+}
+
 function checkTesting(task: Task, detail: boolean, reviewer?: string) {
   const { tests, testStatus: status, testReviewerId: who, testUpdatedAt: at } = task;
   if (!task.merge || !task.requirementId) {
@@ -125,22 +166,22 @@ function checkTesting(task: Task, detail: boolean, reviewer?: string) {
       e.requirementVersion !== task.requirementVersion || e.mergeCommit !== task.merge.mergeCommit ||
       !text(e.reviewerId) || e.reviewerId === task.ownerId || e.reviewerId === task.assignedBy ||
       !isUTCInstant(e.recordedAt) || last && Date.parse(e.recordedAt) < Date.parse(last.recordedAt) ||
-      !validTestNote(e.note)) invalid();
+      !validTestNote(e.note) || e.severity !== undefined && (e.action !== "RETURN" || !severities.includes(e.severity))) invalid();
     if (e.action === "REQUEST") {
-      if (last && last.action !== "RETURN" || e.actorId !== task.ownerId) invalid();
+      if (last?.severity || last && last.action !== "RETURN" || e.actorId !== task.ownerId) invalid();
     } else if (!["RETURN", "PASS"].includes(e.action) || last?.action !== "REQUEST" ||
       last.reviewerId !== e.reviewerId || e.actorId !== e.reviewerId) invalid();
     last = e;
   }
   const expected = !tests.current ? "STALE" : !last ? "AVAILABLE" :
-    last.action === "REQUEST" ? "PENDING" : last.action === "PASS" ? "PASSED" : "RETURNED";
+    last.action === "REQUEST" ? "PENDING" : last.action === "PASS" ? "PASSED" : last.severity ? "DEFECT" : "RETURNED";
   if (status !== expected || last?.reviewerId !== who || last?.recordedAt !== at) invalid();
 }
 
 export function developmentTasks(tenant: string, project: string, owner: string | undefined, credential: string, routes: DeliveryRoutes) {
   const root = routes.devops + "projects/" + project + "/development-tasks";
   const tests = routes.devops + "projects/" + project + "/test-requests";
-  function validate(d: Task, detail: boolean, viewer: string | undefined, assignees: string[], testing = false) {
+  function validate(d: Task, detail: boolean, viewer: string | undefined, assignees: string[], testing = false, receipt = false) {
     if (!d || d.tenantId !== tenant || d.projectId !== project || !text(d.ownerId) || !testing && d.ownerId !== viewer && (!viewer || d.assignedBy !== viewer || !assignees.includes(d.ownerId)) ||
         d.assignedBy !== undefined && (!text(d.assignedBy) || d.assignedBy === d.ownerId) ||
         !idPattern.test(d.id) || !text(d.title) || [...d.title].length > 120 || !isUTCInstant(d.updatedAt) ||
@@ -158,6 +199,7 @@ export function developmentTasks(tenant: string, project: string, owner: string 
       !isUTCInstant(d.merge.mergedAt) || detail && d.workflowState !== "SUCCEEDED")) invalid();
     checkRuns(d, detail);
     checkTesting(d, detail, testing ? viewer : undefined);
+    checkDefect(d, receipt, detail);
   }
   function headers() {
     if (!tenant || !credential || !identifier(project)) invalid();
@@ -184,7 +226,7 @@ export function developmentTasks(tenant: string, project: string, owner: string 
         const row = body.items[0];
         if (testing || !id || !row || row.ownerId !== body.ownerId || !["AVAILABLE", "RETURNED"].includes(row.testStatus ?? "") ||
           !Array.isArray(ids) || ids.length > 255 || new Set(ids).size !== ids.length ||
-          ids.some(v => !text(v) || [...v].length > 128 || v === row.ownerId || v === row.assignedBy)) invalid();
+          ids.some(v => !text(v) || [...v].length > 128 || v === row.ownerId || v === row.assignedBy || row.repair && v !== row.repair.reporterId)) invalid();
       }
       return body;
     },
@@ -195,7 +237,7 @@ export function developmentTasks(tenant: string, project: string, owner: string 
       });
       const event = body?.event;
       if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project || event?.actorId !== actorId ||
-        owner && actorId !== owner || !isUTCInstant(event.recordedAt) ||
+        owner && actorId !== owner || !isUTCInstant(event.recordedAt) || event.severity !== cmd.severity ||
         (Object.keys(cmd) as (keyof TestCommand)[]).some(k => event[k] !== cmd[k])) invalid();
     },
     async plan(signal: AbortSignal, cmd: PlanCommand, key: string, actorId: string) {
@@ -213,7 +255,9 @@ export function developmentTasks(tenant: string, project: string, owner: string 
       });
       if (status !== 200) invalid();
       const assigned = cmd.action === "CREATE" ? cmd.assigneeId : undefined;
-      validate(body, false, viewer, assigned ? [assigned] : []);
+      validate(body, false, viewer, assigned ? [assigned] : [], false, true);
+      if (cmd.action === "CREATE" && (body.repair?.previousTaskId !== cmd.fixFor ||
+        body.repair?.returnVersion !== cmd.returnVersion || body.repair?.failedCommit !== cmd.failedCommit)) invalid();
       if (body.merge || viewer !== undefined && body.ownerId !== (assigned ?? viewer) ||
         cmd.action === "CREATE" && body.assignedBy !== (assigned ? viewer : undefined)) invalid();
       if (cmd.action === "CREATE" ? body.version !== 1 || body.title !== cmd.title ||

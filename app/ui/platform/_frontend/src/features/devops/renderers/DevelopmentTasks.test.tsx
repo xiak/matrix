@@ -191,3 +191,78 @@ it.each([{ id: "other" }, { requirementVersion: 2 }, { actorId: "qa" }, { review
     const api = developmentTasks("tenant", "shop", "qa", "test", installedRoutes);
     await expect(api.read(new AbortController().signal, id, true)).rejects.toMatchObject({ status: 409 });
   });
+
+const report = { ...sent, action: "RETURN", severity: "MAJOR", actorId: "qa", expectedVersion: 1,
+  note: "Incorrect price at the threshold", recordedAt: "2027-01-04T12:03:00Z" } as const;
+const defect = { id, status: "OPEN", severity: "MAJOR", round: 0, taskId: id, ownerId: "user", mergeRequest: 17 } as const;
+const failed = { ...reviewTask, testStatus: "DEFECT", testUpdatedAt: report.recordedAt,
+  tests: { ...merged.tests, events: [sent, report] }, defect } as const;
+const fixId = "task-" + "9".repeat(32);
+const repair = { id, round: 1, previousTaskId: id, returnVersion: 2, failedMR: 17, failedHead: mr.headCommit!,
+  failedCommit: request.mergeCommit, reporterId: "qa", severity: "MAJOR", note: report.note } as const;
+const fixTask = { ...draft, ...shipping, id: fixId, sourceBranch: "feat/devops-candidates/" + fixId, repair };
+const active = { ...defect, status: "FIXING", round: 1, taskId: fixId, mergeRequest: undefined };
+
+it("records severity only on a deliberate defect and keeps the failure visible", async () => {
+  let saved = false;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      expect({ ...body, actorId: "qa", recordedAt: report.recordedAt }).toEqual(report);
+      saved = true;
+      return Response.json({ ...queue, event: report });
+    }
+    return Response.json({ ...queue, items: [url.includes("?id=") ? saved ? failed : reviewTask :
+      { ...mr, ...shipping, ...review, merge: merged.merge }] });
+  });
+  render(<LocaleProvider><DevelopmentTasks {...props} subjectId="qa" testing /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(draft.title));
+  fireEvent.click(await screen.findByRole("checkbox"));
+  expect(button("pass-testing")).toBeNull();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: report.note } });
+  await press("return-testing");
+  await waitFor(() => expect(document.querySelector('[data-defect-status="OPEN"]')).toBeTruthy());
+  expect(screen.getByText(report.note)).toBeTruthy();
+  expect(button("create-repair")).toBeNull();
+});
+
+it("creates exactly the selected repair, disables original retesting and opens the real task actions", async () => {
+  let created = false;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "POST") {
+      expect(JSON.parse(String(init.body))).toEqual({ action: "CREATE", title: draft.title, ...shipping, expectedPlanVersion: 2,
+        fixFor: id, returnVersion: 2, failedCommit: request.mergeCommit });
+      created = true;
+      return Response.json(fixTask);
+    }
+    return Response.json({ ...page, plan: scheduled, items: [url.endsWith(fixId) && created ?
+      { ...fixTask, defect: active } : url.includes("?id=") ? failed : { ...mr, ...shipping, ...review,
+        merge: merged.merge, testStatus: "DEFECT", testUpdatedAt: report.recordedAt, defect }] });
+  });
+  render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(draft.title));
+  const title = await screen.findByRole("textbox");
+  expect(button("request-testing")).toBeNull();
+  fireEvent.change(title, { target: { value: draft.title } });
+  await press("create-repair");
+  await waitFor(() => expect(button("start-development")).toBeTruthy());
+  expect(document.querySelector('[data-task-detail="' + fixId + '"]')).toBeTruthy();
+  expect(screen.getByText(report.note)).toBeTruthy();
+  expect(button("create-repair")).toBeNull();
+});
+
+it.each([{ defect: undefined }, { defect: { ...defect, status: "CLOSED" } }, { defect: { ...active, taskId: id } },
+  { tests: { ...failed.tests, events: [sent, { ...report, severity: "UNKNOWN" }] } },
+  { tests: { ...failed.tests, events: [sent, report, { ...sent, expectedVersion: 2, recordedAt: report.recordedAt }] } }])(
+  "rejects inconsistent defect evidence %j", async change => {
+    vi.stubGlobal("fetch", async () => Response.json({ ...page, items: [{ ...failed, ...change }] }));
+    const api = developmentTasks("tenant", "shop", "user", "test", installedRoutes);
+    await expect(api.read(new AbortController().signal, id)).rejects.toMatchObject({ status: 409 });
+  });
+
+it("refuses to open a repair receipt for a different failed merge", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ ...fixTask, repair: { ...repair, failedCommit: "7".repeat(40) } }));
+  const api = developmentTasks("tenant", "shop", "user", "test", installedRoutes);
+  await expect(api.change(new AbortController().signal, { action: "CREATE", title: draft.title, ...shipping, expectedPlanVersion: 2,
+    fixFor: id, returnVersion: 2, failedCommit: request.mergeCommit }, "key")).rejects.toMatchObject({ status: 409 });
+});

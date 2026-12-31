@@ -41,6 +41,9 @@ func (r DevelopmentRoute) Valid() bool {
 }
 
 type DevelopmentCommand struct {
+	FixFor             string  `json:"fixFor,omitempty"`
+	ReturnVersion      uint64  `json:"returnVersion,omitempty"`
+	FailedCommit       string  `json:"failedCommit,omitempty"`
 	Assignee           string  `json:"assigneeId,omitempty"`
 	PlanVersion        *uint64 `json:"expectedPlanVersion,omitempty"`
 	Iteration          string  `json:"iterationId,omitempty"`
@@ -56,6 +59,12 @@ type DevelopmentCommand struct {
 
 func ValidDevelopmentID(id string) bool { return developmentID.MatchString(id) }
 func (c DevelopmentCommand) Valid() bool {
+	if c.FixFor != "" || c.ReturnVersion != 0 || c.FailedCommit != "" {
+		if c.Action != "CREATE" || !ValidDevelopmentID(c.FixFor) || !validTip(c.FailedCommit) ||
+			!validReturn(c.ReturnVersion) || c.Requirement == "" || c.PlanVersion == nil {
+			return false
+		}
+	}
 	if c.PlanVersion != nil && *c.PlanVersion > devops.MaximumContractInteger {
 		return false
 	}
@@ -83,7 +92,8 @@ const (
 )
 
 type DevelopmentTask struct {
-	AssignedBy string `json:"assignedBy,omitempty"`
+	Repair     TaskRepair `json:"repair,omitzero"`
+	AssignedBy string     `json:"assignedBy,omitempty"`
 	DevelopmentRoute
 	ID                 string            `json:"id"`
 	Title              string            `json:"title"`
@@ -123,7 +133,7 @@ func (d DevelopmentTask) Spec() devops.RepositoryBindingSpec {
 }
 func validTip(s string) bool { return developmentSHA.MatchString(s) && strings.Trim(s, "0") != "" }
 func (d DevelopmentTask) Valid() bool {
-	if d.CanTest || d.CanPlan || d.AssignedBy != "" && (d.AssignedBy == d.Owner || !validProjectText(d.AssignedBy, 128, false)) || !d.DevelopmentRoute.Valid() || !developmentID.MatchString(d.ID) || d.Updated.IsZero() || !validProjectText(d.Title, 120, false) ||
+	if !d.Repair.validFor(d) || d.CanTest || d.CanPlan || d.AssignedBy != "" && (d.AssignedBy == d.Owner || !validProjectText(d.AssignedBy, 128, false)) || !d.DevelopmentRoute.Valid() || !developmentID.MatchString(d.ID) || d.Updated.IsZero() || !validProjectText(d.Title, 120, false) ||
 		(d.Requirement != "" && (!ValidRequirementID(d.Requirement) || d.RequirementVersion == 0)) || d.Requirement == "" && d.RequirementVersion != 0 ||
 		devops.ValidateDigest("sourceDigest", d.SourceDigest) != nil || devops.ValidateID("binding", string(d.Binding)) != nil || devops.ValidateDigest("bindingDigest", d.BindingDigest) != nil ||
 		devops.ValidateRepositoryBindingSpec(d.Spec()) != nil || d.Branch != "feat/devops-candidates/"+d.ID || d.Branch == d.Target || devops.ValidateTrustedDefaultBranch(d.Target) != nil || devops.ValidateTrustedDefaultBranch(d.Branch) != nil {

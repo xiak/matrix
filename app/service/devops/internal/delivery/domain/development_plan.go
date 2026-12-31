@@ -133,5 +133,5 @@ type TaskMerge struct {
 }
 
 func (d DevelopmentTask) ConfirmedBy(m TaskMerge) bool {
-	return d.Valid() && d.State == TaskInReview && m.MR == d.MR && m.Head == d.Head && validTip(m.Commit) && m.Commit != d.Base && !m.MergedAt.IsZero() && m.MergedAt.Location() == time.UTC
+	return d.Valid() && m.Commit != d.Repair.FailedCommit && m.Commit != d.Repair.FailedHead && d.State == TaskInReview && m.MR == d.MR && m.Head == d.Head && validTip(m.Commit) && m.Commit != d.Base && !m.MergedAt.IsZero() && m.MergedAt.Location() == time.UTC
 }

@@ -2617,6 +2617,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS development_creation
     ON delivery.development_tasks(tenant_id,project_id,(coalesce(document->>'assignedBy',owner_id)),key_digest)
     WHERE version=1;
 
+-- A failed task has at most one successor, regardless of the assignee.
+CREATE UNIQUE INDEX IF NOT EXISTS development_repair_predecessor
+    ON delivery.development_tasks(tenant_id,project_id,(document->'repair'->>'previousTaskId'))
+    WHERE version=1 AND document ? 'repair';
+CREATE UNIQUE INDEX IF NOT EXISTS development_repair_round
+    ON delivery.development_tasks(tenant_id,project_id,(document->'repair'->>'id'),
+        ((document->'repair'->>'round')::integer) DESC,version DESC)
+    WHERE document ? 'repair';
+
 CREATE TABLE IF NOT EXISTS delivery.development_plans (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
