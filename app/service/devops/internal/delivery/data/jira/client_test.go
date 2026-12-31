@@ -180,10 +180,13 @@ func TestJiraAuthorizationScopeAndTransition(t *testing.T) {
 		challenge.Store(dest.Query().Get("code_challenge"))
 		q.Action = "EXCHANGE"
 		q.Code = code
-		q.State = strings.Repeat("e", 64)
 		q.Expected = &pending.Version
-		if _, err := c.Account(ctx, p, auth, q); err != domain.ErrJiraChanged {
-			t.Fatal("state not bound")
+		count := exchanges.Load()
+		for _, state := range []string{"", strings.Repeat("e", 64)} {
+			q.State = state
+			if _, err := c.Account(ctx, p, auth, q); err != domain.ErrJiraChanged || exchanges.Load() != count {
+				t.Fatal("missing or mismatched state reached the provider")
+			}
 		}
 		q.State = pending.State
 		if _, err := c.Account(ctx, second, auth, q); err == nil {
