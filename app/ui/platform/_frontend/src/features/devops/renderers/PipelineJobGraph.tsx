@@ -345,11 +345,23 @@ function RunCanvas(props: GraphProps) {
   </Graph.Provider>;
 }
 
-function sizeColumns(columns: Column[], ctx: CanvasRenderingContext2D, family: string) {
-  const text: TextWidth = (value, size = 12) => {
+function measureLabels(ctx: CanvasRenderingContext2D, family: string): TextWidth {
+  // Position changes do not change typography. Bound this per-canvas cache
+  // so typing a long sequence of different titles cannot grow it forever.
+  const widths = new Map<string, number>();
+  return (value, size = 12) => {
+    const key = size + "/" + value;
+    const known = widths.get(key);
+    if (known !== undefined) return known;
     ctx.font = (size === 13 ? "500 " : "400 ") + size + "px " + family;
-    return ctx.measureText(value).width;
+    const width = ctx.measureText(value).width;
+    if (widths.size >= 256) widths.clear();
+    widths.set(key, width);
+    return width;
   };
+}
+
+function sizeColumns(columns: Column[], text: TextWidth) {
   return columns.map(c => {
     const frame = modelFrame(c.measure?.(text) ?? 0, c.requested, c.jobs);
     return { ...c, frame, jobs: c.jobs.map((job, i) => ({ ...job, frame: frame.cards[i] })) };
@@ -361,7 +373,7 @@ export function PipelineJobGraph(props: Diagram) {
   const t = useTranslations("PipelineRuns");
   const viewport = useRef<HTMLDivElement>(null);
   const renderer = useRef<Root | null>(null);
-  const metrics = useRef<CanvasRenderingContext2D | null>(null);
+  const metrics = useRef<TextWidth | null>(null);
   useLayoutEffect(() => {
     const host = document.createElement("div");
     viewport.current!.appendChild(host);
@@ -377,9 +389,12 @@ export function PipelineJobGraph(props: Diagram) {
     const labels = { graph: props.graphLabel ?? t("graph"), zoom: t("zoom"), out: t("zoomOut"), reset: t("zoomReset"), in: t("zoomIn"), fit: t("fit") };
     let columns = props.columns;
     if (props.modeling) {
-      const host = viewport.current!;
-      const ctx = metrics.current ??= host.ownerDocument.createElement("canvas").getContext("2d");
-      if (ctx) columns = sizeColumns(columns, ctx, getComputedStyle(host).fontFamily);
+      if (!metrics.current) {
+        const host = viewport.current!;
+        const ctx = host.ownerDocument.createElement("canvas").getContext("2d");
+        if (ctx) metrics.current = measureLabels(ctx, getComputedStyle(host).fontFamily);
+      }
+      if (metrics.current) columns = sizeColumns(columns, metrics.current);
     }
     renderer.current?.render(<RunCanvas {...props} columns={columns} labels={labels} />);
   });

@@ -338,8 +338,8 @@
   "WorkflowModels": {
     "resizeStage": "Resize stage",
     "resizeNode": "Resize node",
-    "resizeHint": "Drag or use the arrow keys to resize. Double-click or press Home to reset. Applies to this editing session.",
-    "dragHint": "Drag a title or press Alt and an arrow key to move a node or stage. Drop into a stage to reassign. Drop on empty canvas to keep the original stage. Drag the background to pan.",
+    "resizeHint": "Drag or use the arrow keys to resize. Double-click or press Home to reset. Sizes are saved with the model.",
+    "dragHint": "Drag a node title or a shaded stage, or press Alt and an arrow key to move. Drop in another stage to reassign. Drag empty canvas to pan. Save the model to share the layout.",
     "dropConflict": "A node must stay after all prerequisites and before all successors.",
     "arrange": "Auto-arrange and fit to canvas",
     "filterOptions": "Search by name or code",

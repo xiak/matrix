@@ -16,18 +16,58 @@ var workflowID = regexp.MustCompile("^flow-[a-f0-9]{32}$")
 
 func ValidWorkflowID(id string) bool { return workflowID.MatchString(id) }
 
+// Positions use canvas units, independent of a reader's zoom and viewport.
+// Stages are absolute. Cards are relative to their stage, even outside it.
+type WorkflowPoint struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+}
+
+type WorkflowLayout struct {
+	Position *WorkflowPoint `json:"position,omitempty"`
+	Width    int            `json:"width,omitempty"`
+	Height   int            `json:"height,omitempty"`
+}
+
+func (l *WorkflowLayout) valid() bool {
+	if l == nil {
+		return true
+	}
+	if l.Width < 0 || l.Width > 16384 || l.Height < 0 || l.Height > 16384 {
+		return false
+	}
+	if p := l.Position; p != nil {
+		return p.X >= -100000 && p.X <= 100000 && p.Y >= -100000 && p.Y <= 100000
+	}
+	return l.Width > 0 || l.Height > 0
+}
+
+func (l *WorkflowLayout) clone() *WorkflowLayout {
+	if l == nil {
+		return nil
+	}
+	out := *l
+	if l.Position != nil {
+		point := *l.Position
+		out.Position = &point
+	}
+	return &out
+}
+
 type WorkflowStage struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string          `json:"id"`
+	Name   string          `json:"name"`
+	Layout *WorkflowLayout `json:"layout,omitempty"`
 }
 
 type WorkflowNode struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Stage       string   `json:"stageId"`
-	Kind        string   `json:"kind"`
-	KindVersion int      `json:"kindVersion"`
-	Needs       []string `json:"needs"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Stage       string          `json:"stageId"`
+	Kind        string          `json:"kind"`
+	KindVersion int             `json:"kindVersion"`
+	Needs       []string        `json:"needs"`
+	Layout      *WorkflowLayout `json:"layout,omitempty"`
 	// Only settings declared by the selected node type may be bound.
 	Direction      string            `json:"direction,omitempty"`
 	TargetStatus   string            `json:"targetStatus,omitempty"`
@@ -88,7 +128,7 @@ func WorkflowNodeTypes() []WorkflowNodeType {
 }
 
 func (n WorkflowNode) valid(types []WorkflowNodeType) bool {
-	if !nodeName.MatchString(n.ID) || !validProjectText(n.Name, 64, false) || n.Needs == nil || len(n.Needs) > 8 {
+	if !nodeName.MatchString(n.ID) || !validProjectText(n.Name, 64, false) || n.Needs == nil || len(n.Needs) > 8 || !n.Layout.valid() {
 		return false
 	}
 	k := slices.IndexFunc(types, func(t WorkflowNodeType) bool { return n.Kind == t.Kind && n.KindVersion == t.KindVersion })
@@ -152,9 +192,13 @@ type WorkflowGraph struct {
 
 func (g WorkflowGraph) clone() WorkflowGraph {
 	g.Stages = slices.Clone(g.Stages)
+	for i := range g.Stages {
+		g.Stages[i].Layout = g.Stages[i].Layout.clone()
+	}
 	g.Nodes = slices.Clone(g.Nodes)
 	for i := range g.Nodes {
 		g.Nodes[i].Needs = slices.Clone(g.Nodes[i].Needs)
+		g.Nodes[i].Layout = g.Nodes[i].Layout.clone()
 	}
 	return g
 }
@@ -179,7 +223,7 @@ func (g WorkflowGraph) Valid(activate bool) bool {
 	}
 	stages, names := map[string]int{}, map[string]bool{}
 	for i, s := range g.Stages {
-		if !nodeName.MatchString(s.ID) || stages[s.ID] != 0 || names[s.Name] || !validProjectText(s.Name, 64, false) {
+		if !nodeName.MatchString(s.ID) || stages[s.ID] != 0 || names[s.Name] || !validProjectText(s.Name, 64, false) || !s.Layout.valid() {
 			return false
 		}
 		stages[s.ID], names[s.Name] = i+1, true

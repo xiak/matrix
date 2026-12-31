@@ -1593,6 +1593,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal("out of project reference", err)
 			}
 			command.Graph.Nodes[0].Pipeline = secondaryPipelineID
+			command.Graph.Stages[0].Layout = &domain.WorkflowLayout{Position: &domain.WorkflowPoint{X: -60, Y: 0}, Width: 420}
+			command.Graph.Nodes[0].Layout = &domain.WorkflowLayout{Position: &domain.WorkflowPoint{X: 8, Y: 48}, Height: 170}
 			first, err := save(command, "workflow-create")
 			if err != nil || first.Revision != 1 || !first.ValidFor(project.TenantID, projectID) {
 				t.Fatal("save workflow", err)
@@ -1653,6 +1655,33 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			if rows, err := ledger.WorkflowDefinitions(ctx, projectID, project, first.ID, 2, allow); err != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0], activated) {
 				t.Fatal("immutable activation", err)
+			}
+			latest, err := ledger.WorkflowDefinitions(ctx, projectID, project, first.ID, 3, allow)
+			if err != nil || len(latest) != 1 {
+				t.Fatal("read layout", err)
+			}
+			moved := latest[0].Graph
+			moved.Stages[0].Layout.Position.X = 260
+			updated.Expected, updated.Graph = &latest[0].Revision, &moved
+			next, err := save(updated, "move-stage")
+			if err != nil || next.Version != 3 || next.Active == nil || *next.Active != activated.WorkflowVersion {
+				t.Fatal("move stage", err)
+			}
+			reader := project
+			reader.Subject.ID = "workflow-reader"
+			readOnly := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if action != iamv1.ActionDevOpsPipelineRead {
+					return port.Authorization{}, port.ErrActionDenied
+				}
+				grant, err := allow(action, kind, id)
+				grant.Subject = reader.Subject
+				return grant, err
+			}
+			if rows, err := ledger.WorkflowDefinitions(ctx, projectID, reader, first.ID, next.Revision, readOnly); err != nil || len(rows) != 1 || !reflect.DeepEqual(rows[0].Graph, moved) {
+				t.Fatal("saved coordinates", err)
+			}
+			if rows, err := ledger.WorkflowDefinitions(ctx, projectID, reader, first.ID, 2, readOnly); err != nil || len(rows) != 1 || rows[0].Graph.Stages[0].Layout.Position.X != -60 {
+				t.Fatal("moved historical stage", err)
 			}
 			if view, err := readProject(); err != nil || view.State != "EMPTY" {
 				t.Fatal("definition changed a running release", err)

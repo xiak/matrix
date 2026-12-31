@@ -1,11 +1,11 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type MouseEvent, type PointerEvent } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type MouseEvent, type PointerEvent } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, ChevronDown, ChevronRight, LayoutTemplate, Library, List, Network, Plus, Trash2, X } from "lucide-react";
 import { ActionMenu, Button, Checkbox, ChoiceGroup, CreateButton, Dialog, FormField, Input, Spinner, type ActionMenuItem } from "@ui/xiak";
-import { canReorder, connectionIssue, defaultParameters, nextId, nodeCodes, nodeKinds, relocateNode, validName, type NodeKind, type WorkflowGraph, type WorkflowNode } from "../domain/workflowModel";
-import { readPlacements, rememberPlacements, type Point, type Size } from "./jobLayout";
+import { autoPosition, canReorder, connectionIssue, defaultParameters, maxExtent, maxOffset, nextId, nodeCodes, nodeKinds, relocateNode, validName, withLayout, type NodeKind, type WorkflowGraph, type WorkflowLayout, type WorkflowNode } from "../domain/workflowModel";
+import type { Point, Size } from "./jobLayout";
 import type { Camera, TextWidth } from "./PipelineJobGraph";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { ModelChoice, NodeActions, NodeIcon, NodeLibrary, ParametersForm, pipelineChoices, type CanvasPoint } from "./WorkflowNodes";
@@ -13,6 +13,7 @@ import styles from "./WorkflowModels.module.css";
 import run from "./PipelineRun.module.css";
 
 const Diagram = lazy(() => import("./PipelineJobGraph").then(m => ({ default: m.PipelineJobGraph })));
+const CardParameters = memo(ParametersForm);
 type Stage = WorkflowGraph["stages"][number];
 type Add = { stage: string; after?: WorkflowNode; point?: CanvasPoint };
 type Selection = { stage: string; node?: string };
@@ -46,7 +47,7 @@ const portType: Record<NodeKind, string> = {
 // Use the rendered scale at pointer-down. Screen coordinates remain stable
 // when the SDK moves other stages or the pointer leaves the corner.
 function ResizeGrip({ stage, node, label, hint, value, change }: {
-  stage?: string; node?: string; label: string; hint: string; value?: Size; change(value?: Size): void;
+  stage?: string; node?: string; label: string; hint: string; value?: Size; change(value?: Size, preview?: boolean): void;
 }) {
   const drag = useRef<{ pointer: number; x: number; y: number; scale: number; size: Size; original?: Size }>(undefined);
   function dimensions(element: HTMLElement) {
@@ -71,7 +72,7 @@ function ResizeGrip({ stage, node, label, hint, value, change }: {
     change(!dx && !dy ? start.original : {
       width: dx ? start.size.width + dx : start.original?.width ?? 0,
       height: dy ? start.size.height + dy : start.original?.height ?? 0
-    });
+    }, !finish);
   }
   return <Button variant="ghost" size="small" iconOnly className={styles.resizeGrip}
     data-resize-stage={stage} data-resize-node={node} aria-label={label} title={hint}
@@ -145,7 +146,7 @@ function NodeCard({ grip, node, selected, select, commands, kind, label, summary
       {!folded && <div className={styles.inline} data-node-summary={node.id} title={summary}>
         {["JOIN", "SOURCE_CHECK", "JOINT_TEST", "EXECUTION_ORIGIN"].includes(node.kind)
           ? <span>{node.kind === "JOIN" ? summary : t(`use.${node.kind}`)}</span>
-          : <ParametersForm inline t={t} node={node} disabled={!commands} change={change} pipelines={pipelines} />}
+          : <CardParameters inline t={t} node={node} disabled={!commands} change={change} pipelines={pipelines} />}
       </div>}
     </> : <span className={styles.summary} title={summary} data-node-summary={node.id}>{summary}</span>}
     {(commands || inline) && <div className={styles.nodeTools}>
@@ -166,9 +167,9 @@ function move<T>(list: T[], from: number, to: number) {
   return next;
 }
 
-export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, leave, templates, layoutKey }: {
+export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, leave, templates }: {
   graph: WorkflowGraph; editable: boolean; onChange(graph: WorkflowGraph): void; pipelines: ResourceChoice[];
-  busy: boolean; leave(): void; templates?: () => void; layoutKey?: string;
+  busy: boolean; leave(): void; templates?: () => void;
 }) {
   const t = useTranslations("WorkflowModels");
   const choices = useMemo(() => pipelineChoices(pipelines), [pipelines]);
@@ -184,57 +185,70 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
   const [list, toggle] = useState(false);
   const [inspecting, inspect] = useState(false);
   const camera = useRef<Camera>(undefined);
-  // Remember only coordinates for a verified saved version. Unsaved changes
-  // cannot overwrite the previous layout before a successful SAVE.
-  const [placements, setPlacements] = useState(() => readPlacements(layoutKey));
-  useEffect(() => {
-    if (editable && layoutKey) rememberPlacements(layoutKey, placements);
-  }, [editable, layoutKey, placements]);
-  function forget(...keys: string[]) {
-    setPlacements(before => {
-      const next = new Map(before);
-      for (const key of keys) next.delete(key);
-      return next;
-    });
+  // Only explicit positions are shared. Unplaced elements follow the normal
+  // column layout. Pan, zoom and an in-progress resize stay local to the viewer.
+  const placements = useMemo(() => {
+    const result = new Map<string, Point>();
+    for (const s of stages) if (s.layout?.position) result.set("stage-" + s.id, s.layout.position);
+    for (const n of nodes) if (n.layout?.position) result.set("job-" + n.id, n.layout.position);
+    return result;
+  }, [stages, nodes]);
+  function changeLayout(key: string, change: (prior: WorkflowLayout) => WorkflowLayout) {
+    if (!editable) return;
+    const apply = <T extends Stage>(item: T) => withLayout(item, change(item.layout ?? {}));
+    if (key.startsWith("stage-")) onChange({ stages: stages.map(s => "stage-" + s.id === key ? apply(s) : s), nodes });
+    else onChange({ stages, nodes: nodes.map(n => "job-" + n.id === key ? apply(n) : n) });
   }
-  function changeStage(id: string, target: string) {
-    cancelLink();
-    const next = relocateNode(graph, id, target);
-    if (!next) return announce("dropConflict");
-    forget("job-" + id);
-    onChange(next);
-    select({ stage: target, node: id });
-  }
-  function place(key: string, point: Point, target?: string) {
-    if (target) return changeStage(key.slice(4), target);
-    cancelLink();
-    setPlacements(before => new Map(before).set(key, point));
-  }
-  const [sizes, setSizes] = useState(() => new Map<string, Size>());
-  function size(key: string, value?: Size) {
-    setSizes(old => {
-      const next = new Map(old);
-      if (value) next.set(key, value);
-      else next.delete(key);
-      return next;
-    });
-  }
-  function grip(id: string, label: string, stage: boolean) {
-    if (grouped || !editable) return;
-    const key = (stage ? "stage-" : "job-") + id;
-    return <ResizeGrip stage={stage ? id : undefined} node={stage ? undefined : id}
-      label={t(stage ? "resizeStage" : "resizeNode") + " · " + label}
-      hint={t("resizeHint")} value={sizes.get(key)} change={value => size(key, value)} />;
-  }
-  const [width, resize] = useState(0);
-  const surface = useRef<HTMLDivElement>(null);
-  const layout = useRef<HTMLDivElement>(null);
-  const name = useRef<HTMLInputElement>(null);
   const [link, start] = useState<string>();
   const [notice, announce] = useState<LinkMessage>();
   const source = editable ? nodes.find(n => n.id === link) : undefined;
   const drag = useRef<{ id: number; node: WorkflowNode; x: number; y: number; moved: boolean }>(undefined);
   const wire = useRef<SVGPathElement>(null);
+  function cancelLink() {
+    drag.current = undefined;
+    wire.current?.removeAttribute("d");
+    start(undefined);
+    announce(undefined);
+  }
+  function changeStage(id: string, target: string) {
+    cancelLink();
+    const next = relocateNode(graph, id, target);
+    if (!next) return announce("dropConflict");
+    onChange(next);
+    select({ stage: target, node: id });
+  }
+  function place(key: string, point: Point, target?: string) {
+    if (target) return changeStage(key.slice(4), target);
+    if (link || notice || drag.current) cancelLink();
+    const offset = (n: number) => Math.max(-maxOffset, Math.min(maxOffset, Math.round(n)));
+    changeLayout(key, layout => ({ ...layout, position: { x: offset(point.x), y: offset(point.y) } }));
+  }
+  const [resizing, previewSize] = useState<{ key: string; size?: Size }>();
+  function requested(key: string, layout?: WorkflowLayout) {
+    if (resizing?.key === key) return resizing.size;
+    if (layout?.width || layout?.height) return { width: layout.width ?? 0, height: layout.height ?? 0 };
+  }
+  function size(key: string, value?: Size, preview?: boolean) {
+    const extent = (n: number) => Math.max(0, Math.min(maxExtent, Math.round(n)));
+    const width = extent(value?.width ?? 0), height = extent(value?.height ?? 0);
+    if (preview) return previewSize({ key, size: { width, height } });
+    previewSize(undefined);
+    changeLayout(key, ({ position }) => ({
+      ...(position && { position }), ...(width && { width }), ...(height && { height })
+    }));
+  }
+  function grip(item: Stage, label: string, stage: boolean) {
+    if (grouped || !editable) return;
+    const { id } = item;
+    const key = (stage ? "stage-" : "job-") + id;
+    return <ResizeGrip stage={stage ? id : undefined} node={stage ? undefined : id}
+      label={t(stage ? "resizeStage" : "resizeNode") + " · " + label}
+      hint={t("resizeHint")} value={requested(key, item.layout)} change={(value, preview) => size(key, value, preview)} />;
+  }
+  const [width, resize] = useState(0);
+  const surface = useRef<HTMLDivElement>(null);
+  const layout = useRef<HTMLDivElement>(null);
+  const name = useRef<HTMLInputElement>(null);
   const dropClick = useRef(false);
   const focus = useRef(false);
   const focusName = (next: Selection) => { focus.current = true; inspect(true); select(next); };
@@ -288,12 +302,11 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     cancelLink();
     onChange({ stages, nodes: nodes.map(n => n.id === node.id ? node : n) });
   }
-  function cancelLink() {
-    drag.current = undefined;
-    wire.current?.removeAttribute("d");
-    start(undefined);
-    announce(undefined);
-  }
+  // An unchanged card can keep its controls when another item moves. Dispatch
+  // edits against the latest graph so they never restore an earlier layout.
+  const updateRef = useRef(update);
+  useLayoutEffect(() => { updateRef.current = update; });
+  const changeParameter = useCallback((node: WorkflowNode) => updateRef.current(node), []);
   function connect(from: WorkflowNode | undefined, to: WorkflowNode) {
     cancelLink();
     if (!from) return announce("fromOutput");
@@ -354,14 +367,12 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
   function duplicate(node: WorkflowNode) {
     cancelLink();
     const copy = { ...node, id: nextId("n", nodes), name: Array.from(node.name).slice(0, 53).join("") + " · " + t("duplicateName") };
-    onChange({ stages, nodes: [...nodes, copy] });
+    onChange({ stages, nodes: [...nodes, autoPosition(copy)] });
     focusName({ stage: copy.stageId, node: copy.id });
   }
   function erase(node: WorkflowNode) {
     cancelLink();
     remove(undefined);
-    size("job-" + node.id);
-    forget("job-" + node.id);
     onChange({ stages, nodes: nodes.filter(n => n !== node).map(n => ({ ...n, needs: n.needs.filter(id => id !== node.id) })) });
     focusName({ stage: node.stageId });
   }
@@ -413,7 +424,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
         <strong>{!grouped && stage.name && step !== stage.name && <>{step} · </>}{stage.name || step}</strong></Button>
       {editable && <Button iconOnly variant="ghost" size="small" data-add-node={stage.id} disabled={full}
         aria-label={t("newNode") + " · " + stage.name} title={t("newNode")} onClick={() => showLibrary({ stage: stage.id })}><Plus /></Button>}
-      {grip(stage.id, stage.name || step, true)}
+      {grip(stage, stage.name || step, true)}
     </div>;
   }
   const label = (n: WorkflowNode) => n.name + (nodes.some(other => other.id !== n.id && other.name === n.name) ? " · " + n.id : "");
@@ -441,12 +452,12 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
       text(t("stageStep", { index: i + 1 }) + " · " + s.name, 14) + 28,
       ...stageNodes.map(n => cardWidth(n, text))
     );
-    return { name: s.name, stageId: s.id, measure, requested: sizes.get("stage-" + s.id), heading: heading(s, i), jobs: stageNodes.map(n => ({
-      requested: sizes.get("job-" + n.id), twoRows: n.kind === "PIPELINE",
+    return { name: s.name, stageId: s.id, measure, requested: requested("stage-" + s.id, s.layout), heading: heading(s, i), jobs: stageNodes.map(n => ({
+      requested: requested("job-" + n.id, n.layout), twoRows: n.kind === "PIPELINE",
       id: "job-" + n.id, state: "defined", after: n.needs.map(id => "job-" + id),
       wire: "var(--wire-" + portType[n.kind] + ")",
-      content: <NodeCard grip={grip(n.id, label(n), false)} node={n} selected={menuNode ? menuNode === n : (grouped || inspecting) && selected === n} kind={t(`kind.${n.kind}`)} label={label(n)} summary={summary(n)}
-        t={t} inline={!grouped} pipelines={choices} change={update} incoming={n.needs.length ? portType[nodes.find(p => p.id === n.needs[0])!.kind] : undefined}
+      content: <NodeCard grip={grip(n, label(n), false)} node={n} selected={menuNode ? menuNode === n : (grouped || inspecting) && selected === n} kind={t(`kind.${n.kind}`)} label={label(n)} summary={summary(n)}
+        t={t} inline={!grouped} pipelines={choices} change={changeParameter} incoming={n.needs.length ? portType[nodes.find(p => p.id === n.needs[0])!.kind] : undefined}
         membership={placements.has("job-" + n.id) ? s.name : undefined}
         select={() => focusName({ stage: s.id, node: n.id })} commands={editable ? commands(n, i) : undefined} />
     })) };
@@ -532,7 +543,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
             <Suspense fallback={<Spinner />}><Diagram key={topology} graphLabel={t("canvas")} columns={columns}
               modeling={camera} placements={placements} panHint={t(editable ? "dragHint" : "hand")}
               stageDrag={editable ? { allowed, place, arrangeLabel: t("arrange"),
-                arrange() { cancelLink(); setPlacements(new Map()); } } : undefined}
+                arrange() { cancelLink(); onChange({ stages: stages.map(autoPosition), nodes: nodes.map(autoPosition) }); } } : undefined}
               directTo={inspecting && selected ? "job-" + selected.id : undefined}
               detailed dense={false} hidden={false} /></Suspense>
           </div>
@@ -553,13 +564,11 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
             {([-1, 1] as const).map(by => {
               const next = stages[index + by] && move(stages, index, index + by);
               return <Button key={by} size="small" variant="secondary" disabled={!next || !canReorder(graph, next)}
-                onClick={() => { if (next) { setPlacements(new Map()); onChange({ stages: next, nodes }); } }}>
+                onClick={() => { if (next) onChange({ stages: next.map(autoPosition), nodes: nodes.map(autoPosition) }); }}>
                 {by < 0 ? <ArrowLeft /> : <ArrowRight />}{t(by < 0 ? "earlier" : "later")}</Button>;
             })}
             <Button size="small" variant="ghost" iconOnly disabled={!!siblings.length || stages.length <= 1}
               title={t("deleteStage")} aria-label={t("deleteStage")} onClick={() => {
-                size("stage-" + current.id);
-                forget("stage-" + current.id);
                 const next = stages.filter(s => s !== current);
                 onChange({ stages: next, nodes });
                 focusName({ stage: next[Math.max(0, index - 1)]!.id });
@@ -575,7 +584,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
             change={value => {
               const kind = value as NodeKind;
               const { id, needs, stageId, kindVersion } = selected;
-              update({ id, needs, stageId, kindVersion, ...defaultParameters(kind),
+              update({ id, needs, stageId, kindVersion, ...(selected.layout && { layout: selected.layout }), ...defaultParameters(kind),
                 name: selected.name === t(`kind.${selected.kind}`) ? t(`kind.${kind}`) : selected.name });
             }} />
           <small>{t(`use.${selected.kind}`)}<br />{t(`inputs.${selected.kind}`)} → {t(`outputs.${selected.kind}`)}</small>
@@ -603,8 +612,8 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
               return <Button size="small" iconOnly variant="ghost" key={by} disabled={!other}
                 aria-label={t(by < 0 ? "moveUp" : "moveDown")} onClick={() => {
                   if (!other) return;
-                  forget("job-" + selected.id, "job-" + other.id);
-                  onChange({ stages, nodes: move(nodes, nodes.indexOf(selected), nodes.indexOf(other)) });
+                  onChange({ stages, nodes: move(nodes, nodes.indexOf(selected), nodes.indexOf(other))
+                    .map(n => n === selected || n === other ? autoPosition(n) : n) });
                 }}>
                 {by < 0 ? <ArrowUp /> : <ArrowDown />}</Button>;
             })}

@@ -27,8 +27,10 @@ export type Parameters =
   | { kind: "JIRA_TRANSITION"; targetStatus: string }
   | { kind: "SHADOW_BRANCH"; base: "TARGET" | "SOURCE" }
   | { kind: "SOURCE_CHECK" | "EXECUTION_ORIGIN" | "JOINT_TEST" | "JOIN" };
-export type WorkflowNode = { id: string; stageId: string; kindVersion: 1; name: string; needs: string[] } & Parameters;
-export type WorkflowGraph = { stages: { id: string; name: string }[]; nodes: WorkflowNode[] };
+export type WorkflowLayout = { position?: { x: number; y: number }; width?: number; height?: number };
+type WorkflowElement = { id: string; name: string; layout?: WorkflowLayout };
+export type WorkflowNode = WorkflowElement & { stageId: string; kindVersion: 1; needs: string[] } & Parameters;
+export type WorkflowGraph = { stages: WorkflowElement[]; nodes: WorkflowNode[] };
 export type Definition = { name: string; subject: Subject; graph: WorkflowGraph };
 
 const identifier = (value: string) => typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(value);
@@ -54,8 +56,34 @@ export function nextId(prefix: "s" | "n", rows: { id: string }[]) {
   return prefix + i;
 }
 
+export const maxExtent = 16384;
+export const maxOffset = 100000;
+function validLayout(layout?: WorkflowLayout) {
+  if (layout === undefined) return true;
+  if (!layout || typeof layout !== "object" || !Object.keys(layout).length) return false;
+  return Object.entries(layout).every(([key, v]) => {
+    if (key === "width" || key === "height") return typeof v === "number" && validCount(v, maxExtent);
+    return key === "position" && v && typeof v === "object" && Object.keys(v).length === 2 &&
+      [v.x, v.y].every(n => Number.isSafeInteger(n) && Math.abs(n) <= maxOffset);
+  });
+}
+
+export function withLayout<T extends WorkflowElement>(item: T, layout: WorkflowLayout): T {
+  const next = { ...item };
+  if (layout.position || layout.width || layout.height) next.layout = layout;
+  else delete next.layout;
+  return next;
+}
+
+export function autoPosition<T extends WorkflowElement>(item: T): T {
+  if (!item.layout?.position) return item;
+  const layout = { ...item.layout };
+  delete layout.position;
+  return withLayout(item, layout);
+}
+
 function validParameters(node: WorkflowNode) {
-  const fields = Object.keys(node).length;
+  const fields = Object.keys(node).length - Number(node.layout !== undefined);
   switch (node.kind) {
     case "PIPELINE":
       return (node.mode === "OBSERVE" || node.mode === "INVOKE") &&
@@ -79,7 +107,8 @@ export function draftIssue(graph: WorkflowGraph) {
   const stages = new Map<string, number>();
   const names = new Set<string>();
   for (const [i, stage] of graph.stages.entries()) {
-    if (!stage || Object.keys(stage).length !== 2 || !identifier(stage.id) || stages.has(stage.id)) return "invalid";
+    if (!stage || Object.keys(stage).length !== (stage.layout === undefined ? 2 : 3) ||
+        !validLayout(stage.layout) || !identifier(stage.id) || stages.has(stage.id)) return "invalid";
     if (!validName(stage.name)) return "names";
     if (names.has(stage.name)) return "stageUnique";
     stages.set(stage.id, i);
@@ -90,7 +119,7 @@ export function draftIssue(graph: WorkflowGraph) {
   for (const node of graph.nodes) {
     if (!node || !identifier(node.id) || positions.has(node.id) || node.kindVersion !== 1 || !stages.has(node.stageId)) return "invalid";
     if (!validName(node.name)) return "names";
-    if (!validParameters(node)) return "parameters";
+    if (!validLayout(node.layout) || !validParameters(node)) return "parameters";
     if (!Array.isArray(node.needs) || node.needs.length > 8 || new Set(node.needs).size !== node.needs.length) return "dependencies";
     positions.set(node.id, stages.get(node.stageId)!);
     total += node.needs.length;
@@ -113,14 +142,19 @@ export function connectionIssue({ stages, nodes }: WorkflowGraph, from: Workflow
   if (to.needs.length >= 8 || nodes.reduce((sum, n) => sum + n.needs.length, 0) >= 128) return "edgeLimit";
 }
 
+function sameLayout(a?: WorkflowLayout, b?: WorkflowLayout) {
+  return a?.position?.x === b?.position?.x && a?.position?.y === b?.position?.y &&
+    a?.width === b?.width && a?.height === b?.height;
+}
+
 export function sameDefinition(a: WorkflowGraph, b: WorkflowGraph) {
   return a.stages.length === b.stages.length && a.nodes.length === b.nodes.length &&
-    a.stages.every((s, i) => s.id === b.stages[i]?.id && s.name === b.stages[i]?.name) &&
+    a.stages.every((s, i) => s.id === b.stages[i]?.id && s.name === b.stages[i]?.name && sameLayout(s.layout, b.stages[i]?.layout)) &&
     a.nodes.every((node, i) => {
       const other = b.nodes[i]!;
       return Object.keys(node).length === Object.keys(other).length && Object.entries(node).every(([key, value]) =>
         key === "needs" ? node.needs.length === other.needs.length && node.needs.every((id, j) => id === other.needs[j])
-          : value === other[key as keyof WorkflowNode]);
+          : key === "layout" ? sameLayout(node.layout, other.layout) : value === other[key as keyof WorkflowNode]);
     });
 }
 
@@ -167,6 +201,6 @@ export function canReorder(graph: WorkflowGraph, stages: WorkflowGraph["stages"]
 // The inspector and canvas apply exactly the same rule to both ends of every edge.
 export function relocateNode(graph: WorkflowGraph, id: string, stageId: string) {
   if (!graph.stages.some(s => s.id === stageId) || !graph.nodes.some(n => n.id === id)) return;
-  const next = { stages: graph.stages, nodes: graph.nodes.map(n => n.id === id ? { ...n, stageId } : n) };
+  const next = { stages: graph.stages, nodes: graph.nodes.map(n => n.id === id ? autoPosition({ ...n, stageId }) : n) };
   return canReorder(next, next.stages) ? next : undefined;
 }

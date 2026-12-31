@@ -171,33 +171,6 @@ export function placement(layout: WorkflowJSON, id: string, delta: Point) {
   return { x: left + delta.x - origin.x + parent.data!.width / 2, y: y + delta.y - origin.y };
 }
 
-// Never serialize an SDK graph, workflow parameters, or authorization data.
-// Positions in the browser are only preferences for an independently read model.
-export function readPlacements(key?: string): Placements {
-  const result = new Map<string, Point>();
-  if (key) try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw || raw.length > 10000) return result;
-    const saved: unknown = JSON.parse(raw);
-    if (!Array.isArray(saved) || saved.length > 60) return result;
-    for (const entry of saved) {
-      if (!Array.isArray(entry)) continue;
-      const [id, x, y] = entry;
-      if (typeof id === "string" && /^(stage|job)-[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(id) &&
-        Number.isFinite(x) && Number.isFinite(y) && Math.max(Math.abs(x), Math.abs(y)) <= 100000) result.set(id, { x, y });
-    }
-  } catch { /* Storage is optional. */ }
-  return result;
-}
-
-export function rememberPlacements(key: string, positions: Placements) {
-  try {
-    if (positions.size) window.localStorage.setItem(key, JSON.stringify([...positions].map(([id, p]) => [id, p.x, p.y])));
-    else window.localStorage.removeItem(key);
-  } catch { /* Private browsing and quota failures must not block editing. */ }
-}
-
-
 // Reserve space in screen pixels for the floating toolbar and zoom controls.
 // The SDK clamps zoom after centering, so its floor must admit this exact scale.
 export function modelingFit(bounds: Size, viewport: Size) {
