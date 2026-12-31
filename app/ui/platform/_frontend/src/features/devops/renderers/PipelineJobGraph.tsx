@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Minus, Plus, Scan } from "lucide-react";
+import { LayoutGrid, Minus, Plus, Scan } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, ProtectWheelArea, Rectangle, WorkflowNodeRenderer, useClientContext,
   usePlaygroundTools, type IPoint, type WorkflowLineEntity, type WorkflowLineRenderContribution,
@@ -10,19 +10,21 @@ import { EditorRenderer, FlowRendererKey, FreeLayoutEditorProvider, ProtectWheel
 import { LINE_PADDING } from "@flowgram.ai/free-lines-plugin";
 import "@flowgram.ai/free-layout-editor/index.css";
 import { Button } from "@ui/xiak";
-import { jobLayout, modelFrame, modelingBounds, modelingFit, type JobDependency, type JobLane, type Size } from "./jobLayout";
+import { jobLayout, modelFrame, modelingBounds, modelingFit, type JobDependency, type JobLane, type Placements, type Size } from "./jobLayout";
+import { useStageDrag, type StageDrag } from "./useStageDrag";
 import styles from "./PipelineRun.module.css";
 
 type Job = JobDependency & { state: string; content: ReactNode; wire?: string; twoRows?: boolean; requested?: Size; frame?: Size };
 export type TextWidth = (text: string, size?: number) => number;
 type Column = {
-  name: string; heading?: ReactNode; jobs: Job[];
+  name: string; stageId?: string; heading?: ReactNode; jobs: Job[];
   measure?(text: TextWidth): number; requested?: Size; frame?: ReturnType<typeof modelFrame>;
 };
 export type Camera = { scrollX: number; scrollY: number; zoom: number };
 type Diagram = {
   columns: Column[]; dense: boolean; hidden: boolean; detailed?: boolean; directTo?: string; graphLabel?: string;
   modeling?: RefObject<Camera | undefined>; panHint?: string;
+  placements?: Placements; stageDrag?: StageDrag;
 };
 type GraphProps = Diagram & { labels: { graph: string; zoom: string; out: string; reset: string; in: string; fit: string } };
 type View = GraphProps & { byId: Map<string, Job> };
@@ -136,10 +138,12 @@ function JobCanvas({ fitted, bounds, layout }: {
   fitted: boolean; bounds?: Rectangle; layout?: ReturnType<typeof jobLayout>;
 }) {
   const ctx = useClientContext();
-  const { byId, hidden, labels, directTo, modeling, panHint } = useContext(Graph)!;
+  const { byId, hidden, labels, directTo, modeling, panHint, stageDrag } = useContext(Graph)!;
   const { zoom, zoomin, zoomout } = usePlaygroundTools({ minZoom: .45, maxZoom: 1.6 });
   const [active, focus] = useState("");
   const graph = useRef<HTMLDivElement>(null);
+  const { start, nudge, moving, swallow: swallowRef } = useStageDrag(graph, layout, stageDrag);
+  const arranging = useRef(false);
   const instructions = useId();
   const grab = useRef<{ id: number; left: number; top: number }>(undefined);
   const pan = useCallback((dx: number, dy: number) => {
@@ -158,7 +162,7 @@ function JobCanvas({ fitted, bounds, layout }: {
   // Move the live entities, keeping folded cards, input focus and the current
   // camera. Replacing the graph here would discard all three on every rename.
   useLayoutEffect(() => {
-    if (!layout || !fitted) return;
+    if (!layout || !fitted || moving.current) return;
     for (const { id, meta } of layout.nodes) {
       const node = ctx.document.getNode(id);
       if (node && meta?.position && (node.transform.position.x !== meta.position.x ||
@@ -174,7 +178,7 @@ function JobCanvas({ fitted, bounds, layout }: {
         line.fireRender();
       }
     }
-  }, [ctx, layout, fitted]);
+  }, [ctx, layout, fitted, moving]);
   useLayoutEffect(() => {
     if (!modeling || !directTo || !fitted) return;
     const item = graph.current?.querySelector('[data-job="' + directTo + '"]');
@@ -195,13 +199,18 @@ function JobCanvas({ fitted, bounds, layout }: {
     const resize = ctx.playground.onResize(() => { void ctx.tools.fitView(false); });
     return () => resize.dispose();
   }, [ctx, modeling, fitted]);
-  function fit() {
+  const fit = useCallback(() => {
     if (!bounds) return void ctx.tools.fitView(false);
     const config = ctx.playground.config;
     const { zoom, minZoom } = modelingFit(bounds, config.getViewport(false));
     config.updateConfig({ minZoom });
     void config.scrollToView({ bounds, zoom, scrollToCenter: true, easing: false });
-  }
+  }, [bounds, ctx]);
+  useLayoutEffect(() => {
+    if (!arranging.current) return;
+    arranging.current = false;
+    fit();
+  }, [fit]);
   useLayoutEffect(() => {
     const path = active && !directTo ? trace([...byId.values()], active) : null;
     function mark() {
@@ -234,11 +243,21 @@ function JobCanvas({ fitted, bounds, layout }: {
   }
   return <div ref={graph} className={styles.graph} role="region" aria-label={labels.graph} aria-busy={!fitted} data-job-diagram={hidden ? undefined : ""}
     tabIndex={modeling ? 0 : undefined} aria-describedby={panHint ? instructions : undefined}
+    onDragStartCapture={modeling ? e => {
+      // The SDK's default HTML draggable wraps everything, including fields.
+      // Only the two title handles below may initiate a node drag.
+      if (!(e.target as Element).closest("input,textarea")) e.preventDefault();
+      e.stopPropagation();
+    } : undefined}
+    onClickCapture={modeling ? e => {
+      if (swallowRef.current && e.detail) { e.stopPropagation(); swallowRef.current = false; }
+    } : undefined}
     onFocusCapture={modeling ? e => {
       const item = e.target.closest("[data-job],[data-stage-header]");
       if (item && e.target.matches(":focus-visible")) reveal(item);
     } : undefined}
     onPointerDownCapture={modeling ? e => {
+      if (start(e)) return;
       // React menu portals bubble through this component even though they are outside the canvas.
       if (!e.isPrimary || e.button !== 0 || !e.currentTarget.contains(e.target as Node) ||
           (e.target as Element).closest("button,input,select,label,[data-job],[data-stage-header]")) return;
@@ -256,6 +275,7 @@ function JobCanvas({ fitted, bounds, layout }: {
     } : undefined}
     onLostPointerCapture={modeling ? () => { grab.current = undefined; } : undefined}
     onKeyDownCapture={modeling ? e => {
+      nudge(e);
       if (e.target !== e.currentTarget) return;
       const step = { ArrowUp: [0, -100], ArrowDown: [0, 100], ArrowLeft: [-120, 0], ArrowRight: [120, 0] }[e.key];
       if (!step) return;
@@ -274,6 +294,8 @@ function JobCanvas({ fitted, bounds, layout }: {
       </Button>
       <Button variant="ghost" size="small" aria-label={labels.in} disabled={zoom >= 1.6} onClick={() => zoomin(false)}><Plus /></Button>
       <Button variant="ghost" size="small" aria-label={labels.fit} title={labels.fit} onClick={fit}><Scan /></Button>
+      {stageDrag && <Button variant="ghost" size="small" data-action="arrange-model" title={stageDrag.arrangeLabel}
+        aria-label={stageDrag.arrangeLabel} onClick={() => { arranging.current = true; stageDrag.arrange(); }}><LayoutGrid /></Button>}
     </div>
   </div>;
 }
@@ -286,7 +308,8 @@ function RunCanvas(props: GraphProps) {
   const [fitted, setFitted] = useState(false);
   const byId = new Map(props.columns.flatMap(c => c.jobs).map(job => [job.id, job]));
   return <Graph.Provider value={{ ...props, byId }}>
-    <FreeLayoutEditorProvider initialData={initialData} readonly playground={{ autoFocus: false, autoResize: !props.modeling }}
+    <FreeLayoutEditorProvider initialData={initialData} readonly enableReadonlyNodeDragging={!!props.modeling}
+      playground={{ autoFocus: false, autoResize: !props.modeling }}
       background={false} nodeEngine={{ enable: false }} scroll={{ disableScrollBar: true }}
       nodeRegistries={registry}
       materials={{ renderDefaultNode: GraphNode, components: { [FlowRendererKey.ARROW_RENDERER]: JobArrow } }}
@@ -305,9 +328,14 @@ function RunCanvas(props: GraphProps) {
           const config = ctx.playground.config;
           const view = config.getViewport(false);
           // Editing starts at 1:1, aligned to the first stage. Preserve pan across topology edits.
+          // Restoring a displaced first stage must not move the camera by the
+          // same amount and make the user's saved placement appear to vanish.
+          const base = props.placements?.size ?
+            modelingBounds(jobLayout({ ...props, modeling: true, placements: undefined })) :
+            { left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height };
           await config.scroll(props.modeling.current ?? {
-            zoom: 1, scrollX: bounds.x - Math.max(28, (view.width - bounds.width) / 2),
-            scrollY: bounds.y - Math.max(72, (view.height - bounds.height) / 2)
+            zoom: 1, scrollX: base.left - Math.max(28, (view.width - base.width) / 2),
+            scrollY: base.top - Math.max(72, (view.height - base.height) / 2)
           }, false);
         } else await ctx.tools.fitView(false);
         setFitted(true);

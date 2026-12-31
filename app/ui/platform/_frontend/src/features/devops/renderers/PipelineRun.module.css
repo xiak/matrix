@@ -381,6 +381,16 @@
 .diagram[data-modeling=true] .graph:has(> :active) .world { cursor: grabbing; }
 .diagram[data-modeling=true] .zoom { left: auto; right: 12px; bottom: 12px; }
 .diagram[data-modeling=true] .world { animation: none; }
+.diagram[data-modeling=true] [data-moving] .world,
+.diagram[data-modeling=true] [data-moving] .world * { cursor: grabbing; }
+.diagram[data-modeling=true] [data-moving] :global(.gedit-flow-activity-node):has(> .jobFrame[data-node-selected=true]) {
+  /* The SDK assigns a distinct inline stacking order to every card. */
+  z-index: 1000 !important;
+}
+.diagram[data-modeling=true] [data-moving] .jobFrame[data-node-selected=true] [data-job] {
+  outline: 2px solid var(--xiak-color-accent-text);
+  opacity: .92;
+}
 .diagram[data-detailed=true] .jobFrame [data-run-node] { width: 100%; height: 100%; padding: 6px 12px; }
 .root .job {
   width: 100%;

@@ -163,3 +163,10 @@ export function canReorder(graph: WorkflowGraph, stages: WorkflowGraph["stages"]
   const index = new Map(graph.nodes.map(n => [n.id, stage.get(n.stageId)!]));
   return graph.nodes.every(n => n.needs.every(id => index.get(id)! < index.get(n.id)!));
 }
+
+// The inspector and canvas apply exactly the same rule to both ends of every edge.
+export function relocateNode(graph: WorkflowGraph, id: string, stageId: string) {
+  if (!graph.stages.some(s => s.id === stageId) || !graph.nodes.some(n => n.id === id)) return;
+  const next = { stages: graph.stages, nodes: graph.nodes.map(n => n.id === id ? { ...n, stageId } : n) };
+  return canReorder(next, next.stages) ? next : undefined;
+}

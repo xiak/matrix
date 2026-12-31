@@ -16,7 +16,7 @@ import { ModelChoice } from "./WorkflowNodes";
 import styles from "./WorkflowModels.module.css";
 
 type Props = {
-  project: ResourceChoice; credential: string; tenant: string; routes: DeliveryRoutes; salesClosed: boolean;
+  project: ResourceChoice; credential: string; tenant: string; subjectId?: string; routes: DeliveryRoutes; salesClosed: boolean;
   pipelines: ResourceChoice[]; backLabel: string; onBack(): void; onJoint(): void; onExpired(): void;
 };
 type Selection = { latest: ModelSummary; revision: number };
@@ -24,7 +24,7 @@ type Prompt = "new" | "discard" | "activate" | "fromTemplate";
 type Failure = "invalid" | "changed" | "denied" | "uncertain";
 const icons = { blank: FilePlus2, daily: GitBranch, release: Layers, hotfix: FastForward };
 
-export default function WorkflowModels({ project, tenant, routes, credential, pipelines, salesClosed, onExpired, backLabel, onBack, onJoint }: Props) {
+export default function WorkflowModels({ project, tenant, subjectId, routes, credential, pipelines, salesClosed, onExpired, backLabel, onBack, onJoint }: Props) {
   const t = useTranslations("WorkflowModels");
   const c = useTranslations("Collection");
   const api = useMemo(() => workflowModels(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
@@ -215,6 +215,8 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
           </FormField.Group>
         </div>}
         <WorkflowEditor key={reload} graph={value.graph} editable={editable} busy={busy} leave={leave}
+          layoutKey={current && subjectId && !dirty ? "matrix.model.layout." +
+            JSON.stringify([tenant, subjectId, project.id, current.id, current.version, current.digest]) : undefined}
           templates={salesClosed ? undefined : () => ask("fromTemplate")}
           pipelines={pipelines} onChange={graph => edit({ name: value.name, subject: value.subject, graph })} />
         <div className={styles.notes} role="status">

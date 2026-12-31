@@ -4,8 +4,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEven
 import { useTranslations } from "next-intl";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, ChevronDown, ChevronRight, LayoutTemplate, Library, List, Network, Plus, Trash2, X } from "lucide-react";
 import { ActionMenu, Button, Checkbox, CreateButton, Dialog, FormField, Input, Spinner, type ActionMenuItem } from "@ui/xiak";
-import { canReorder, connectionIssue, defaultParameters, nextId, nodeCodes, nodeKinds, validName, type NodeKind, type WorkflowGraph, type WorkflowNode } from "../domain/workflowModel";
-import type { Size } from "./jobLayout";
+import { canReorder, connectionIssue, defaultParameters, nextId, nodeCodes, nodeKinds, relocateNode, validName, type NodeKind, type WorkflowGraph, type WorkflowNode } from "../domain/workflowModel";
+import { readPlacements, rememberPlacements, type Point, type Size } from "./jobLayout";
 import type { Camera, TextWidth } from "./PipelineJobGraph";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { ModelChoice, NodeActions, NodeIcon, NodeLibrary, ParametersForm, pipelineChoices, type CanvasPoint } from "./WorkflowNodes";
@@ -20,7 +20,7 @@ type Commands = {
   label: string; actions: ActionMenuItem[]; add(): void; full: boolean;
   input: string; output: string; linking: boolean; eligible?: boolean; begin(): void; connect(): void;
 };
-type LinkMessage = ReturnType<typeof connectionIssue> | "fromOutput" | "edgeAdded" | "size";
+type LinkMessage = ReturnType<typeof connectionIssue> | "fromOutput" | "edgeAdded" | "size" | "dropConflict";
 
 function contextKey(event: KeyboardEvent) {
   return event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
@@ -112,13 +112,15 @@ function ResizeGrip({ stage, node, label, hint, value, change }: {
   </Button>;
 }
 
-function NodeCard({ grip, node, selected, select, commands, kind, label, summary, t, inline, pipelines, change, incoming }: {
+function NodeCard({ grip, node, selected, select, commands, kind, label, summary, t, inline, pipelines, change, incoming, membership }: {
   grip?: ReactNode; node: WorkflowNode; selected: boolean; select(): void; commands?: Commands; kind: string; label: string; summary: string;
   t: ReturnType<typeof useTranslations<"WorkflowModels">>; inline: boolean; pipelines: ReturnType<typeof pipelineChoices>;
-  change(node: WorkflowNode): void; incoming?: string;
+  change(node: WorkflowNode): void; incoming?: string; membership?: string;
 }) {
   const [folded, fold] = useState(false);
-  const number = <span className={styles.code} title={kind}><NodeIcon kind={node.kind} />{nodeCodes[node.kind]}</span>;
+  const number = <span className={styles.code} title={membership ? kind + " · " + membership : kind}>
+    <NodeIcon kind={node.kind} />{nodeCodes[node.kind]}{membership && <span className={styles.membership}>· {membership}</span>}
+  </span>;
   return <div className={styles.node} data-job={"job-" + node.id} data-selected={selected} data-folded={folded}>
     {commands && <>
       <Button variant="ghost" className={styles.port} title={commands.input} aria-label={commands.input}
@@ -164,9 +166,9 @@ function move<T>(list: T[], from: number, to: number) {
   return next;
 }
 
-export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, leave, templates }: {
+export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, leave, templates, layoutKey }: {
   graph: WorkflowGraph; editable: boolean; onChange(graph: WorkflowGraph): void; pipelines: ResourceChoice[];
-  busy: boolean; leave(): void; templates?: () => void;
+  busy: boolean; leave(): void; templates?: () => void; layoutKey?: string;
 }) {
   const t = useTranslations("WorkflowModels");
   const choices = useMemo(() => pipelineChoices(pipelines), [pipelines]);
@@ -182,7 +184,32 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
   const [list, toggle] = useState(false);
   const [inspecting, inspect] = useState(false);
   const camera = useRef<Camera>(undefined);
-  // Presentation belongs to the open editor. No version, command or dependency changes.
+  // Remember only coordinates for a verified saved version. Unsaved changes
+  // cannot overwrite the previous layout before a successful SAVE.
+  const [placements, setPlacements] = useState(() => readPlacements(layoutKey));
+  useEffect(() => {
+    if (editable && layoutKey) rememberPlacements(layoutKey, placements);
+  }, [editable, layoutKey, placements]);
+  function forget(...keys: string[]) {
+    setPlacements(before => {
+      const next = new Map(before);
+      for (const key of keys) next.delete(key);
+      return next;
+    });
+  }
+  function changeStage(id: string, target: string) {
+    cancelLink();
+    const next = relocateNode(graph, id, target);
+    if (!next) return announce("dropConflict");
+    forget("job-" + id);
+    onChange(next);
+    select({ stage: target, node: id });
+  }
+  function place(key: string, point: Point, target?: string) {
+    if (target) return changeStage(key.slice(4), target);
+    cancelLink();
+    setPlacements(before => new Map(before).set(key, point));
+  }
   const [sizes, setSizes] = useState(() => new Map<string, Size>());
   function size(key: string, value?: Size) {
     setSizes(old => {
@@ -334,6 +361,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     cancelLink();
     remove(undefined);
     size("job-" + node.id);
+    forget("job-" + node.id);
     onChange({ stages, nodes: nodes.filter(n => n !== node).map(n => ({ ...n, needs: n.needs.filter(id => id !== node.id) })) });
     focusName({ stage: node.stageId });
   }
@@ -413,17 +441,18 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
       text(t("stageStep", { index: i + 1 }) + " · " + s.name, 14) + 28,
       ...stageNodes.map(n => cardWidth(n, text))
     );
-    return { name: s.name, measure, requested: sizes.get("stage-" + s.id), heading: heading(s, i), jobs: stageNodes.map(n => ({
+    return { name: s.name, stageId: s.id, measure, requested: sizes.get("stage-" + s.id), heading: heading(s, i), jobs: stageNodes.map(n => ({
       requested: sizes.get("job-" + n.id), twoRows: n.kind === "PIPELINE",
       id: "job-" + n.id, state: "defined", after: n.needs.map(id => "job-" + id),
       wire: "var(--wire-" + portType[n.kind] + ")",
       content: <NodeCard grip={grip(n.id, label(n), false)} node={n} selected={menuNode ? menuNode === n : (grouped || inspecting) && selected === n} kind={t(`kind.${n.kind}`)} label={label(n)} summary={summary(n)}
         t={t} inline={!grouped} pipelines={choices} change={update} incoming={n.needs.length ? portType[nodes.find(p => p.id === n.needs[0])!.kind] : undefined}
+        membership={placements.has("job-" + n.id) ? s.name : undefined}
         select={() => focusName({ stage: s.id, node: n.id })} commands={editable ? commands(n, i) : undefined} />
     })) };
   });
   // The SDK takes initial topology once. Label and parameter edits keep the zoom and selection.
-  const topology = JSON.stringify(columns.map(c => c.jobs.map(j => [j.id, j.after])));
+  const topology = JSON.stringify([stages.map(s => s.id), nodes.map(n => [n.id, n.needs])]);
   function context(e: MouseEvent | KeyboardEvent) {
     const target = e.target as HTMLElement;
     if (!editable || !surface.current?.contains(target) || target.closest("input,textarea,select,[contenteditable],[role=combobox],[data-step-for]")) return;
@@ -442,9 +471,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
   }
   const prior = stages.slice(0, index);
   const siblings = nodes.filter(n => n.stageId === current.id);
-  const relocate = (target: Stage) => !selected || canReorder({
-    stages, nodes: nodes.map(n => n === selected ? { ...n, stageId: target.id } : n)
-  }, stages);
+  const allowed = (id: string, stage: string) => !!relocateNode(graph, id, stage);
   const destination = pending && (stages.find(s => s.id === pending.stage)?.name ?? stageAfter().name);
   const newNode = () => showLibrary({ stage: current.id });
   const tools = [
@@ -503,7 +530,10 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
         </section>)}</div> : <div className={styles.viewport}>
           <div className={run.root} data-columns={stages.length}>
             <Suspense fallback={<Spinner />}><Diagram key={topology} graphLabel={t("canvas")} columns={columns}
-              modeling={camera} panHint={t("hand")} directTo={inspecting && selected ? "job-" + selected.id : undefined}
+              modeling={camera} placements={placements} panHint={t(editable ? "dragHint" : "hand")}
+              stageDrag={editable ? { allowed, place, arrangeLabel: t("arrange"),
+                arrange() { cancelLink(); setPlacements(new Map()); } } : undefined}
+              directTo={inspecting && selected ? "job-" + selected.id : undefined}
               detailed dense={false} hidden={false} /></Suspense>
           </div>
         </div>}
@@ -523,12 +553,13 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
             {([-1, 1] as const).map(by => {
               const next = stages[index + by] && move(stages, index, index + by);
               return <Button key={by} size="small" variant="secondary" disabled={!next || !canReorder(graph, next)}
-                onClick={() => { if (next) onChange({ stages: next, nodes }); }}>
+                onClick={() => { if (next) { setPlacements(new Map()); onChange({ stages: next, nodes }); } }}>
                 {by < 0 ? <ArrowLeft /> : <ArrowRight />}{t(by < 0 ? "earlier" : "later")}</Button>;
             })}
             <Button size="small" variant="ghost" iconOnly disabled={!!siblings.length || stages.length <= 1}
               title={t("deleteStage")} aria-label={t("deleteStage")} onClick={() => {
                 size("stage-" + current.id);
+                forget("stage-" + current.id);
                 const next = stages.filter(s => s !== current);
                 onChange({ stages: next, nodes });
                 focusName({ stage: next[Math.max(0, index - 1)]!.id });
@@ -550,8 +581,8 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
           <small>{t(`use.${selected.kind}`)}<br />{t(`inputs.${selected.kind}`)} → {t(`outputs.${selected.kind}`)}</small>
           <ParametersForm t={t} node={selected} pipelines={choices} disabled={!editable} change={update} />
           <ModelChoice t={t} name="node-stage" label={t("stageName")} disabled={!editable} value={current.id}
-            options={stages.map((s, i) => ({ value: s.id, label: (i + 1) + " · " + s.name, disabled: !relocate(s) }))}
-            change={stageId => update({ ...selected, stageId })} />
+            options={stages.map((s, i) => ({ value: s.id, label: (i + 1) + " · " + s.name, disabled: !allowed(selected.id, s.id) }))}
+            change={stageId => changeStage(selected.id, stageId)} />
           {index > 0 && <fieldset className={styles.needs}>
             <legend>{t("needs")} · {selected.needs.length} / 8</legend>
             {prior.map(stage => {
@@ -571,8 +602,11 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
             {([-1, 1] as const).map(by => {
               const other = siblings[siblings.indexOf(selected) + by];
               return <Button size="small" iconOnly variant="ghost" key={by} disabled={!other}
-                aria-label={t(by < 0 ? "moveUp" : "moveDown")} onClick={() =>
-                  other && onChange({ stages, nodes: move(nodes, nodes.indexOf(selected), nodes.indexOf(other)) })}>
+                aria-label={t(by < 0 ? "moveUp" : "moveDown")} onClick={() => {
+                  if (!other) return;
+                  forget("job-" + selected.id, "job-" + other.id);
+                  onChange({ stages, nodes: move(nodes, nodes.indexOf(selected), nodes.indexOf(other)) });
+                }}>
                 {by < 0 ? <ArrowUp /> : <ArrowDown />}</Button>;
             })}
             <Button size="small" variant="ghost" onClick={() => remove(selected)}><Trash2 />{t("deleteNode")}</Button>

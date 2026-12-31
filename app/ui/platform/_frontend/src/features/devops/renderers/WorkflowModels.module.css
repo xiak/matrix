@@ -189,6 +189,7 @@
   border-radius: var(--xiak-radius-panel);
   background: var(--xiak-color-bg-panel);
 }
+.surface:has([data-moving]) .linkInfo { visibility: hidden; }
 .inspector {
   padding: 12px;
   gap: 10px;
@@ -253,6 +254,22 @@
 .viewport .stage > button:first-child { padding-inline-start: 20px; }
 .viewport .stage strong { font-size: 13px; font-weight: var(--xiak-font-weight-medium); }
 .stage > button:first-child { min-width: 0; flex: 1; justify-content: start; }
+.surface:has(.wire) .viewport :is([data-model-stage], [data-model-node]) {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.surface:has(.wire) .viewport :is([data-model-stage], [data-model-node]):active { cursor: grabbing; }
+.viewport .stage[data-drop] { --drop-color: var(--xiak-color-accent-text); }
+.viewport .stage[data-drop=reject] { --drop-color: var(--xiak-color-danger-text); }
+.viewport .stage[data-drop]::after {
+  inset-block-start: 0;
+  height: var(--model-height);
+  border-radius: 12px;
+  outline: 2px dashed var(--drop-color);
+  background: color-mix(in srgb, var(--drop-color) 13%, transparent);
+}
+.membership { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stage strong, .pick > span:last-child, .summary, .options .usage {
   overflow: hidden;
   text-overflow: ellipsis;

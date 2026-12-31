@@ -517,7 +517,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       }
       const models = messages.WorkflowModels;
       if (releasePage === "compose") return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <WorkflowModels key={project} project={selected} tenant={tenant} credential={credential} routes={routes}
+        <WorkflowModels key={project} project={selected} tenant={tenant} subjectId={subjectId} credential={credential} routes={routes}
           pipelines={pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
           onJoint={() => setReleasePage("joint")} onBack={backToParent} backLabel={backLabel} />
