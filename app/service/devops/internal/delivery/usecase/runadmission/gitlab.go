@@ -89,35 +89,14 @@ func loadGitLab(ctx context.Context, tx Transaction, scope devops.ResourceScope,
 // completions, even when the MR has closed. A new head does not complete an
 // older run. Only newly committed transitions are returned.
 func (u *Usecase) PollGitLabWorkflow(ctx context.Context, reader MergeRequestReader, w WorkflowSubscription) ([]domain.WorkflowInstance, error) {
-	if u == nil || ctx == nil || reader == nil || !w.Valid() || !devops.RepositoryMatchesSource(devops.GitLabAdapterID, devops.RepositoryBindingSpec{ExternalRepositoryID: w.Repository}) {
+	if u == nil || ctx == nil || reader == nil || w.IssueKey != "" || !w.Valid() || !devops.RepositoryMatchesSource(devops.GitLabAdapterID, devops.RepositoryBindingSpec{ExternalRepositoryID: w.Repository}) {
 		return nil, ErrInvalidArgument
 	}
 	obs, observeErr := u.observeBranch(ctx, reader, w)
-	var updates []domain.WorkflowInstance
-	for range MaximumQueuedRuns {
-		i, changed, err := u.consumeResult(ctx, w, obs)
-		if err != nil {
-			return updates, err
-		}
-		if !changed {
-			break
-		}
-		updates = append(updates, i)
-	}
-	if observeErr != nil || obs == nil || obs.fact.Change.Number == 0 {
-		return updates, observeErr
-	}
-	i, changed, err := u.acceptChange(ctx, w, *obs)
-	if err != nil {
-		return updates, err
-	}
-	if changed {
-		updates = append(updates, i)
-	}
-	return updates, nil
+	return u.driveWorkflow(ctx, w, obs, observeErr)
 }
 
-func (u *Usecase) observeBranch(ctx context.Context, reader MergeRequestReader, w WorkflowSubscription) (*changeObservation, error) {
+func (u *Usecase) observeBranch(ctx context.Context, reader MergeRequestReader, w WorkflowSubscription) (*workflowObservation, error) {
 	if u.config.SalesClosed {
 		return nil, ErrPreconditionFailed
 	}
@@ -148,9 +127,9 @@ func (u *Usecase) observeBranch(ctx context.Context, reader MergeRequestReader, 
 		return nil, ErrPreconditionFailed
 	}
 	if obs.Change == nil {
-		return &changeObservation{}, nil
+		return &workflowObservation{}, nil
 	}
-	return &changeObservation{version: c.Metadata.ResourceVersion, fact: domain.WorkflowChange{
+	return &workflowObservation{version: c.Metadata.ResourceVersion, fact: domain.WorkflowTrigger{
 		Scope: scope, Project: w.Project, Source: w.Source, Repository: w.Repository, Binding: b.Metadata.ID,
 		BindingDigest: b.ContentDigest, Branch: w.Branch, Target: spec.TrustedDefaultBranch, Change: *obs.Change}}, nil
 }

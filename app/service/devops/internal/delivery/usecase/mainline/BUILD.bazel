@@ -10,6 +10,7 @@ matrix_go_library(
         "executor.go",
         "fleet.go",
         "integration.go",
+        "jira.go",
         "ledger.go",
         "machines.go",
         "module_usage.go",

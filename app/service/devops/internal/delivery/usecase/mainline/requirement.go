@@ -269,6 +269,19 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 	if err := distinctDecisions(decisions); err != nil {
 		return empty, err
 	}
+	// Replay of a committed command is independent of today's Jira state.
+	if c != nil && prior.KeyDigest == "" && c.Jira != (domain.TicketRevision{}) {
+		if l.Jira == nil {
+			return empty, domain.ErrJiraDenied
+		}
+		issue, _, err := l.Jira.Issue(ctx, port.JiraPrincipal{Tenant: a.TenantID, Project: project, Member: a.Subject.ID}, c.Jira.Key, false)
+		if err != nil {
+			return empty, err
+		}
+		if !issue.Valid() || issue.Revision != c.Jira || c.Title != issue.Summary || issue.Description != "" && c.Design != issue.Description {
+			return empty, domain.ErrJiraChanged
+		}
+	}
 	var result RequirementRecord
 	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
 		current, e := tx.Requirement(ctx, id, version, hash)

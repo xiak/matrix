@@ -55,7 +55,8 @@ func NewHandler(content embed.FS) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ready", serveReadiness)
-	mux.HandleFunc("GET /console/gitlab-return/{$}", serveGitLabReturn)
+	mux.HandleFunc("GET /console/gitlab-return/{$}", serveOAuthReturn)
+	mux.HandleFunc("GET /console/jira-return/{$}", serveOAuthReturn)
 	mux.HandleFunc("GET /_matrix/bad-request.css", serveBadRequestStyle)
 	mux.HandleFunc("GET /", serveStatic(assets))
 	return securityHeaders(mux)
@@ -63,9 +64,9 @@ func NewHandler(content embed.FS) http.Handler {
 
 // Keep the redirect separate from application code and storage. The opener
 // listens only while the corresponding state is pending in this origin.
-func serveGitLabReturn(w http.ResponseWriter, r *http.Request) {
+func serveOAuthReturn(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet || r.ContentLength > 0 || len(r.TransferEncoding) > 0 || len(r.URL.RawQuery) > 4096 || r.URL.EscapedPath() != "/console/gitlab-return/" {
+	if r.Method != http.MethodGet || r.ContentLength > 0 || len(r.TransferEncoding) > 0 || len(r.URL.RawQuery) > 4096 || r.URL.EscapedPath() != "/console/gitlab-return/" && r.URL.EscapedPath() != "/console/jira-return/" {
 		writeProblem(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -77,7 +78,16 @@ func serveGitLabReturn(w http.ResponseWriter, r *http.Request) {
 const q = new URLSearchParams(location.search);
 history.replaceState(null, "", location.pathname);
 const state = q.get("state"), code = q.get("code");
-if (q.getAll("state").length !== 1 || !/^[a-f0-9]{64}$/.test(state || "") || !window.BroadcastChannel) return;
+if (q.getAll("state").length !== 1 || !/^[a-f0-9]{64}$/.test(state || "") || !window.BroadcastChannel) {
+  // A provider account switch can lose the original state. Never guess the
+  // pending request or pass an unbound code to a different tab.
+  document.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("return-title").textContent = "无法匹配授权请求";
+    document.getElementById("return-hint").textContent = "请先在 GitLab 中登录要连接的账号，再回到原来的 Matrix 标签页。如果仍在等待授权，请取消本次请求，重新发起连接。";
+    document.getElementById("return-en").textContent = "Sign in to the intended GitLab account first. Return to your original Matrix tab, cancel any pending request and start the connection again.";
+  });
+  return;
+}
 const accepted = !q.has("error") && q.getAll("code").length === 1 && /^[A-Za-z0-9_-]{20,256}$/.test(code || "");
 const channel = new BroadcastChannel("matrix.gitlab." + state);
 channel.postMessage({state, code: accepted ? code : ""});
@@ -88,10 +98,15 @@ channel.close();
 <section aria-labelledby="return-title">
 <p class="code">GitLab OAuth</p>
 <h1 id="return-title">返回 Matrix</h1>
-<p>请切回发起授权的标签页，查看授权结果并核对 GitLab 账号。你可以关闭本页。</p>
-<p class="secondary" lang="en">Return to the original Matrix tab to check your GitLab connection. You can close this tab.</p>
+<p id="return-hint">请切回发起授权的标签页，查看授权结果并核对 GitLab 账号。你可以关闭本页。</p>
+<p class="secondary" id="return-en" lang="en">Return to the original Matrix tab to check your GitLab connection. You can close this tab.</p>
 </section></main></body></html>`
-	writeStatic(w, http.StatusOK, "gitlab-return.html", []byte(page))
+	name, content := "gitlab-return.html", page
+	if r.URL.Path == "/console/jira-return/" {
+		name = "jira-return.html"
+		content = strings.NewReplacer("GitLab", "Jira", "matrix.gitlab.", "matrix.jira.", "[A-Za-z0-9_-]{20,256}", `[A-Za-z0-9._~+\/=-]{6,2048}`).Replace(page)
+	}
+	writeStatic(w, http.StatusOK, name, []byte(content))
 }
 
 func serveStatic(assets fs.FS) http.HandlerFunc {

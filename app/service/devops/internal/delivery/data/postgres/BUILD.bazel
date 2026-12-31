@@ -13,6 +13,7 @@ matrix_go_library(
         "check_reporting.go",
         "executor.go",
         "ingress_read.go",
+        "jira.go",
         "joint_check.go",
         "mainline.go",
         "plan_policy.go",

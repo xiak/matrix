@@ -5,6 +5,7 @@ matrix_go_library(
     name = "runadmission",
     srcs = [
         "gitlab.go",
+        "jira.go",
         "service.go",
         "types.go",
         "workflow.go",
@@ -15,6 +16,7 @@ matrix_go_library(
         "//api/audit/v1:audit",
         "//api/devops/v1:devops",
         "//app/service/devops/internal/delivery/domain",
+        "//app/service/devops/internal/delivery/port",
     ],
 )
 

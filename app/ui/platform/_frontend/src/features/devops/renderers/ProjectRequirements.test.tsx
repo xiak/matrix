@@ -56,6 +56,91 @@ function decide(action: string) {
   fireEvent.click(confirm);
 }
 
+const personal = { baseUrl: "https://issues.example.test/jira", team: false, managed: false, allowsTransition: false,
+  projectKey: "TEST", projectId: "10000", connection: change.inputDigest, version: 3, status: "CONNECTED", key: "user-1", display: "Jira user" };
+const revision = { id: "11011", key: "TEST-41", statusId: "1", status: "Open", updatedAt: row.updatedAt,
+  projectId: personal.projectId, connection: personal.connection, grant: changeRow.revisionDigest, digest: "sha256:" + "6".repeat(64) };
+const ticket = { revision, summary: row.title, description: draft.design };
+
+it("imports only the selected Jira issue, preserves plan fields and saves the reviewed revision", async () => {
+  const f = service({ ...base, items: [] }, { ...base, account: personal }, { ...base, issue: ticket }, 409);
+  f.mockImplementationOnce((url: string) => Promise.resolve(Response.json({ ...draft, id: url.split("/").at(-1), changes: [], jira: revision })));
+  render(entry("operator"));
+  await screen.findByText(/项目暂无需求/);
+  click("new-requirement");
+  for (const [name, value] of Object.entries({
+    release: row.release, plannedAt: row.plannedAt.slice(0, 16), criteria: draft.criteria, risk: draft.risk
+  })) fill(name, value);
+  click("jira-import");
+  await screen.findByText(personal.display);
+  fill("jira-key", "OTHER-1");
+  expect(btn("jira-preview").disabled).toBe(true);
+  fill("jira-key", "test-41");
+  click("jira-preview");
+  await waitFor(() => expect(btn("use-jira")).toBeTruthy());
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(JSON.parse(f.mock.calls[2]?.[1].body)).toEqual({ team: false, action: "ISSUE", issueKey: revision.key });
+  click("use-jira");
+  expect(screen.getByDisplayValue(row.title)).toBeTruthy();
+  expect(screen.getByDisplayValue(draft.criteria)).toBeTruthy();
+  click("SAVE");
+  await screen.findByText(/重新导入最新工单/);
+  expect(screen.getByDisplayValue(draft.criteria)).toBeTruthy();
+  click("SAVE");
+  await state("DRAFT");
+  expect(f.mock.calls[3]?.[1].headers["Idempotency-Key"]).toBe(f.mock.calls[4]?.[1].headers["Idempotency-Key"]);
+  expect(JSON.parse(f.mock.calls[4]?.[1].body)).toMatchObject({ action: "SAVE", jira: revision, release: row.release, design: draft.design });
+  expect(document.querySelector('[data-jira-source="TEST-41"]')).toBeTruthy();
+});
+
+it("keeps team changes explicit and never reuses a personal preview after switching or losing access", async () => {
+  const team = { ...personal, team: true, allowsTransition: true, version: 7, display: "Automation" };
+  const f = service(list, { ...base, account: personal }, { ...base, issue: ticket }, { ...base, account: team },
+    { ...base, account: { ...team, status: "PAUSED", version: 8 } }, 403);
+  render(entry());
+  await screen.findByText(row.title);
+  click("jira-access");
+  await screen.findByText(personal.display);
+  fill("jira-key", revision.key);
+  click("jira-preview");
+  await screen.findByText(draft.design);
+  click("jira-team");
+  expect(screen.queryByText(draft.design)).toBeNull();
+  await screen.findByText(team.display);
+  click("jira-PAUSE");
+  expect(f).toHaveBeenCalledTimes(4);
+  fireEvent.click(document.querySelector('[data-confirm="jira-PAUSE"]')!);
+  await waitFor(() => expect(btn("jira-RESUME")).toBeTruthy());
+  expect(JSON.parse(f.mock.calls[4]?.[1].body)).toEqual({ team: true, action: "PAUSE", expectedVersion: team.version });
+  click("jira-RESUME");
+  fireEvent.click(document.querySelector('[data-confirm="jira-RESUME"]')!);
+  await screen.findByText(/无法读取这个连接/);
+  expect(screen.queryByText(team.display)).toBeNull();
+  expect(document.querySelector("[data-jira-account]")).toBeNull();
+  expect(screen.getByText(row.title)).toBeTruthy();
+});
+
+it.each(["other-tenant", "other-project", "other-user", "other-key", "team-transitions"])(
+  "rejects a Jira reply for %s before the requirement editor can import it", async mismatch => {
+    const corrupt = { ...base, issue: ticket,
+      ...(mismatch === "other-tenant" && { scope: { tenantId: "other" } }),
+      ...(mismatch === "other-project" && { projectId: "other" }),
+      ...(mismatch === "other-user" && { issue: { ...ticket, revision: { ...revision, connection: changeRow.revisionDigest } } }),
+      ...(mismatch === "other-key" && { issue: { ...ticket, revision: { ...revision, key: "TEST-42" } } }),
+      ...(mismatch === "team-transitions" && { transitions: [] }) };
+    service(list, { ...base, account: personal }, corrupt);
+    render(entry());
+    await screen.findByText(row.title);
+    click("new-requirement");
+    click("jira-import");
+    await screen.findByText(personal.display);
+    fill("jira-key", revision.key);
+    click("jira-preview");
+    await screen.findByText(/连接或工单已变化|暂时无法确认 Jira 结果/);
+    expect(btn("use-jira")).toBeNull();
+    expect(screen.queryByText(draft.design)).toBeNull();
+  });
+
 it("keeps one requirement refresh active and accepts another after a failed read", async () => {
   const f = service(list);
   let finish!: (response: Response) => void;

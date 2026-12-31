@@ -4150,6 +4150,42 @@
         ],
         "type": "string"
       },
+      "ExchangeJiraCode": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "EXCHANGE"
+            ],
+            "type": "string"
+          },
+          "code": {
+            "maxLength": 2048,
+            "minLength": 6,
+            "type": "string",
+            "writeOnly": true
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "team": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "code",
+          "expectedVersion",
+          "state"
+        ],
+        "type": "object"
+      },
       "ExecutionOrigin": {
         "additionalProperties": false,
         "oneOf": [
@@ -4507,6 +4543,47 @@
           "maxKiB",
           "minKiB",
           "scriptDigest"
+        ],
+        "type": "object"
+      },
+      "GetJiraAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "STATUS"
+            ],
+            "type": "string"
+          },
+          "team": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "GetJiraIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "ISSUE"
+            ],
+            "type": "string"
+          },
+          "issueKey": {
+            "pattern": "^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "team": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "issueKey"
         ],
         "type": "object"
       },
@@ -5490,6 +5567,258 @@
         ],
         "type": "object"
       },
+      "JiraAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "allowsTransition": {
+            "type": "boolean"
+          },
+          "authorizeUrl": {
+            "type": "string"
+          },
+          "baseUrl": {
+            "type": "string"
+          },
+          "connection": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "display": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "managed": {
+            "type": "boolean"
+          },
+          "onlyIssue": {
+            "pattern": "^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "projectId": {
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "projectKey": {
+            "type": "string"
+          },
+          "redirectUri": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "UNLINKED",
+              "CONNECTED",
+              "PENDING",
+              "PAUSED",
+              "INVALID"
+            ],
+            "type": "string"
+          },
+          "team": {
+            "type": "boolean"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allowsTransition",
+          "baseUrl",
+          "connection",
+          "managed",
+          "projectId",
+          "projectKey",
+          "status",
+          "team",
+          "version"
+        ],
+        "type": "object"
+      },
+      "JiraAccountView": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/JiraAccount"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "account",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "JiraCommand": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/GetJiraAccount"
+          },
+          {
+            "$ref": "#/components/schemas/GetJiraIssue"
+          },
+          {
+            "$ref": "#/components/schemas/LinkJiraAccount"
+          },
+          {
+            "$ref": "#/components/schemas/ManageJiraConnection"
+          },
+          {
+            "$ref": "#/components/schemas/ExchangeJiraCode"
+          }
+        ]
+      },
+      "JiraIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/JiraRevision"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "revision",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "JiraIssueView": {
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "$ref": "#/components/schemas/JiraIssue"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "transitions": {
+            "items": {
+              "$ref": "#/components/schemas/JiraTransition"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "issue",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "JiraRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "grant": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "key": {
+            "pattern": "^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "projectId": {
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "statusId": {
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "connection",
+          "digest",
+          "grant",
+          "id",
+          "key",
+          "projectId",
+          "status",
+          "statusId",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "JiraTransition": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requiresInput": {
+            "type": "boolean"
+          },
+          "target": {
+            "type": "string"
+          },
+          "targetId": {
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "requiresInput",
+          "target",
+          "targetId"
+        ],
+        "type": "object"
+      },
+      "JiraView": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/JiraAccountView"
+          },
+          {
+            "$ref": "#/components/schemas/JiraIssueView"
+          }
+        ]
+      },
       "JointCheck": {
         "additionalProperties": false,
         "properties": {
@@ -5582,6 +5911,31 @@
           "expectedAttempt",
           "hostRunId",
           "release"
+        ],
+        "type": "object"
+      },
+      "LinkJiraAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "AUTHORIZE",
+              "DISCONNECT"
+            ],
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "team": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion"
         ],
         "type": "object"
       },
@@ -5767,6 +6121,33 @@
           "runId",
           "sourceDigest",
           "toolchain"
+        ],
+        "type": "object"
+      },
+      "ManageJiraConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "PAUSE",
+              "RESUME",
+              "ENABLE"
+            ],
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "team": {
+            "const": true
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "team"
         ],
         "type": "object"
       },
@@ -10931,6 +11312,9 @@
           "id": {
             "$ref": "#/components/schemas/RequirementID"
           },
+          "jira": {
+            "$ref": "#/components/schemas/JiraRevision"
+          },
           "owner": {
             "$ref": "#/components/schemas/ResourceID"
           },
@@ -13621,6 +14005,9 @@
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
+          },
+          "jira": {
+            "$ref": "#/components/schemas/JiraRevision"
           },
           "plannedAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -19554,6 +19941,80 @@
           }
         },
         "summary": "Inspect linked Go modules in authorized project artifacts"
+      }
+    },
+    "/v1/projects/{projectId}/jira": {
+      "post": {
+        "operationId": "jiraAccess",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JiraCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JiraView"
+                }
+              }
+            },
+            "description": "Account state or a project-bound issue snapshot. No credentials."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Authorize a personal or project Jira account or preview an issue"
       }
     },
     "/v1/projects/{projectId}/pipelines/{pipelineId}/releases": {

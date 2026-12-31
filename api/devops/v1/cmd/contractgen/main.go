@@ -178,6 +178,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration":               object{"get": integrationOperation(), "post": integrationDecisionOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":                           object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
 		"/v1/projects/{projectId}/source-connections":                                     object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
+		"/v1/projects/{projectId}/jira":                                                   object{"post": jiraOperation()},
 		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account": object{"post": gitLabAccountOperation()},
 		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories":   object{"get": repositoryCandidatesOperation()},
 		"/v1/projects/{projectId}/repository-bindings":                                    object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
@@ -900,6 +901,12 @@ func requirementOperation(detail, write bool) object {
 	responses["200"] = response("Authorized project requirements.", schema, nil)
 	op["parameters"] = params
 	return op
+}
+
+func jiraOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "429", "500", "503")
+	responses["200"] = response("Account state or a project-bound issue snapshot. No credentials.", "JiraView", nil)
+	return object{"operationId": "jiraAccess", "summary": "Authorize a personal or project Jira account or preview an issue", "parameters": []any{openapi31.PathIDParameter("projectId")}, "requestBody": openapi31.JSONRequestBody("JiraCommand"), "responses": responses}
 }
 
 func gitLabAccountOperation() object {
@@ -1748,7 +1755,25 @@ func deliverySchemas(s object) {
 	changes := list("RequirementChange", 0, 8)
 	decision := enum("APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT")
 	save := object{"title": title, "release": release, "plannedAt": stamp, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "action": enum("SAVE"), "expectedVersion": n}
-	closed("SaveRequirement", save)
+	jiraID := pattern("^[1-9][0-9]{0,18}$")
+	jiraKey := pattern("^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,18}$")
+	flag := object{"type": "boolean"}
+	str := object{"type": "string"}
+	closed("JiraRevision", object{"connection": digest, "grant": digest, "projectId": jiraID, "id": jiraID, "key": jiraKey, "statusId": jiraID, "status": str, "updatedAt": stamp, "digest": digest})
+	closed("JiraIssue", object{"revision": ref("JiraRevision"), "summary": str, "description": str})
+	closed("JiraTransition", object{"id": jiraID, "name": str, "targetId": jiraID, "target": str, "requiresInput": flag})
+	closed("JiraAccount", object{"baseUrl": str, "onlyIssue": jiraKey, "connection": digest, "projectKey": str, "projectId": jiraID, "team": flag, "allowsTransition": flag, "managed": flag, "version": n, "status": enum("UNLINKED", "CONNECTED", "PENDING", "PAUSED", "INVALID"), "key": str, "display": str, "state": str, "redirectUri": str, "authorizeUrl": str}, "onlyIssue", "key", "display", "state", "redirectUri", "authorizeUrl")
+	closed("JiraAccountView", object{"scope": ref("ResourceScope"), "projectId": id, "account": ref("JiraAccount")})
+	closed("JiraIssueView", object{"scope": ref("ResourceScope"), "projectId": id, "issue": ref("JiraIssue"), "transitions": list("JiraTransition", 1, 128)}, "transitions")
+	s["JiraView"] = object{"oneOf": []any{ref("JiraAccountView"), ref("JiraIssueView")}}
+	closed("GetJiraAccount", object{"action": enum("STATUS"), "team": flag}, "team")
+	closed("GetJiraIssue", object{"action": enum("ISSUE"), "issueKey": jiraKey, "team": flag}, "team")
+	closed("LinkJiraAccount", object{"action": enum("AUTHORIZE", "DISCONNECT"), "expectedVersion": n, "team": flag}, "team")
+	closed("ManageJiraConnection", object{"action": enum("PAUSE", "RESUME", "ENABLE"), "expectedVersion": n, "team": object{"const": true}})
+	closed("ExchangeJiraCode", object{"action": enum("EXCHANGE"), "expectedVersion": n, "state": pattern("^[a-f0-9]{64}$"), "code": object{"type": "string", "writeOnly": true, "minLength": 6, "maxLength": 2048}, "team": flag}, "team")
+	s["JiraCommand"] = object{"oneOf": []any{ref("GetJiraAccount"), ref("GetJiraIssue"), ref("LinkJiraAccount"), ref("ManageJiraConnection"), ref("ExchangeJiraCode")}}
+	save["jira"] = ref("JiraRevision")
+	closed("SaveRequirement", save, "jira")
 	closed("DecideRequirement", object{"action": decision, "expectedVersion": ref("RequirementVersion"), "reason": decisionReason})
 	s["RequirementCommand"] = object{"oneOf": []any{ref("SaveRequirement"), ref("DecideRequirement")}, "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline."}
 	summary := object{"id": ref("RequirementID"), "title": title, "release": release, "plannedAt": stamp, "version": ref("RequirementVersion"), "updatedAt": stamp, "state": requirementState}
@@ -1794,7 +1819,8 @@ func deliverySchemas(s object) {
 	for key, field := range summary {
 		requirement[key] = field
 	}
-	closed("RequirementView", requirement, "actors", "reason")
+	requirement["jira"] = ref("JiraRevision")
+	closed("RequirementView", requirement, "actors", "reason", "jira")
 	s["SoftwareReleaseTag"] = object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "not": pattern("[.][.]|[.]$"), "description": "Case-sensitive distribution label scoped to one project pipeline. Does not create a Git or OCI tag."}
 	s["SoftwareReleaseCursor"] = pattern("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}[.][a-f0-9]{64}$")
 	positive := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}

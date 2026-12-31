@@ -8,9 +8,10 @@ import (
 	devops "github.com/xiak/matrix/api/devops/v1"
 )
 
-// A verified change is a business fact. Neither the provider's delivery
+// A verified trigger is a business fact. Neither the provider's delivery
 // clock nor the worker's current access token is part of its identity.
-type WorkflowChange struct {
+type WorkflowTrigger struct {
+	Ticket        TicketRevision        `json:"ticket,omitzero"`
 	Scope         devops.ResourceScope  `json:"scope"`
 	Project       devops.ResourceID     `json:"projectId"`
 	Source        devops.ResourceID     `json:"sourceConnectionId"`
@@ -27,7 +28,14 @@ func ValidWorkflowInstanceID(id string) bool {
 	return len(id) == len(prefix)+64 && id[:len(prefix)] == prefix && devops.ValidateDigest("instance", "sha256:"+id[len(prefix):]) == nil
 }
 
-func (c WorkflowChange) InstanceID(workflow string) string {
+func (c WorkflowTrigger) InstanceID(workflow string) string {
+	// The issue update drives this instance. Neither a later MR head nor
+	// reauthorizing the connector may replay the same external fact.
+	if c.Ticket != (TicketRevision{}) {
+		j := c.Ticket
+		b, _ := json.Marshal([]any{"ticket-observed-v1", workflow, c.Scope, c.Project, j.Connection, j.ProjectID, j.ID, j.StatusID, j.Updated})
+		return "instance-" + ContentDigest(b)[7:]
+	}
 	// Re-activating a definition is not itself a second observation of an MR.
 	b, _ := json.Marshal([]any{"change-observed-v1", workflow, c})
 	return "instance-" + ContentDigest(b)[7:]
@@ -37,7 +45,7 @@ func (c WorkflowChange) InstanceID(workflow string) string {
 // Later transitions are replayed against this snapshot, never the catalog head.
 type WorkflowStart struct {
 	ID       string                                                 `json:"id"`
-	Trigger  WorkflowChange                                         `json:"trigger"`
+	Trigger  WorkflowTrigger                                        `json:"trigger"`
 	Workflow string                                                 `json:"workflowId"`
 	Revision uint64                                                 `json:"revision"`
 	Digest   string                                                 `json:"digest"`
@@ -46,12 +54,19 @@ type WorkflowStart struct {
 }
 
 const (
-	WorkflowInvoked   = "PIPELINE_INVOKED"
-	WorkflowCompleted = "PIPELINE_COMPLETED"
-	WorkflowBlocked   = "INVOCATION_BLOCKED"
+	WorkflowSynced       = "ISSUE_SYNCED"
+	WorkflowClaimed      = "TRANSITION_CLAIMED"
+	WorkflowTransitioned = "ISSUE_TRANSITIONED"
+	WorkflowUnconfirmed  = "TRANSITION_UNCONFIRMED"
+	WorkflowInvoked      = "PIPELINE_INVOKED"
+	WorkflowCompleted    = "PIPELINE_COMPLETED"
+	WorkflowBlocked      = "INVOCATION_BLOCKED"
 )
 
 type WorkflowEvent struct {
+	Snapshot JiraIssue               `json:"snapshot,omitzero"`
+	Move     JiraMove                `json:"move,omitzero"`
+	Receipt  TicketRevision          `json:"receipt,omitzero"`
 	Reason   string                  `json:"reason,omitempty"`
 	Sequence int                     `json:"sequence"`
 	Kind     string                  `json:"kind"`
@@ -79,33 +94,60 @@ type WorkflowInstance struct {
 	graph       WorkflowGraph
 }
 
+// A ticket workflow starts with one pull. The definition already requires
+// a single sink, so no sibling can run after a remote status write.
+func (c WorkflowTrigger) executable(d WorkflowDefinition, targets map[devops.ResourceID]devops.PipelineRevisionReference) bool {
+	jira := c.Ticket != (TicketRevision{})
+	if targets == nil || len(targets) != len(d.Graph.Pipelines()) || jira && (!c.Ticket.Valid() || d.Subject != "REQUIREMENT") || !jira && d.Subject != "CHANGE" {
+		return false
+	}
+	pulls, invocations := 0, 0
+	for _, n := range d.Graph.Nodes {
+		if n.KindVersion != 1 || jira && len(n.Needs) == 0 && n.Kind != "JIRA_SYNC" {
+			return false
+		}
+		switch n.Kind {
+		case "JIRA_SYNC":
+			if !jira || n.Direction != "PULL" || len(n.Needs) != 0 {
+				return false
+			}
+			pulls++
+		case "JIRA_TRANSITION":
+			if !jira || n.Stage != d.Graph.Stages[len(d.Graph.Stages)-1].ID {
+				return false
+			}
+		case "PIPELINE":
+			if n.Mode != "INVOKE" || n.Pipeline == "" || devops.ValidatePipelineRevisionReference(targets[n.Pipeline]) != nil {
+				return false
+			}
+			invocations++
+		case "JOIN":
+		default:
+			return false
+		}
+	}
+	if jira && pulls != 1 {
+		return false
+	}
+	if invocations == 0 {
+		return jira && c == (WorkflowTrigger{Scope: c.Scope, Project: c.Project, Ticket: c.Ticket})
+	}
+	return invocations <= 32 && devops.ValidateID("source", string(c.Source)) == nil && devops.ValidateID("repository", string(c.Repository)) == nil &&
+		devops.ValidateID("binding", string(c.Binding)) == nil && devops.ValidateDigest("bindingDigest", c.BindingDigest) == nil &&
+		devops.ValidateTrustedDefaultBranch(c.Branch) == nil && devops.ValidateTrustedDefaultBranch(c.Target) == nil &&
+		c.Branch != c.Target && devops.ValidateChangeIdentity(c.Change) == nil && c.Change.HeadCommit != c.Change.TrustedBaseCommit
+}
+
 // RestoreWorkflow checks the whole executable vocabulary before the first
 // side effect. A modeled-only gate can never be skipped as a successful node.
 func RestoreWorkflow(d WorkflowDefinition, start WorkflowStart, events []WorkflowEvent) (WorkflowInstance, error) {
 	c := start.Trigger
 	var zero WorkflowInstance
-	if !d.ValidFor(c.Scope.TenantID, c.Project) || d.Action != "ACTIVATE" || d.Subject != "CHANGE" ||
+	if !d.ValidFor(c.Scope.TenantID, c.Project) || d.Action != "ACTIVATE" ||
 		d.ID != start.Workflow || d.Digest != start.Digest || d.Revision != start.Revision ||
 		start.ID != c.InstanceID(d.ID) || start.At.Before(d.RecordedAt) || start.At.Location() != time.UTC ||
 		devops.ValidateResourceScope(c.Scope) != nil || devops.ValidateID("projectId", string(c.Project)) != nil ||
-		devops.ValidateID("source", string(c.Source)) != nil || devops.ValidateID("repository", string(c.Repository)) != nil ||
-		devops.ValidateID("binding", string(c.Binding)) != nil || devops.ValidateDigest("bindingDigest", c.BindingDigest) != nil ||
-		devops.ValidateTrustedDefaultBranch(c.Branch) != nil || devops.ValidateTrustedDefaultBranch(c.Target) != nil ||
-		c.Branch == c.Target || devops.ValidateChangeIdentity(c.Change) != nil || c.Change.HeadCommit == c.Change.TrustedBaseCommit ||
-		len(start.Targets) != len(d.Graph.Pipelines()) {
-		return zero, ErrInvalidFlow
-	}
-	invocations := 0
-	for _, n := range d.Graph.Nodes {
-		if n.Kind == "JOIN" && n.KindVersion == 1 {
-			continue
-		}
-		if n.KindVersion != 1 || n.Kind != "PIPELINE" || n.Mode != "INVOKE" || n.Pipeline == "" || devops.ValidatePipelineRevisionReference(start.Targets[n.Pipeline]) != nil {
-			return zero, ErrInvalidFlow
-		}
-		invocations++
-	}
-	if invocations == 0 || invocations > 32 {
+		!c.executable(d, start.Targets) {
 		return zero, ErrInvalidFlow
 	}
 	start.Targets = maps.Clone(start.Targets)
@@ -217,20 +259,33 @@ func (i *WorkflowInstance) Apply(e WorkflowEvent) error {
 			break
 		}
 	}
-	if node.Kind != "PIPELINE" {
-		return ErrFlowConflict
-	}
-	if e.Kind == WorkflowBlocked {
+	hasTicketData := e.Snapshot != (JiraIssue{}) || e.Move != (JiraMove{}) || e.Receipt != (TicketRevision{})
+	if e.Kind == WorkflowBlocked && (node.Kind == "PIPELINE" || node.Kind == "JIRA_TRANSITION") {
+		if hasTicketData {
+			return ErrFlowConflict
+		}
 		if step.State != "READY" || e.Run != "" || e.Input != "" || e.Event != "" || e.Outcome != "" {
 			return ErrFlowConflict
 		}
 		switch e.Reason {
+		case "JIRA_MOVE_UNAVAILABLE":
+			if node.Kind != "JIRA_TRANSITION" {
+				return ErrFlowConflict
+			}
+			step.State, step.Reason = "BLOCKED", e.Reason
 		case "CHANGE_SUPERSEDED", "WORKFLOW_CHANGED", "REVISION_CHANGED", "SALES_CLOSED":
 			step.State, step.Reason = "BLOCKED", e.Reason
 		default:
 			return ErrFlowConflict
 		}
+	} else if node.Kind != "PIPELINE" {
+		if !i.applyTicket(node, e, &step) {
+			return ErrFlowConflict
+		}
 	} else {
+		if hasTicketData {
+			return ErrFlowConflict
+		}
 		want, err := i.expected(node)
 		if err != nil || e.Reason != "" || e.Run != want.Run || e.Input != want.Input || e.Event != want.Event {
 			return ErrFlowConflict
@@ -254,4 +309,51 @@ func (i *WorkflowInstance) Apply(e WorkflowEvent) error {
 	i.Events = append(i.Events, e)
 	i.advance()
 	return nil
+}
+
+func (i WorkflowInstance) applyTicket(n WorkflowNode, e WorkflowEvent, s *WorkflowStep) bool {
+	before := i.Start.Trigger.Ticket
+	if e.Run != "" || e.Input != "" || e.Event != "" || e.Outcome != "" || e.Reason != "" || !before.Valid() {
+		return false
+	}
+	if n.Kind == "JIRA_SYNC" {
+		if s.State != "READY" || e.Kind != WorkflowSynced || !e.Snapshot.Valid() || e.Snapshot.Revision != before || e.Move != (JiraMove{}) || e.Receipt != (TicketRevision{}) {
+			return false
+		}
+		s.State = "SUCCEEDED"
+		return true
+	}
+	if n.Kind != "JIRA_TRANSITION" || e.Snapshot != (JiraIssue{}) {
+		return false
+	}
+	if s.State == "READY" && e.Kind == WorkflowClaimed {
+		if !e.Move.Valid() || e.Move.RequiresInput || e.Move.Target != n.TargetStatus || e.Move.TargetID == before.StatusID || e.Move.Target == before.Status || e.Receipt != (TicketRevision{}) {
+			return false
+		}
+		s.State = "RUNNING"
+		return true
+	}
+	if s.State != "RUNNING" || e.Move != (JiraMove{}) || len(i.Events) == 0 {
+		return false
+	}
+	claim := i.Events[len(i.Events)-1]
+	if claim.Node != n.ID || claim.Kind != WorkflowClaimed {
+		return false
+	}
+	switch e.Kind {
+	case WorkflowTransitioned:
+		after := e.Receipt
+		if !after.Valid() || !before.SameIssue(after) || after.StatusID != claim.Move.TargetID || after.Status != claim.Move.Target || after.Updated.Before(before.Updated) || after.Digest == before.Digest {
+			return false
+		}
+		s.State = "SUCCEEDED"
+	case WorkflowUnconfirmed:
+		if e.Receipt != (TicketRevision{}) {
+			return false
+		}
+		s.State, s.Reason = "BLOCKED", "VERIFY_JIRA"
+	default:
+		return false
+	}
+	return true
 }

@@ -101,6 +101,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/release-duty", value.releaseDuty)
 	routes.HandleFunc("/v1/projects/{projectId}/release-integration", value.integration)
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account", value.gitLabAccount)
+	routes.HandleFunc("/v1/projects/{projectId}/jira", value.jira)
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories", value.discoverRepositories)
 	routes.HandleFunc("/v1/projects/{projectId}/repository-bindings", repositoryDirectory(value, value.workflow.ListRepositoryBindings))
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections", repositoryDirectory(value, value.workflow.ListRepositorySources))

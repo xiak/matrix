@@ -3,6 +3,7 @@ import {
   decisions, outcome, planTime, risks, validRequirementId, validText, type Decision, type RequirementState
 } from "../domain/requirement";
 import { commit, pipelineID, states, validReference, type ChangeReference, type DeliveryRoutes, type ProjectChange } from "./delivery";
+import { sameRevision, validJiraView, validRevision, type JiraCommand, type JiraRevision, type JiraView } from "./jira";
 import { isUTCInstant } from "./releaseImpact";
 import { validLimits, type PlanPolicy } from "./planPolicy";
 
@@ -10,7 +11,7 @@ export type RequirementSummary = {
   id: string; title: string; release: string; plannedAt: string; state: RequirementState; version: number; updatedAt: string;
 };
 export type RequirementContent = Pick<RequirementSummary, "title" | "release" | "plannedAt"> & {
-  design: string; criteria: string; risk: typeof risks[number]; changes: ChangeReference[];
+  jira?: JiraRevision; design: string; criteria: string; risk: typeof risks[number]; changes: ChangeReference[];
 };
 type ProjectScope = { scope: { tenantId: string }; projectId: string };
 export type Requirement = ProjectScope & RequirementSummary & RequirementContent & {
@@ -101,6 +102,7 @@ function checkSummary(row: RequirementSummary) {
       typeof row.updatedAt !== "string" || planTime(row.updatedAt.slice(0, -1)) !== row.updatedAt) reject();
 }
 function checkContent(value: RequirementContent) {
+  if (value.jira !== undefined && !validRevision(value.jira)) reject();
   if (!validText("design", value.design) || !validText("criteria", value.criteria) || !risks.includes(value.risk) ||
       !Array.isArray(value.changes) || value.changes.length > 8 ||
       value.changes.some((ref) => !validReference(ref) || Object.keys(ref).length !== 3) ||
@@ -610,6 +612,14 @@ export function requirementsClient(tenant: string, project: string, credential: 
   }
 
   return {
+    async jira(command: JiraCommand, signal: AbortSignal) {
+      checkProject();
+      const { status, body } = await requestJSONResponse<JiraView>(projectRoot + "/jira", {
+        method: "POST", signal, headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(command)
+      });
+      if (status !== 200 || !scoped(body) || !validJiraView(body, command)) reject();
+      return body;
+    },
     async list(after: string | undefined, linked: ChangeReference | undefined, signal: AbortSignal, release?: string) {
       checkProject();
       const params = new URLSearchParams();
@@ -806,7 +816,7 @@ export function requirementsClient(tenant: string, project: string, credential: 
       });
       if (status !== 200 || body.action !== command.action) reject();
       const item = detail(body, id, command.expectedVersion + 1);
-      if (command.action === "SAVE" ? item.changes.length !== command.changes.length ||
+      if (command.action === "SAVE" ? !sameRevision(item.jira, command.jira) || item.changes.length !== command.changes.length ||
           command.changes.some((ref) => !item.changes.some((c) => c.pipelineId === ref.pipelineId &&
             c.runId === ref.runId && c.inputDigest === ref.inputDigest)) : item.reason !== command.reason) reject();
       return item;

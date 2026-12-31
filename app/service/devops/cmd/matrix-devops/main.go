@@ -22,6 +22,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/executorgatewayhttp"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/gitea"
 	iamhttp "github.com/xiak/matrix/app/service/devops/internal/delivery/data/iamhttp"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/jira"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/paashttp"
 	devopspostgres "github.com/xiak/matrix/app/service/devops/internal/delivery/data/postgres"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/data/sourcecredentialfile"
@@ -133,6 +134,33 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var jiraClient *jira.Client
+	if path := os.Getenv("MATRIX_DEVOPS_JIRA_APPLICATIONS_FILE"); path != "" {
+		b, e := processconfig.ReadFile(path, devopsv1.MaxDocumentBytes, true)
+		if e != nil {
+			return errors.New("cannot read Jira application settings")
+		}
+		jiraClient, e = jira.New(repository, b)
+		clear(b)
+		if e != nil {
+			return errors.New("invalid Jira project application")
+		}
+	}
+	if len(os.Args) > 1 && os.Args[1] == "watch-jira-workflow" {
+		args := os.Args[2:]
+		if jiraClient == nil || (len(args) != 7 && len(args) != 10) {
+			return runadmission.ErrInvalidArgument
+		}
+		w := runadmission.WorkflowSubscription{Tenant: devopsv1.TenantID(args[0]), Project: devopsv1.ResourceID(args[1]), IssueKey: args[2], IssueID: args[3], StatusID: args[4], Workflow: args[5], Digest: args[6]}
+		if len(args) == 10 {
+			w.Source = devopsv1.ResourceID(args[7])
+			w.Repository = devopsv1.ResourceID(args[8])
+			w.Branch = args[9]
+		}
+		return watchWorkflow(ctx, func(tick context.Context) ([]domain.WorkflowInstance, error) {
+			return admission.PollJiraWorkflow(tick, jiraClient, repository, w)
+		})
+	}
 	if len(os.Args) > 1 && os.Args[1] == "watch-gitlab-workflow" {
 		return watchGitLabWorkflow(ctx, admission, repository, os.Args[2:])
 	}
@@ -221,6 +249,9 @@ func run(ctx context.Context) error {
 		if err != nil || !publishers.Configured(id) {
 			return errors.New("hosting signing requires publication for the same pool")
 		}
+	}
+	if jiraClient != nil {
+		ledger.Jira = jiraClient
 	}
 	ledger.Effects = repository
 	ledger.HostingStore = repository
@@ -395,15 +426,25 @@ func watchGitLabWorkflow(ctx context.Context, u *runadmission.Usecase, reader ru
 		return runadmission.ErrInvalidArgument
 	}
 	w := runadmission.WorkflowSubscription{Tenant: devopsv1.TenantID(args[0]), Project: devopsv1.ResourceID(args[1]), Source: devopsv1.ResourceID(args[2]), Repository: devopsv1.ResourceID(args[3]), Branch: args[4], Workflow: args[5], Digest: args[6]}
+	return watchWorkflow(ctx, func(tick context.Context) ([]domain.WorkflowInstance, error) {
+		return u.PollGitLabWorkflow(tick, reader, w)
+	})
+}
+func watchWorkflow(ctx context.Context, poll func(context.Context) ([]domain.WorkflowInstance, error)) error {
 	encode := json.NewEncoder(os.Stdout)
 	const interval = 15 * time.Second
 	delay := interval
 	for ctx.Err() == nil {
 		tick, cancel := context.WithTimeout(ctx, time.Minute)
-		updates, err := u.PollGitLabWorkflow(tick, reader, w)
+		updates, err := poll(tick)
 		cancel()
 		for _, i := range updates {
-			if err := encode.Encode(i); err != nil {
+			// Do not duplicate issue contents in process logs.
+			var output any = i
+			if i.Start.Trigger.Ticket.ID != "" {
+				output = map[string]any{"instanceId": i.Start.ID, "state": i.State, "sequence": len(i.Events)}
+			}
+			if err := encode.Encode(output); err != nil {
 				return err
 			}
 		}
