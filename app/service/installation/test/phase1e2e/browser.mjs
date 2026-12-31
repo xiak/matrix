@@ -296,12 +296,28 @@ async function checkoutRequirement(action, candidates, phase) {
   if (action === "APPROVE") {
     await expectRecord("GET", open, "DRAFT", 1);
     await decide("APPROVE", "Reviewed quote criteria and all three source changes", "REVIEWED", 2);
-    await decide("ACCEPT", "Deployment receipts are still outstanding");
+    await page.locator('[data-delivery-check="BLOCKED"]').waitFor();
+    assert.ok(await page.locator('button[data-action="ACCEPT"]').isDisabled());
+    // Exercise the server guard independently of the disabled control, using the
+    // test reviewer's normal browser transport and an obsolete observation.
+    await expectRecord("POST", () => page.evaluate(async path => {
+      const transport = { "Matrix-Browser-Transport": "cookie" };
+      const session = await (await fetch("/api/iam/v1/auth/browser-session", { headers: transport })).json();
+      await fetch(path, { method: "POST", headers: { ...transport,
+        Authorization: "MatrixSession " + session.browserCredential,
+        "Content-Type": "application/json", "Idempotency-Key": "early-" + crypto.randomUUID()
+      }, body: JSON.stringify({ action: "ACCEPT", expectedVersion: 2, reason: "Deployment receipts are still outstanding",
+        deliveryDigest: "sha256:" + "0".repeat(64) }) });
+    }, collection + "/" + id));
     return;
   }
   assert.equal(action, "ACCEPT");
   await expectRecord("GET", open, "REVIEWED", 2);
+  await page.locator('[data-delivery-check=READY]').waitFor();
   await decide("ACCEPT", "Checked all three live quotes and OCI identities", "ACCEPTED", 3);
+  const sealed = page.locator('[data-delivery-check=ACCEPTED]');
+  await sealed.waitFor();
+  assert.equal(await sealed.locator('[data-deployment-status=DEPLOYED]').count(), candidates.length);
 }
 
 // Deployment completion can precede the first node sample. Only a missing

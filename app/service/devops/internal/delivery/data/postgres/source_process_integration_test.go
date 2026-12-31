@@ -2054,7 +2054,7 @@ func (u sourceProcessUsers) verifySourceProcessChanges(t *testing.T, ctx context
 	for _, value := range []string{"", name + "&release=" + name, "%20" + name, "%0A", "%FF", strings.Repeat("x", 65)} {
 		call(http.MethodGet, reqRoot+"?release="+value, credential, nil, 400)
 	}
-	call(http.MethodPost, reqPath, shipper, map[string]any{"action": "ACCEPT", "expectedVersion": 2, "reason": "不可提前验收"}, 409)
+	call(http.MethodPost, reqPath, shipper, map[string]any{"action": "ACCEPT", "expectedVersion": 2, "reason": "不可提前验收", "deliveryDigest": domain.ContentDigest([]byte("not-deployed"))}, 409)
 	call(http.MethodPost, reqPath, credential, map[string]any{"action": "DEFER", "expectedVersion": 1, "reason": "旧版"}, 409)
 	for _, response := range [][]byte{call(http.MethodPost, reqPath, credential, plan, 200), call(http.MethodGet, reqPath+"?version=1", credential, nil, 200)} {
 		var oldView mainline.RequirementView

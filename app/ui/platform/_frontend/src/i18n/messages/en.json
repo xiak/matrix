@@ -1927,6 +1927,27 @@
     "unconfirmed": "Save acknowledged. Refresh to verify the active version."
   },
   "Requirements": {
+    "delivery": {
+      "title": "Delivery check",
+      "snapshot": "Acceptance receipt",
+      "READY": "{count}/{total} verified",
+      "BLOCKED": "{count}/{total} verified · Acceptance blocked",
+      "ACCEPTED": "{count}/{total} confirmed",
+      "sealed": "This receipt records the deployments accepted for v{version}. Later releases and rollbacks leave it unchanged.",
+      "digest": "Delivery digest",
+      "receipt": "Deployment receipt · v{version}",
+      "operation": "Deployment operation",
+      "manifest": "Manifest digest",
+      "PENDING": "Waiting for deployment",
+      "SUPERSEDED": "Candidate replaced. Check the linked change.",
+      "FAILED": "Delivery failed. Check the run.",
+      "ROLLBACK_PENDING": "Rollback pending",
+      "ROLLED_BACK": "Rolled back. Check the linked change.",
+      "ROLLBACK_FAILED": "Rollback failed. Check the environment.",
+      "UNVERIFIED": "Deployment could not be verified",
+      "DEPLOYED": "Verified",
+      "refresh": "Refresh this requirement to verify deployments before acceptance."
+    },
     "tasks": {
       "title": "Task checks",
       "snapshot": "Task checks at acceptance",

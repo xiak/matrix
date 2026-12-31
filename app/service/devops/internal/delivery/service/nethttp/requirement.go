@@ -110,8 +110,7 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 			var body domain.RequirementCommand
 			var fields map[string]json.RawMessage
 			if devops.Decode(bytes.NewReader(raw), &body) != nil || body.Validate() != nil ||
-				json.Unmarshal(raw, &fields) != nil ||
-				(body.Action == "SAVE" && (len(fields) != 9 && len(fields) != 10 || (fields["jira"] != nil) != (body.Jira != (domain.TicketRevision{})) || fields["reason"] != nil)) || (body.Action != "SAVE" && len(fields) != 3) {
+				json.Unmarshal(raw, &fields) != nil || !requirementFields(body, fields) {
 				invalid()
 				return
 			}
@@ -147,6 +146,25 @@ func (v *handler) requirementQuery(w http.ResponseWriter, r *http.Request, integ
 		result, err = v.config.Mainline.Requirement(r.Context(), r.Header.Get("Authorization"), project, id, version, a, command, key, check)
 	}
 	writeRequirement(w, r, result, err)
+}
+
+// The decoded command has already passed domain validation. Count keys too,
+// so zero-valued fields (including null) cannot cross command boundaries.
+func requirementFields(c domain.RequirementCommand, fields map[string]json.RawMessage) bool {
+	switch c.Action {
+	case "SAVE":
+		if c.Jira != (domain.TicketRevision{}) {
+			return len(fields) == 10
+		}
+		return len(fields) == 9
+	case "ACCEPT":
+		if c.TaskDigest != "" {
+			return len(fields) == 5
+		}
+		return len(fields) == 4
+	default:
+		return len(fields) == 3
+	}
 }
 
 func invalidRequirement(w http.ResponseWriter, r *http.Request) {

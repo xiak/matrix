@@ -1764,7 +1764,7 @@ func deliverySchemas(s object) {
 	s["ReleasePlan"].(object)["description"] = "Every current requirement for this project release, ordered by ID. All must be reviewed, scheduled in the half-open UTC window of at most 24 hours and cover exactly the verified inputs."
 	risk := enum("LOW", "MEDIUM", "HIGH")
 	changes := list("RequirementChange", 0, 8)
-	decision := enum("APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT")
+	decision := enum("APPROVE", "RETURN", "DEFER", "REPORT_DEFECT")
 	save := object{"title": title, "release": release, "plannedAt": stamp, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "action": enum("SAVE"), "expectedVersion": n}
 	jiraID := pattern("^[1-9][0-9]{0,18}$")
 	jiraKey := pattern("^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,18}$")
@@ -1786,7 +1786,9 @@ func deliverySchemas(s object) {
 	save["jira"] = ref("JiraRevision")
 	closed("SaveRequirement", save, "jira")
 	closed("DecideRequirement", object{"action": decision, "expectedVersion": ref("RequirementVersion"), "reason": decisionReason})
-	s["RequirementCommand"] = object{"oneOf": []any{ref("SaveRequirement"), ref("DecideRequirement")}, "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline."}
+	closed("AcceptRequirement", object{"action": enum("ACCEPT"), "expectedVersion": ref("RequirementVersion"), "reason": decisionReason, "deliveryDigest": digest, "taskDigest": digest}, "taskDigest")
+	s["AcceptRequirement"].(object)["description"] = "Review the current signed deployments first. Submit the observed delivery digest and, for tracked work, the observed task digest. A changed observation requires a fresh decision."
+	s["RequirementCommand"] = object{"oneOf": []any{ref("SaveRequirement"), ref("DecideRequirement"), ref("AcceptRequirement")}, "description": "Use UTC for plannedAt. Text must be trimmed and contain no control characters except internal LF in design and criteria. Bind at most one exact run per pipeline."}
 	summary := object{"id": ref("RequirementID"), "title": title, "release": release, "plannedAt": stamp, "version": ref("RequirementVersion"), "updatedAt": stamp, "state": requirementState}
 	s["DutyChannel"] = enum("NORMAL", "HOTFIX")
 	lane := ref("DutyChannel")
@@ -1824,14 +1826,35 @@ func deliverySchemas(s object) {
 		object{"properties": object{"report": object{"required": []string{"digest", "reconciliation"}, "properties": object{"status": enum("MERGED"), "members": object{"minItems": 1}, "items": object{"minItems": 1}, "reconciliation": object{"properties": object{"status": enum("MATCHED")}}}}}},
 	}
 	s["BaselineView"] = object{"oneOf": []any{ref("EmptyBaseline"), ref("SourceBaseline")}}
-	closed("RequirementSummary", summary)
+	closed("RequirementTaskGate", object{"requirementVersion": rev, "status": enum("BLOCKED", "STALE", "READY"), "digest": digest, "total": n, "merged": n, "untested": n, "pending": n, "returned": n, "passed": n, "openDefects": n})
+	closed("RequirementDeploymentReceipt", object{"runId": run, "operationId": id, "version": rev, "manifestDigest": digest})
+	closed("RequirementDeployment", object{"pipelineId": id, "runId": run, "inputDigest": digest, "status": enum("PENDING", "SUPERSEDED", "FAILED", "ROLLBACK_PENDING", "ROLLED_BACK", "ROLLBACK_FAILED", "UNVERIFIED", "DEPLOYED"), "receipt": ref("RequirementDeploymentReceipt")}, "receipt")
+	entry := s["RequirementDeployment"].(object)
+	entry["if"] = object{"properties": object{"status": enum("DEPLOYED")}}
+	entry["then"] = object{"required": []string{"receipt"}}
+	entry["else"] = object{"properties": object{"receipt": false}}
+	closed("RequirementDelivery", object{"requirementVersion": rev, "status": enum("READY", "BLOCKED", "ACCEPTED"), "items": list("RequirementDeployment", 1, 8), "digest": digest}, "digest")
+	deliveryView := s["RequirementDelivery"].(object)
+	deliveryView["description"] = "Current reviewed inputs in saved order, or the immutable snapshot taken at acceptance. A blocked check carries no digest. Historical reviews never include live status."
+	deliveryView["if"] = object{"properties": object{"status": enum("BLOCKED")}}
+	blocked := object{"properties": object{"status": object{"not": enum("DEPLOYED")}}}
+	deliveryView["then"] = object{"properties": object{"digest": false, "items": object{"contains": blocked}}}
+	deliveryView["else"] = object{"required": []string{"digest"}, "properties": object{"items": object{"not": object{"contains": blocked}}}}
+	summary["taskStartVersion"] = rev
+	closed("RequirementSummary", summary, "taskStartVersion")
 	closed("RequirementPage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("RequirementSummary", 0, 20), "nextAfter": ref("RequirementCursor")}, "nextAfter")
 	requirement := object{"scope": ref("ResourceScope"), "projectId": id, "owner": id, "actor": id, "action": enum("SAVE", "APPROVE", "RETURN", "DEFER", "ACCEPT", "REPORT_DEFECT"), "reason": decisionReason, "criteria": notes, "design": notes, "risk": risk, "changes": changes, "actors": list("ReleaseActor", 1, 2)}
 	for key, field := range summary {
 		requirement[key] = field
 	}
 	requirement["jira"] = ref("JiraRevision")
-	closed("RequirementView", requirement, "actors", "reason", "jira")
+	requirement["taskGate"] = ref("RequirementTaskGate")
+	requirement["deliveryCheck"] = ref("RequirementDelivery")
+	closed("RequirementView", requirement, "actors", "reason", "jira", "taskStartVersion", "taskGate", "deliveryCheck")
+	rv := s["RequirementView"].(object)
+	rv["if"] = object{"properties": object{"state": enum("ACCEPTED")}}
+	rv["then"] = object{"required": []string{"deliveryCheck"}, "properties": object{"deliveryCheck": object{"properties": object{"status": enum("ACCEPTED")}}}}
+	rv["else"] = object{"properties": object{"deliveryCheck": object{"properties": object{"status": enum("READY", "BLOCKED")}}}}
 	s["SoftwareReleaseTag"] = object{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "not": pattern("[.][.]|[.]$"), "description": "Case-sensitive distribution label scoped to one project pipeline. Does not create a Git or OCI tag."}
 	s["SoftwareReleaseCursor"] = pattern("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}[.][a-f0-9]{64}$")
 	positive := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}

@@ -3,6 +3,7 @@ package mainline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -20,18 +21,12 @@ type RequirementRecord struct {
 	Decisions     []string
 	KeyDigest     string
 	RequestDigest string
-	Acceptance    []DeploymentReceipt
+	Acceptance    []domain.DeploymentReceipt
 }
-type DeploymentReceipt struct {
-	Run       devops.ResourceID `json:"runId"`
-	Version   uint64            `json:"version"`
-	Operation devops.ResourceID `json:"operationId"`
-	Manifest  string            `json:"manifestDigest"`
-}
-
 type RequirementView struct {
 	domain.Requirement
-	Actors []ReleaseActor `json:"actors,omitempty"`
+	DeliveryCheck *domain.RequirementDelivery `json:"deliveryCheck,omitempty"`
+	Actors        []ReleaseActor              `json:"actors,omitempty"`
 }
 
 type RequirementFilter struct {
@@ -161,31 +156,46 @@ func checkRequirementLink(ctx context.Context, tx Transaction, link domain.Requi
 	return nil
 }
 
-// Require every selected run to be the current signed deployment for its
-// pipeline. Older successful runs and rollback requests cannot qualify.
-func acceptDeployments(ctx context.Context, tx Transaction, r domain.Requirement, reads map[devops.ResourceID]port.Authorization) ([]DeploymentReceipt, error) {
-	sources := make([]ReleaseSource, 0, len(r.Changes))
-	var receipts []DeploymentReceipt
+// The same signed history check drives the preview and the serializable write.
+// A mismatch is visible only on the selected link, never as another run's identity.
+func checkDeployments(ctx context.Context, tx Transaction, r domain.Requirement, reads map[devops.ResourceID]port.Authorization) (*domain.RequirementDelivery, error) {
+	items := make([]domain.CheckedChange, 0, len(r.Changes))
 	for _, link := range r.Changes {
 		src, err := tx.ReleaseSource(ctx, r.Project, reads[link.Pipeline], "")
 		if err != nil {
 			return nil, err
 		}
 		t := src.Timeline
-		if t.ProjectID != r.Project || t.PipelineID != link.Pipeline || t.Rollback != nil || len(t.Deliveries) == 0 || t.Enrollment == nil {
-			return nil, domain.ErrRequirementConflict
+		if t.ProjectID != r.Project || t.PipelineID != link.Pipeline {
+			return nil, domain.ErrPublicationDenied
 		}
-		d := t.Deliveries[0]
-		if d.Phase != domain.Deployed || d.Candidate.RunID != link.Run || d.Candidate.Input != link.InputDigest || d.Artifact == nil || d.Handoff.Operation == "" || d.Handoff.Observed == 0 {
-			return nil, domain.ErrRequirementConflict
+		var current *domain.Delivery
+		verified := false
+		if len(t.Deliveries) > 0 {
+			current = &t.Deliveries[0]
+			if current.Candidate.RunID == link.Run && current.Candidate.Input == link.InputDigest && current.Phase == domain.Deployed && t.Rollback == nil && t.Enrollment != nil {
+				_, err = verifyRelease(ctx, r.Scope.TenantID, []ReleaseSource{src})
+				if err != nil && !errors.Is(err, errEvidence) {
+					return nil, err
+				}
+				verified = err == nil
+			}
 		}
-		receipts = append(receipts, DeploymentReceipt{link.Run, d.Version, d.Handoff.Operation, d.Artifact.ManifestDigest})
-		sources = append(sources, src)
+		items = append(items, link.CheckDeployment(current, t.Rollback != nil, verified))
 	}
-	if _, err := verifyRelease(ctx, r.Scope.TenantID, sources); err != nil {
-		return nil, err
+	return r.CheckDelivery(items)
+}
+
+// Never read today's environment when displaying or retrying an acceptance.
+func (rec RequirementRecord) acceptedDelivery() (*domain.RequirementDelivery, error) {
+	if len(rec.Acceptance) != len(rec.Item.Changes) {
+		return nil, domain.ErrRequirementConflict
 	}
-	return receipts, nil
+	items := make([]domain.CheckedChange, len(rec.Acceptance))
+	for i, link := range rec.Item.Changes {
+		items[i] = domain.CheckedChange{RequirementChange: link, Status: "DEPLOYED", Receipt: &rec.Acceptance[i]}
+	}
+	return rec.Item.CheckDelivery(items)
 }
 
 // Read the requested revision and collect independent IAM decisions before
@@ -283,6 +293,7 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 		}
 	}
 	var result RequirementRecord
+	var delivery *domain.RequirementDelivery
 	err = l.Store.WithinMainline(ctx, a, func(tx Transaction, now time.Time) error {
 		current, e := tx.Requirement(ctx, id, version, hash)
 		if e != nil {
@@ -314,10 +325,20 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 			row.TaskGate = heads[0].TaskGate
 			return nil
 		}
+		view := func() error {
+			if err := assess(&result.Item); err != nil {
+				return err
+			}
+			if result.Item.State == "REVIEWED" && len(result.Item.Changes) > 0 {
+				delivery, e = checkDeployments(ctx, tx, result.Item, reads)
+				return e
+			}
+			return nil
+		}
 		if c == nil || prior.KeyDigest != "" {
 			result = current
 			if c == nil && version == 0 {
-				return assess(&result.Item)
+				return view()
 			}
 			return nil
 		}
@@ -335,7 +356,11 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 			result.OwnerDecision = a.DecisionID
 		}
 		if c.Action == "ACCEPT" {
-			result.Acceptance, e = acceptDeployments(ctx, tx, next, reads)
+			check, err := checkDeployments(ctx, tx, current.Item, reads)
+			if err != nil {
+				return err
+			}
+			result.Acceptance, e = check.Confirm(c.DeliveryDigest)
 			if e != nil {
 				return e
 			}
@@ -343,12 +368,18 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 		if err := tx.SaveRequirement(ctx, result); err != nil {
 			return err
 		}
-		return assess(&result.Item)
+		return view()
 	})
 	if err != nil {
 		return empty, err
 	}
-	out := RequirementView{Requirement: result.Item}
+	if result.Item.State == "ACCEPTED" {
+		delivery, err = result.acceptedDelivery()
+		if err != nil {
+			return empty, err
+		}
+	}
+	out := RequirementView{Requirement: result.Item, DeliveryCheck: delivery}
 	if l.Actors != nil && len(result.Decisions) > 0 {
 		ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer cancel()

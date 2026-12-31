@@ -29,7 +29,13 @@ const draft = { ...base, ...row, action: "SAVE", actor: "operator", owner: "oper
   risk: "MEDIUM", changes: [change] };
 const reviewed = { ...draft, version: 2, action: "APPROVE", state: "REVIEWED", reason: "Verified", actor: "reviewer",
   actors: [...draft.actors, { id: "reviewer", username: "anna" }] };
-const accepted = { ...reviewed, version: 3, action: "ACCEPT", state: "ACCEPTED" };
+const deployed = { ...change, status: "DEPLOYED" as const, receipt: {
+  runId: change.runId, version: 5, operationId: "deploy-shipping", manifestDigest: "sha256:" + "e".repeat(64)
+} };
+const verifiedDelivery = { requirementVersion: 2, status: "READY" as const, digest: "sha256:" + "3".repeat(64), items: [deployed] };
+const readyForAcceptance = { ...reviewed, deliveryCheck: verifiedDelivery };
+const accepted = { ...reviewed, version: 3, action: "ACCEPT", state: "ACCEPTED",
+  deliveryCheck: { ...verifiedDelivery, status: "ACCEPTED" } };
 const defect = { ...reviewed, version: 4, action: "REPORT_DEFECT", state: "DEFECT" };
 function service(...items: (number | object)[]) {
   const f = vi.fn();
@@ -427,7 +433,7 @@ const taskGate = { requirementVersion: 2, status: "READY", total: 2, merged: 2, 
 
 it("keeps business acceptance closed until the outstanding repair passes and pins that exact test snapshot", async () => {
   const blocked = { ...taskGate, status: "BLOCKED", pending: 1, passed: 1, openDefects: 1 };
-  const f = service(list, { ...reviewed, taskGate: blocked }, { ...reviewed, taskGate }, { ...accepted, taskGate });
+  const f = service(list, { ...readyForAcceptance, taskGate: blocked }, { ...readyForAcceptance, taskGate }, { ...accepted, taskGate });
   render(entry());
   await select();
   await state("REVIEWED");
@@ -438,13 +444,13 @@ it("keeps business acceptance closed until the outstanding repair passes and pin
   decide("ACCEPT");
   await state("ACCEPTED");
   expect(JSON.parse(f.mock.calls[3]?.[1].body)).toEqual({ action: "ACCEPT", expectedVersion: 2,
-    taskDigest: taskGate.digest, reason: "Verified" });
+    taskDigest: taskGate.digest, deliveryDigest: verifiedDelivery.digest, reason: "Verified" });
   expect(document.querySelector('[data-task-gate="READY"]')).toBeTruthy();
 });
 
 it("drops a stale green status on conflict and requires linked work on the revised requirement", async () => {
   const stale = { ...taskGate, requirementVersion: 4, status: "STALE", total: 0, merged: 0, passed: 0 };
-  service(list, { ...reviewed, taskGate }, 409, { ...reviewed, version: 4, taskGate: stale });
+  service(list, { ...readyForAcceptance, taskGate }, 409, { ...reviewed, version: 4, taskGate: stale });
   render(entry());
   await select();
   await state("REVIEWED");
@@ -461,13 +467,13 @@ it("rejects a missing or substituted snapshot in an acceptance receipt", async (
   const client = requirementsClient("store", project.id, "session", installedRoutes);
   service(accepted, { ...accepted, taskGate: { ...taskGate, digest: change.inputDigest } });
   for (const key of ["missing", "substituted"]) {
-    await expect(client.submit(row.id, { action: "ACCEPT", expectedVersion: 2, reason: "Verified", taskDigest: taskGate.digest },
-      key, new AbortController().signal)).rejects.toThrow();
+    await expect(client.submit(row.id, { action: "ACCEPT", expectedVersion: 2, reason: "Verified", taskDigest: taskGate.digest, deliveryDigest: verifiedDelivery.digest },
+      key, new AbortController().signal, verifiedDelivery)).rejects.toThrow();
   }
 });
 
 it("records review, acceptance and a defect on exact versions, with owner and actor names and read-only history", async () => {
-  const f = service(list, draft, reviewed, accepted, defect, accepted, defect, defect);
+  const f = service(list, draft, readyForAcceptance, accepted, defect, accepted, defect, defect);
   render(entry());
   await select();
   await state("DRAFT");
@@ -483,7 +489,7 @@ it("records review, acceptance and a defect on exact versions, with owner and ac
   await state("DEFECT");
   const writes = f.mock.calls.slice(2, 5).map(([, init]) => init);
   expect(writes.map((init) => JSON.parse(init.body))).toEqual(["APPROVE", "ACCEPT", "REPORT_DEFECT"].map((action, i) =>
-    ({ action, expectedVersion: i + 1, reason: "Verified" })));
+    ({ action, expectedVersion: i + 1, reason: "Verified", ...(action === "ACCEPT" && { deliveryDigest: verifiedDelivery.digest }) })));
   expect(new Set(writes.map((init) => init.headers["Idempotency-Key"])).size).toBe(3);
   click("previous-version");
   await state("ACCEPTED");
@@ -517,8 +523,48 @@ it("keeps an outdated edit available to inspect without overwriting the next rev
   expect(f.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
 });
 
+it("shows the exact deployment blocker even with all tests passed, then confirms the refreshed receipt", async () => {
+  const waiting = { ...reviewed, taskGate, deliveryCheck: { requirementVersion: 2, status: "BLOCKED",
+    items: [{ ...change, status: "ROLLBACK_PENDING" }] } };
+  const f = service(list, waiting, { ...readyForAcceptance, taskGate });
+  render(entry());
+  await select();
+  await state("REVIEWED");
+  expect(btn("ACCEPT").disabled).toBe(true);
+  expect(screen.getByText("正在等待回滚完成")).toBeTruthy();
+  expect(document.querySelector("[data-deployment-status] [data-deployment-receipt]")).toBeNull();
+  click("refresh-requirement");
+  await waitFor(() => expect(document.querySelector("[data-delivery-check=READY]")).toBeTruthy());
+  click("ACCEPT");
+  expect(document.querySelector("dialog [data-deployment-status=DEPLOYED] [data-deployment-receipt]")).toBeTruthy();
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("rejects missing, partial and mismatched delivery snapshots including stale historical overlays", async () => {
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const bad = [undefined, { ...verifiedDelivery, status: "BLOCKED" }, { ...verifiedDelivery, requirementVersion: 3 },
+    { ...accepted.deliveryCheck, items: [] }, { ...accepted.deliveryCheck, digest: "bad" },
+    ...[{ inputDigest: verifiedDelivery.digest }, { pipelineId: "another" }, { runId: "bad" }, { status: "UNVERIFIED" },
+      { receipt: undefined }, { receipt: { ...deployed.receipt, version: 0 } },
+      { receipt: { ...deployed.receipt, runId: "pipeline-run-" + "c".repeat(48) } }]
+      .map(patch => ({ ...accepted.deliveryCheck, items: [{ ...deployed, ...patch }] }))];
+  service(...bad.map(deliveryCheck => ({ ...accepted, deliveryCheck })), readyForAcceptance);
+  const signal = new AbortController().signal;
+  for (let i = 0; i < bad.length; i++) await expect(client.get(row.id, 3, signal)).rejects.toThrow();
+  await expect(client.get(row.id, 2, signal)).rejects.toThrow();
+});
+
+it("rejects a receipt that echoes the submitted digest but changes the operation", async () => {
+  const client = requirementsClient("store", project.id, "session", installedRoutes);
+  const f = service({ ...accepted, deliveryCheck: { ...accepted.deliveryCheck,
+    items: [{ ...deployed, receipt: { ...deployed.receipt, operationId: "other" } }] } });
+  const command = { action: "ACCEPT" as const, expectedVersion: 2, reason: "Verified", deliveryDigest: verifiedDelivery.digest };
+  await expect(client.submit(row.id, command, "key", new AbortController().signal, verifiedDelivery)).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(1);
+});
+
 it("blocks stale acceptance without advancing versions or claiming a deployment", async () => {
-  const f = service(list, reviewed, 409, { ...reviewed, changes: [] });
+  const f = service(list, readyForAcceptance, 409, { ...reviewed, changes: [] });
   render(entry());
   await select();
   await state("REVIEWED");
@@ -899,7 +945,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
 
 const requested = { ...base, requirementId: row.id, requirementVersion: 2, release: row.release,
   version: 1, entry: 1, definitionVersion: 1, basisDigest: ready.basisDigest, requestedBy: "operator", actor: "operator",
-  action: "SUBMIT", reason: "Scope verified", submittedAt: row.updatedAt, recordedAt: row.updatedAt, expiresAt: "2026-12-28T11:15:23.976545Z" };
+  action: "SUBMIT", reason: "Scope verifiedDelivery", submittedAt: row.updatedAt, recordedAt: row.updatedAt, expiresAt: "2026-12-28T11:15:23.976545Z" };
 const waiting = withWorkflow({ ...matched, admission: { ...ready, status: "WAITING_REVIEW", canSubmit: false, last: requested } });
 const approval = { ...requested, version: 2, action: "APPROVE", actor: "reviewer" };
 const approved = withWorkflow({ ...matched, admission: { ...waiting.admission, last: approval, status: "APPROVED" } });

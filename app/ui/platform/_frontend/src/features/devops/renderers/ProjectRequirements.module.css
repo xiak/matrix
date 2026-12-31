@@ -115,6 +115,32 @@
   font-size: var(--xiak-font-size-small);
   line-height: 1.5;
 }
+.deployments {
+  display: grid;
+  gap: .25rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.deployments li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .125rem .875rem;
+  overflow-wrap: anywhere;
+}
+.deployments li > * { min-width: 0; max-width: 100%; }
+.deployments li:not([data-deployment-status="DEPLOYED"]) > div > span:last-child {
+  color: var(--xiak-color-text-strong);
+}
+.deployments [data-deployment-receipt] > summary {
+  cursor: pointer;
+  color: var(--xiak-color-accent-text);
+  padding-block: .25rem;
+  width: fit-content;
+}
+.deployments [data-deployment-receipt][open] { flex-basis: 100%; }
+.deployments [data-deployment-receipt] > div { padding-block-start: .25rem; }
 .taskGate p { margin: 0; color: var(--xiak-color-text-muted); }
 .taskGate strong { color: var(--xiak-color-text-strong); font-size: var(--xiak-font-size-body); }
 .taskGate .row { gap: .25rem .875rem; }
