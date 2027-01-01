@@ -1634,7 +1634,7 @@ func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
 	get(query, 403)
 	a.denyList = false
 	empty := get(query, 200)
-	if empty.Status != "READY" || len(empty.Projects) != 2 || empty.Projects[0] != "cart" || empty.Progress == nil || empty.Progress.Expected != 0 || empty.Summary == nil || empty.DeliverySummary == nil || empty.DeliverySummary.Tracked != 0 || empty.Trend == nil || empty.Trend.Days == nil || len(empty.Trend.Days) != 0 || empty.Trend.Overall.CheckToDeploy.P50 != nil || empty.DeliverySummary.TimeToPublish.P50 != nil || empty.Items == nil || empty.Digest == "" {
+	if empty.Status != "READY" || len(empty.Projects) != 2 || empty.Projects[0] != "cart" || empty.Progress == nil || empty.Progress.Expected != 0 || empty.Summary == nil || empty.DeliverySummary == nil || empty.DeliverySummary.Tracked != 0 || empty.Risks == nil || empty.Risks.PolicyVersion != 1 || empty.Risks.Items == nil || len(empty.Risks.Items) != 0 || empty.Trend == nil || empty.Trend.Days == nil || len(empty.Trend.Days) != 0 || empty.Trend.Overall.CheckToDeploy.P50 != nil || empty.DeliverySummary.TimeToPublish.P50 != nil || empty.Items == nil || empty.Digest == "" {
 		t.Fatal("empty history", empty)
 	}
 	for i := 66; i > 0; i-- {
@@ -1643,7 +1643,7 @@ func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
 	}
 	d.keys[0].PipelineID = "hidden"
 	report := get(query, 200)
-	if report.Status != "LIMIT" || report.Trend != nil || report.Progress != nil || len(report.Items) != 0 || report.Digest != "" || report.Summary != nil {
+	if report.Status != "LIMIT" || report.Risks != nil || report.Trend != nil || report.Progress != nil || len(report.Items) != 0 || report.Digest != "" || report.Summary != nil {
 		t.Fatal("partial limit response")
 	}
 	a.revoked = true
@@ -1654,7 +1654,7 @@ func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
 	a.runErr = port.ErrUnauthenticated
 	get(query, 401)
 	a.runErr = port.ErrPermissionDenied
-	if masked := get(dates+"&projectId=cart&projectId=shop", 200); masked.Digest != empty.Digest || masked.Progress.Expected != 0 {
+	if masked := get(dates+"&projectId=cart&projectId=shop", 200); masked.Digest != empty.Digest || masked.Progress.Expected != 0 || masked.Risks == nil || len(masked.Risks.Items) != 0 {
 		t.Fatal("hidden runs disclosed")
 	}
 	d.changed = true

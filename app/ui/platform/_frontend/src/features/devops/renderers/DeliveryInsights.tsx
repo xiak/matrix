@@ -7,6 +7,7 @@ import { Alert, Button, EmptyState, FormField, NativeSelect, PageHeader, Spinner
 import { checkHistory, deliveryOutcome, validWindow, type CheckHistory, type CheckSample, type DeliveryIndicators } from "../repositories/checkMetrics";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
+import { DeliveryRisks } from "./DeliveryRisks";
 import { CheckEntry, HistoryProgress } from "./CheckMetrics";
 import { ChangeTimingDialog, duration } from "./ChangeTiming";
 import { runMarkers } from "./DeliveryWorkbench";
@@ -17,7 +18,7 @@ import history from "./CheckMetrics.module.css";
 import styles from "./DeliveryInsights.module.css";
 
 type Props = {
-  routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
+  routes: DeliveryRoutes; tenant: string; credential: string; subjectId?: string; project: ResourceChoice;
   backLabel: string; onBack(): void; onExpired(): void;
 };
 type Ready = Extract<CheckHistory, { status: "READY" }>;
@@ -36,6 +37,8 @@ export default function DeliveryInsights(props: Props) {
   const { project, routes, tenant, credential, onExpired } = props;
   const t = useTranslations("DeliveryInsights");
   const m = useTranslations("CheckMetrics");
+  const r = useTranslations("DeliveryRisks");
+  const [risks, chooseRisks] = useState(false);
   const root = useRef<HTMLElement>(null);
   const [period, choose] = useState(7);
   const [draft, edit] = useState(() => recent(7));
@@ -74,6 +77,16 @@ export default function DeliveryInsights(props: Props) {
     data-delivery-insights={failure ?? report?.status ?? (loading ? "loading" : "editing")}>
     <PageHeader title={t("title")} context={project.name} back={{ label: props.backLabel, onClick: props.onBack }}
       refresh={query ? { action: "refresh-insights", label: m("read"), refreshing: loading, onClick: () => submit(period) } : undefined} />
+    <div className={styles.tabs} role="group" aria-label={t("title")}>
+      <Button size="small" variant="ghost" data-insights-view="overview" aria-pressed={!risks}
+        onClick={() => chooseRisks(false)}>{r("overview")}</Button>
+      <Button size="small" variant="ghost" data-insights-view="risks" aria-pressed={risks}
+        onClick={() => chooseRisks(true)}>{r("title")}
+        {report?.status === "READY" && report.items.length > 0 && <span data-open-risks="">
+          {report.risks.items.filter(row => row.state !== "CLEARED").length}
+        </span>}
+      </Button>
+    </div>
     <div className={styles.toolbar}>
       <div className={styles.periods} role="group" aria-label={t("window")}>
         {[1, 7, 14, 30, 0].map(n => <Button key={n} size="small" variant="ghost" data-period={n} aria-pressed={period === n}
@@ -95,7 +108,7 @@ export default function DeliveryInsights(props: Props) {
     {failure ? <Alert status="warning">{m(failure)}</Alert> :
       loading ? <Spinner /> : report?.status === "LIMIT" ? <Alert status="warning">{t("limit")}</Alert> :
       report?.status === "GAP" ? <div className={history.panel}><HistoryProgress report={report} /></div> :
-      report?.status === "READY" ? <Dashboard report={report} {...props} invalidate={invalidate} /> : null}
+      report?.status === "READY" ? <Dashboard report={report} {...props} risks={risks} reread={() => submit(period)} invalidate={invalidate} /> : null}
   </section>;
 }
 
@@ -148,8 +161,8 @@ function Trend({ report, metric, day, pick }: { report: Ready; metric: Metric; d
   </div>;
 }
 
-function Dashboard({ report, routes, credential, onExpired, invalidate }: Props & {
-  report: Ready; invalidate(failure: "missing" | "denied" | "changed"): void;
+function Dashboard({ report, routes, credential, subjectId, risks, reread, onExpired, invalidate }: Props & {
+  report: Ready; risks: boolean; reread(): void; invalidate(failure: "missing" | "denied" | "changed"): void;
 }) {
   const t = useTranslations("DeliveryInsights");
   const m = useTranslations("CheckMetrics");
@@ -182,7 +195,8 @@ function Dashboard({ report, routes, credential, onExpired, invalidate }: Props 
     [m("timeToDeploy"), d.timeToDeploy], [m("timeToRollback"), d.timeToRollback]
   ] as const;
   return <div className={styles.dashboard}>
-    {!report.items.length ? <EmptyState compact icon={<ChartNoAxesCombined />} title={m("empty")} /> : <>
+    {risks ? <DeliveryRisks {...{ report, routes, credential, subjectId, markers, inspect, onExpired, reread, span }} /> :
+      !report.items.length ? <EmptyState compact icon={<ChartNoAxesCombined />} title={m("empty")} /> : <>
       <div className={styles.metrics} role="group" aria-label={t("measures")}>
         {metrics.map((key, index) => {
           const Icon = icons[index]!;

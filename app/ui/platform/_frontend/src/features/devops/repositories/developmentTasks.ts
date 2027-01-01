@@ -178,6 +178,26 @@ function checkTesting(task: Task, detail: boolean, reviewer?: string) {
   if (status !== expected || last?.reviewerId !== who || last?.recordedAt !== at) invalid();
 }
 
+// A binding and MR identify candidates only. Never surface an unrelated attempt,
+// or a row that changed owner, head, or binding between the two authorized reads.
+export async function taskForCheck(api: Pick<ReturnType<typeof developmentTasks>, "read">, signal: AbortSignal,
+  check: { repositoryBindingId: string; changeNumber: number; pipelineId: string; runId: string; checkState: string },
+  mergeCommit?: string) {
+  const list = await api.read(signal);
+  const candidates = list.items.filter(t => t.bindingId === check.repositoryBindingId && t.mergeRequest === check.changeNumber);
+  if (signal.aborted || candidates.length !== 1) return;
+  const match = candidates[0]!;
+  const page = await api.read(signal, match.id);
+  const task = page.items[0]!;
+  if (page.ownerId !== list.ownerId || task.ownerId !== match.ownerId || task.version !== match.version ||
+      task.mergeRequest !== match.mergeRequest || task.headCommit !== match.headCommit ||
+      task.bindingId !== match.bindingId || task.bindingDigest !== match.bindingDigest || task.sourceDigest !== match.sourceDigest ||
+      task.workflowDigest !== match.workflowDigest || task.workflowId !== match.workflowId ||
+      mergeCommit && task.merge && task.merge.mergeCommit !== mergeCommit ||
+      !task.runs?.some(r => r.runId === check.runId && r.pipelineId === check.pipelineId && r.state === check.checkState)) return;
+  return { page, task };
+}
+
 export function developmentTasks(tenant: string, project: string, owner: string | undefined, credential: string, routes: DeliveryRoutes) {
   const root = routes.devops + "projects/" + project + "/development-tasks";
   const tests = routes.devops + "projects/" + project + "/test-requests";

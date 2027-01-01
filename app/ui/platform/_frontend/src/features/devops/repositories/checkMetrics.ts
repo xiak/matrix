@@ -159,11 +159,88 @@ function checkTrend(trend: DeliveryTrend, items: HistoryItem[]) {
   }
 }
 
+export type DeliveryRisk = {
+  kind: "STALLED" | "CHECK_FAILURES" | "SLOW_DELIVERY" | "DELIVERY_FAILURE";
+  state: "ACTIVE" | "VERIFYING" | "CLEARED";
+  runIds: string[];
+  stepVersion?: number;
+};
+type RiskReview = { policyVersion: 1; items: DeliveryRisk[] };
+type Observation = { run: string; time: bigint; duration: bigint; failed: boolean };
+
+// Verify the exact order, baseline, and recovery witnesses before allowing drill-down.
+function episodes(samples: Observation[], kind: "SLOW_DELIVERY" | "CHECK_FAILURES"): DeliveryRisk[] {
+  const count = kind === "SLOW_DELIVERY" ? 3 : 0;
+  samples.sort((a, b) => Number(a.time - b.time) || (a.run < b.run ? -1 : 1));
+  const items: DeliveryRisk[] = [];
+  for (let i = count; i + 1 < samples.length; i++) {
+    const median = count && samples.slice(i - count, i).map(p => p.duration).sort((a, b) => Number(a - b))[1]!;
+    const breach = (p: Observation) => typeof median === "bigint" ?
+      p.duration - median >= 300_000_000n && p.duration * 2n >= median * 3n : p.failed;
+    if (!breach(samples[i]!) || !breach(samples[i + 1]!)) continue;
+    const runIds = samples.slice(i - count, i + 2).map(p => p.run);
+    let normal = 0;
+    i++;
+    while (normal < 2 && i + 1 < samples.length) {
+      const next = samples[++i]!;
+      runIds.push(next.run);
+      normal = breach(next) ? 0 : normal + 1;
+    }
+    items.push({ kind, runIds, state: normal === 2 ? "CLEARED" : normal ? "VERIFYING" : "ACTIVE" });
+  }
+  return items;
+}
+
+export function reviewRisks(rows: HistoryItem[], observedAt: string): RiskReview {
+  const items: DeliveryRisk[] = [];
+  const groups = new Map<string, { checks: Observation[]; deployments: Observation[] }>();
+  for (const { projectId, check, delivery } of rows) {
+    if (check.replay || !["SUCCEEDED", "FAILED"].includes(check.checkState)) continue;
+    const key = JSON.stringify([projectId, check.pipelineId, check.repositoryBindingId]);
+    const series = groups.get(key) ?? { checks: [], deployments: [] };
+    groups.set(key, series);
+    const run = check.runId;
+    series.checks.push({ run, time: instant(check.completedAt!), failed: check.checkState === "FAILED", duration: 0n });
+    if (!delivery) continue;
+    const { steps } = delivery;
+    for (const [i, step] of steps.entries()) {
+      if (step.phase === "DEPLOYED") {
+        const time = instant(step.observedAt);
+        series.deployments.push({ run, time, failed: false, duration: time - instant(check.startedAt) });
+      }
+      if (!["BUILDING", "PUBLISHING", "DEPLOYING", "ROLLING_BACK"].includes(step.phase)) continue;
+      const next = steps[i + 1];
+      if (instant(next?.receivedAt ?? observedAt) - instant(step.receivedAt) >= 1_800_000_000n)
+        items.push({ kind: "STALLED", state: next ? "CLEARED" : "ACTIVE", stepVersion: step.version, runIds: [run] });
+    }
+    const failed = steps.find(s => s.phase === "DEPLOY_FAILED" || s.phase === "ROLLBACK_FAILED");
+    const last = steps.at(-1)!.phase;
+    if (failed) items.push({ kind: "DELIVERY_FAILURE", stepVersion: failed.version, runIds: [run],
+      state: last === "ROLLED_BACK" ? "CLEARED" : last === "ROLLING_BACK" ? "VERIFYING" : "ACTIVE" });
+  }
+  for (const { checks, deployments } of groups.values()) {
+    items.push(...episodes(checks, "CHECK_FAILURES"), ...episodes(deployments, "SLOW_DELIVERY"));
+  }
+  return { policyVersion: 1, items };
+}
+
+function checkRisks(review: RiskReview, rows: HistoryItem[], observedAt: string) {
+  if (review?.policyVersion !== 1 || !Array.isArray(review.items)) invalid();
+  const expected = reviewRisks(rows, observedAt).items;
+  if (review.items.length !== expected.length) invalid();
+  for (const [i, item] of expected.entries()) {
+    const risk = review.items[i];
+    if (risk?.kind !== item.kind || risk.state !== item.state || risk.stepVersion !== item.stepVersion ||
+        !Array.isArray(risk.runIds) || risk.runIds.length !== item.runIds.length ||
+        item.runIds.some((run, j) => run !== risk.runIds[j])) invalid();
+  }
+}
+
 type HistoryResponse = {
   scope: { tenantId: string }; window: CheckWindow; observedAt: string; projectIds: string[]; items: HistoryItem[];
-} & ({ status: "READY"; progress: Progress; summary: Summary; deliverySummary: DeliverySummary; trend: DeliveryTrend; evidenceDigest: string } |
-  { status: "GAP"; progress: Progress; summary?: never; deliverySummary?: never; trend?: never; evidenceDigest?: never } |
-  { status: "LIMIT"; progress?: never; summary?: never; deliverySummary?: never; trend?: never; evidenceDigest?: never });
+} & ({ status: "READY"; progress: Progress; summary: Summary; deliverySummary: DeliverySummary; trend: DeliveryTrend; risks: RiskReview; evidenceDigest: string } |
+  { status: "GAP"; progress: Progress; summary?: never; deliverySummary?: never; trend?: never; risks?: never; evidenceDigest?: never } |
+  { status: "LIMIT"; progress?: never; summary?: never; deliverySummary?: never; trend?: never; risks?: never; evidenceDigest?: never });
 
 const instant = (startedAt: string) => checkSpan({ startedAt }).start;
 type Phase = DeliveryStep["phase"];
@@ -248,7 +325,7 @@ export async function checkHistory(routes: DeliveryRoutes, credential: string, t
       !Array.isArray(report.projectIds) || report.projectIds.length !== expected.length ||
       report.projectIds.some((p, i) => p !== expected[i]) || !Array.isArray(report.items) || report.items.length > 64) invalid();
   if (report.status !== "READY" && (report.items.length || report.summary !== undefined ||
-      report.deliverySummary !== undefined || report.trend !== undefined || report.evidenceDigest !== undefined)) invalid();
+      report.deliverySummary !== undefined || report.trend !== undefined || report.risks !== undefined || report.evidenceDigest !== undefined)) invalid();
   if (report.status === "LIMIT") {
     if (report.progress !== undefined) invalid();
     return { ...report, items: [] as CheckSample[] };
@@ -295,6 +372,7 @@ export async function checkHistory(routes: DeliveryRoutes, credential: string, t
   if (steps !== p.deliveryExpected || (latest !== undefined && latest !== instant(p.lastProcessedAt!))) invalid();
   checkDeliverySummary(report.deliverySummary, deliveries);
   checkTrend(report.trend, report.items);
+  checkRisks(report.risks, report.items, report.observedAt);
   return { ...report, items, receipts };
 }
 

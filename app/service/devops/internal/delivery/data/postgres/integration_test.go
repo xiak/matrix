@@ -3109,17 +3109,18 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				}
 			}
 
-			history := func(grant mainline.ProjectAuthorization) mainline.CheckHistory {
+			historyAt := func(source mainline.Ledger, grant mainline.ProjectAuthorization) mainline.CheckHistory {
 				t.Helper()
 				a := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "collection")
 				a.List = true
-				result, e := ledger.CheckHistory(ctx, a, pipelineList, []devopsv1.ResourceID{projectID},
+				result, e := source.CheckHistory(ctx, a, pipelineList, []devopsv1.ResourceID{projectID},
 					domain.CheckWindow{From: window.From, Until: window.Until}, grant)
 				if e != nil || result.Progress == nil {
 					t.Fatal("delivery history", e)
 				}
 				return result
 			}
+			history := func(grant mainline.ProjectAuthorization) mainline.CheckHistory { return historyAt(ledger, grant) }
 			consume := func() {
 				t.Helper()
 				for range 64 {
@@ -3139,7 +3140,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				p := report.Progress
 				if report.Status != "GAP" || p.Through != nil || p.LastProcessedAt != nil || p.Expected != 1 || p.Indexed != 0 ||
 					p.DeliveryExpected != int(stage.Version) || p.DeliveryConflicts != conflicts || p.DeliveryIndexed+missing+conflicts != int(stage.Version) ||
-					len(report.Items) != 0 || report.Summary != nil || report.DeliverySummary != nil || report.Trend != nil || report.Digest != "" {
+					len(report.Items) != 0 || report.Summary != nil || report.DeliverySummary != nil || report.Risks != nil || report.Trend != nil || report.Digest != "" {
 					t.Fatalf("incomplete delivery leaked into metrics: %s %+v", report.Status, p)
 				}
 			}
@@ -3151,11 +3152,32 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				len(initial.Items) != 1 || initial.Items[0].Delivery == nil || initial.Items[0].Delivery.ArtifactID != "" || initial.Items[0].Delivery.MergeCommit != candidate.Commit {
 				t.Fatalf("expected original pair and build only: %+v", initial)
 			}
+			t.Run("risk review ages authorized receipts without changing the ledger", func(t *testing.T) {
+				later := ledger
+				later.Store = historyClock{ledger.Store, initial.Items[0].Delivery.Steps[0].ReceivedAt.Add(30 * time.Minute)}
+				late := historyAt(later, reader)
+				if initial.Risks == nil || len(initial.Risks.Items) != 0 || late.Digest != initial.Digest || late.Risks == nil || len(late.Risks.Items) != 1 {
+					t.Fatal("risk clock changed the evidence or skipped the silence threshold")
+				}
+				signal := late.Risks.Items[0]
+				if signal.Kind != "STALLED" || signal.State != "ACTIVE" || signal.StepVersion != 1 || len(signal.RunIDs) != 1 || signal.RunIDs[0] != r.ID {
+					t.Fatal("waiting stage lost its exact original run", signal)
+				}
+				hidden := historyAt(later, func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+					if kind == iamv1.ResourcePipelineRun {
+						return port.Authorization{}, port.ErrPermissionDenied
+					}
+					return reader(action, kind, id)
+				})
+				if hidden.Risks == nil || len(hidden.Risks.Items) != 0 || len(hidden.Items) != 0 {
+					t.Fatal("concealed stage produced a warning")
+				}
+			})
 			advance(false)
 			assertGap(2, 0)
 			consume()
 			published := history(reader)
-			if published.Status != "READY" || published.Digest == initial.Digest || published.Items[0].Delivery.ArtifactID != stage.Artifact.ID ||
+			if published.Status != "READY" || published.Risks == nil || len(published.Risks.Items) != 0 || published.Digest == initial.Digest || published.Items[0].Delivery.ArtifactID != stage.Artifact.ID ||
 				published.DeliverySummary.Published != 1 || published.DeliverySummary.TimeToPublish.Samples != 1 || published.DeliverySummary.Deployed != 0 {
 				t.Fatal("subsequent publication was lost or counted as deployment")
 			}
@@ -4546,6 +4568,16 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 	t.Run("workflow replays the activated graph and drains terminal events once", func(t *testing.T) {
 		testWorkflowRuntime(t, ctx, admin, repository, usecase, admissionUsecase)
 	})
+}
+
+// Keep the persisted receipts unchanged while observing a later read clock.
+type historyClock struct {
+	mainline.Repository
+	at time.Time
+}
+
+func (c historyClock) WithinMainline(ctx context.Context, a port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
+	return c.Repository.WithinMainline(ctx, a, func(tx mainline.Transaction, _ time.Time) error { return fn(tx, c.at) })
 }
 
 type developmentProvider struct {

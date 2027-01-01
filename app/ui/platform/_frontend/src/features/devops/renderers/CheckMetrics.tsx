@@ -97,8 +97,8 @@ function DeliveryHistory({ item }: { item: HistoryItem }) {
   </section>;
 }
 
-export function CheckEntry({ row, marker, source, inspect, outcome }: {
-  row: CheckSample; marker?: string; source?: HistoryItem; outcome?: string; inspect(row: CheckSample): void;
+export function CheckEntry({ row, marker, source, inspect, outcome, children }: {
+  row: CheckSample; marker?: string; source?: HistoryItem; outcome?: string; children?: React.ReactNode; inspect(row: CheckSample): void;
 }) {
   const t = useTranslations("CheckMetrics");
   const timing = useTranslations("ChangeTiming");
@@ -138,6 +138,7 @@ export function CheckEntry({ row, marker, source, inspect, outcome }: {
         {(["runId", "repositoryBindingId", "revisionDigest", "inputDigest"] as const).map(k =>
           <div key={k}><dt>{t(k)}</dt><dd>{row[k]}</dd></div>)}
       </dl>
+      {expanded && children}
       {expanded && source && <DeliveryHistory item={source} />}
     </div>
   </details>;
