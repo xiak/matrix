@@ -71,6 +71,7 @@ type CheckHistory struct {
 	Progress        *HistoryProgress        `json:"progress,omitempty"`
 	Items           []HistoryItem           `json:"items"`
 	Summary         *domain.CheckSummary    `json:"summary,omitempty"`
+	Trend           *domain.DeliveryTrend   `json:"trend,omitempty"`
 	DeliverySummary *domain.DeliverySummary `json:"deliverySummary,omitempty"`
 	Digest          string                  `json:"evidenceDigest,omitempty"`
 }
@@ -270,6 +271,11 @@ func (r *CheckHistory) reconcile(records []CheckRecord) error {
 	if err != nil {
 		return err
 	}
+	trend, err := domain.SummarizeTrend(samples, deliveries)
+	if err != nil {
+		return err
+	}
+	r.Trend = &trend
 	r.DeliverySummary = &delivery
 	raw, err := json.Marshal([]any{"matrix.check-history.v2", r.Scope, r.Projects, r.Window, facts})
 	if err != nil {

@@ -10,6 +10,54 @@ import (
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestDeliveryTrendKeepsOriginalAdmissionAndIndependentOutcomes(t *testing.T) {
+	midnight := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	var checks []CheckSample
+	var history []*DeliverySample
+	add := func(start time.Time, state devopsv1.PipelineRunState, replay bool, retries int, phases ...DeliveryPhase) {
+		finish := start.Add(time.Second)
+		checks = append(checks, CheckSample{StartedAt: start, CompletedAt: &finish, State: state, Replay: replay, Retried: retries})
+		var chain *DeliverySample
+		for _, phase := range phases {
+			if chain == nil {
+				chain = &DeliverySample{CheckCompletedAt: finish}
+			}
+			chain.Steps = append(chain.Steps, DeliveryStep{Phase: phase, ObservedAt: midnight.Add(time.Minute)})
+		}
+		history = append(history, chain)
+	}
+	add(midnight, devopsv1.PipelineRunSucceeded, false, 0, Deployed, RollingBack, RollbackFailed)
+	add(midnight, devopsv1.PipelineRunFailed, false, 2)
+	add(midnight, devopsv1.PipelineRunSucceeded, true, 1)
+	add(midnight, devopsv1.PipelineRunCancelled, false, 1)
+	add(midnight, devopsv1.PipelineRunManualIntervention, false, 0)
+	add(midnight.Add(-time.Second), devopsv1.PipelineRunSucceeded, false, 0, DeployFailed, RollingBack, RolledBack)
+	for i := 1; i <= 3; i++ {
+		add(midnight.Add(-time.Duration(i)*time.Minute), devopsv1.PipelineRunSucceeded, false, 0, Deployed)
+	}
+	trend, err := SummarizeTrend(checks, history)
+	o := trend.Overall
+	if err != nil || len(trend.Days) != 2 || trend.Days[0].Date != "2026-12-31" || trend.Days[1].Date != "2027-01-01" ||
+		o.Passed != 5 || o.Failed != 1 || o.Retried != 1 || o.Deployed != 4 || o.DeployFailed != 1 || o.RolledBack != 1 || o.RollbackFailed != 1 ||
+		o.CheckToDeploy.Samples != 4 || *o.CheckToDeploy.P50 != 120000000 || *o.CheckToDeploy.P95 != 240000000 ||
+		trend.Days[0].Outcomes.RolledBack != 1 || trend.Days[1].Outcomes.Failed != 1 || trend.Days[1].Outcomes.Passed != 1 {
+		t.Fatal(trend, err)
+	}
+	empty, err := SummarizeTrend(checks[2:5], history[2:5])
+	if err != nil || empty.Overall != (DeliveryIndicators{}) || len(empty.Days) != 1 || empty.Days[0].Outcomes != (DeliveryIndicators{}) {
+		t.Fatal("an excluded check became a measured outcome", empty, err)
+	}
+	history[2] = history[0]
+	if _, err = SummarizeTrend(checks, history); !errors.Is(err, errCheckClock) {
+		t.Fatal("replay contributed a delivery")
+	}
+	history[2] = nil
+	history[0].Steps[0].ObservedAt = midnight.Add(-time.Second)
+	if _, err = SummarizeTrend(checks, history); !errors.Is(err, errCheckClock) {
+		t.Fatal("deployment before check completion")
+	}
+}
+
 func TestDeliveryIntervalsStartAtPairAndCountOnlyObservedOutcomes(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var rows []DeliverySample

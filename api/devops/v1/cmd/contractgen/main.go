@@ -2118,14 +2118,23 @@ func deliverySchemas(s object) {
 		"delivery": ref("DeliverySample"), "check": object{"allOf": []any{ref("CheckSample"), object{"required": []string{"completedAt"}, "properties": object{"checkState": enum("SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION")}}}}}, "delivery")
 	s["HistoryItem"].(object)["if"] = object{"required": []string{"delivery"}}
 	s["HistoryItem"].(object)["then"] = object{"properties": object{"check": object{"properties": object{"checkState": object{"const": "SUCCEEDED"}, "replay": object{"const": false}}}}}
+	closed("DeliveryIndicators", object{
+		"passed": historyCount, "failed": historyCount, "retried": historyCount,
+		"deployed": historyCount, "deployFailed": historyCount, "rolledBack": historyCount, "rollbackFailed": historyCount,
+		"checkToDeploy": ref("CheckPercentiles"),
+	})
+	s["DeliveryIndicators"].(object)["description"] = "Original passed and failed checks by admission, excluding replays. Retried counts such checks with at least one retry. Deployment and rollback outcomes count separately. Check-to-deploy spans admission to a successful deployment observation."
+	closed("DeliveryDay", object{"date": object{"type": "string", "format": "date"}, "outcomes": ref("DeliveryIndicators")})
+	closed("DeliveryTrend", object{"overall": ref("DeliveryIndicators"), "days": list("DeliveryDay", 0, 32)})
+	s["DeliveryTrend"].(object)["description"] = "Ascending UTC dates with visible terminal admissions. Later observations stay with their admission day. Overall percentiles use individual spans. A 31-day interval can intersect 32 UTC dates."
 	closed("CheckHistory", object{
 		"scope": ref("ResourceScope"), "projectIds": historyProjects(), "window": object{"allOf": []any{ref("CheckWindow"), object{"properties": object{"pipelineId": false}}}},
-		"observedAt": stamp, "status": enum("READY", "GAP", "LIMIT"), "progress": ref("HistoryProgress"), "items": list("HistoryItem", 0, 64), "summary": ref("CheckSummary"), "deliverySummary": ref("DeliverySummary"), "evidenceDigest": digest,
-	}, "summary", "deliverySummary", "evidenceDigest", "progress")
+		"observedAt": stamp, "status": enum("READY", "GAP", "LIMIT"), "progress": ref("HistoryProgress"), "items": list("HistoryItem", 0, 64), "summary": ref("CheckSummary"), "deliverySummary": ref("DeliverySummary"), "trend": ref("DeliveryTrend"), "evidenceDigest": digest,
+	}, "summary", "deliverySummary", "trend", "evidenceDigest", "progress")
 	s["CheckHistory"].(object)["oneOf"] = []any{
-		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "progress": false, "summary": false, "deliverySummary": false, "evidenceDigest": false}},
-		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "deliverySummary": false, "evidenceDigest": false}, "required": []string{"progress"}},
-		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}, "deliveryConflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "deliverySummary", "evidenceDigest", "progress"}},
+		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "progress": false, "summary": false, "deliverySummary": false, "trend": false, "evidenceDigest": false}},
+		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "deliverySummary": false, "trend": false, "evidenceDigest": false}, "required": []string{"progress"}},
+		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}, "deliveryConflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "deliverySummary", "trend", "evidenceDigest", "progress"}},
 	}
 	closed("PersonalReplay", object{"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "updatedAt": stamp})
 	label := object{"type": "string", "minLength": 1, "maxLength": 240}
