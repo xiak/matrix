@@ -2,7 +2,10 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
@@ -66,5 +69,34 @@ func (t mainlineTx) ReadRiskReminder(ctx context.Context, id string, at time.Tim
  (tenant_id,project_id,viewer_id,reminder_id,read_at,decision_id,request_id)
  VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
 		t.auth.TenantID, t.auth.Resource.ID, t.auth.Subject.ID, id, at, t.auth.DecisionID, t.auth.RequestID)
+	return err
+}
+
+func (t mainlineTx) RiskSubscriptions(ctx context.Context) (mainline.RiskSubscriptionRecord, error) {
+	var record mainline.RiskSubscriptionRecord
+	var raw []byte
+	err := t.tx.QueryRow(ctx, `SELECT revision, items, key_digest, request_digest FROM delivery.risk_subscription_revisions
+ WHERE tenant_id=$1 AND viewer_id=$2 ORDER BY revision DESC LIMIT 1`, t.auth.TenantID, t.auth.Subject.ID).
+		Scan(&record.Revision, &raw, &record.KeyDigest, &record.RequestDigest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		record.Items = []domain.RiskSubscription{}
+		return record, nil
+	}
+	if err != nil {
+		return record, err
+	}
+	err = decodeDocument("RiskSubscriptions", raw, &record.Items)
+	return record, err
+}
+
+func (t mainlineTx) AppendRiskSubscriptions(ctx context.Context, r mainline.RiskSubscriptionRecord) error {
+	if !t.auth.List {
+		if err := t.requireProject(ctx); err != nil {
+			return err
+		}
+	}
+	_, err := t.tx.Exec(ctx, `INSERT INTO delivery.risk_subscription_revisions
+ (tenant_id,viewer_id,revision,items,key_digest,request_digest,decision_id,request_id)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, t.auth.TenantID, t.auth.Subject.ID, r.Revision, r.Items, r.KeyDigest, r.RequestDigest, t.auth.DecisionID, t.auth.RequestID)
 	return err
 }

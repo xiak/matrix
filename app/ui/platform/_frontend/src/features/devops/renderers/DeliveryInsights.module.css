@@ -89,7 +89,7 @@
 .toolbar > span:last-child:not(:only-of-type) { margin-inline-start: auto; }
 .toolbar > * { min-width: 0; max-width: 100%; }
 .toolbar > h3 { margin-inline-end: auto; }
-.toolbar select { width: auto; max-width: min(100%, 18rem); text-overflow: ellipsis; }
+.toolbar select, .subscribe select { width: auto; max-width: min(100%, 18rem); text-overflow: ellipsis; }
 .periods { column-gap: .125rem; }
 .periods button { padding-inline: .625rem; color: var(--xiak-color-text-muted); }
 .periods [aria-pressed=true] {
@@ -204,7 +204,7 @@
   .periods button { padding-inline: .375rem; }
   .bands > div { grid-template-columns: minmax(0, 1.55fr) 2.25rem repeat(2, minmax(0, 1fr)); gap: .25rem; }
   .toolbar h3 { flex-basis: 100%; }
-  .toolbar select { width: 100%; max-width: 100%; }
+  .toolbar select, .subscribe select { width: 100%; max-width: 100%; }
 }
 
 .inbox {

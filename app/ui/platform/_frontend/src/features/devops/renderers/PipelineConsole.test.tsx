@@ -15,8 +15,8 @@ import { taskCatalog } from "../repositories/taskCatalog";
 import { checkPlan } from "../repositories/planCheck";
 import { hostingObserver } from "../repositories/hostingObserver";
 import DeliveryInsights from "./DeliveryInsights";
-import { RiskAlerts, useRiskInbox } from "./RiskInbox";
-import { validateInbox, type RiskInbox } from "../repositories/riskFollowUp";
+import { RiskAlerts, useRiskInbox, type RiskTarget } from "./RiskInbox";
+import { validateInbox, validateSubscriptions, type RiskInbox } from "../repositories/riskFollowUp";
 import DeploymentWatch from "./DeploymentWatch";
 import { watchClient } from "../repositories/deploymentWatch";
 import DevOpsWorkspace from "./DevOpsWorkspace";
@@ -3993,7 +3993,8 @@ it("discards abandoned reads across project changes, manual refresh, account cha
     if (n !== 1) f.mockResolvedValueOnce(visibleProjects()).mockResolvedValueOnce(page([]));
     f.mockReturnValueOnce(pending.promise);
   }
-  vi.stubGlobal("fetch", f);
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url.endsWith("/risk-subscriptions")
+    ? Promise.resolve(Response.json(subscriptionList([], "one"))) : f(url, init));
   const view = (subjectId: string) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser"
     sessionId="session" subjectId={subjectId} git zot hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>;
   const ui = render(view("one"));
@@ -8453,52 +8454,155 @@ it("keeps read receipts personal and rejects mixed viewers, obsolete windows and
   }
 });
 
-it("polls a watched project only while visible, acknowledges one task and drops it on revoked access", async () => {
-  const sample = inboxSample();
-  const visit = vi.fn();
-  function MyAlerts() {
-    const inbox = useRiskInbox(installedRoutes, "tenant", "reviewer", "browser", [{ id: "sales", name: "Orders" }], expire);
-    return <RiskAlerts inbox={inbox} current="sales" visit={visit} />;
+function subscriptionList(projects: (string | undefined)[], viewerId = "reviewer", revision = projects.length) {
+  return { viewerId, scope: { tenantId: "tenant" }, revision, items: projects.map((projectId, i) => ({ projectId, number: i + 1 })) };
+}
+
+it("rejects mixed viewers, duplicate projects, reordered slots and unexpected changes in a subscription receipt", () => {
+  const previous = subscriptionList(["sales", "tools"]);
+  const change = { key: "key", previous, change: { unsubscribe: 2 } };
+  const valid = subscriptionList(["sales"], "reviewer", 3);
+  expect(validateSubscriptions(valid, "tenant", "reviewer", change)).toBe(valid);
+  for (const body of [previous, subscriptionList(["tools"], "reviewer", 3), subscriptionList([], "reviewer", 3)]) {
+    expect(() => validateSubscriptions(body, "tenant", "reviewer", change)).toThrow();
   }
+  for (const body of [subscriptionList(["sales", "sales"]), subscriptionList(["tools"], "other"),
+    subscriptionList(["bad/id"]), subscriptionList(["sales"], "reviewer", 0), { ...previous, scope: { tenantId: "other" } },
+    { ...previous, items: [...previous.items].reverse() }, subscriptionList(Array(9).fill(undefined))]) {
+    expect(() => validateSubscriptions(body, "tenant", "reviewer")).toThrow();
+  }
+});
+
+const inboxAction = (name: string) => fireEvent.click(insightSelectors("[data-action=" + name + "]"));
+function alertResponse(url: string, projectId: string, read = false, viewerId = "reviewer") {
+  const q = new URL(url, "https://example.invalid").searchParams;
+  const sample = inboxSample();
+  return Response.json({ ...sample, projectId, viewerId, window: { from: q.get("from"), until: q.get("until") },
+    items: [{ ...sample.items[0], read }] });
+}
+
+function AlertDesk({ visit = vi.fn(), current, viewer = "reviewer" }: { visit?: (to: RiskTarget) => void; current?: string; viewer?: string }) {
+  const inbox = useRiskInbox(installedRoutes, "tenant", viewer, "browser", [
+    { id: "sales", name: "Orders" }, { id: "tools", name: "Orders" }
+  ], expire);
+  return <RiskAlerts inbox={inbox} current={current} visit={visit} />;
+}
+
+it("polls visible subscribed projects, acknowledges the selected task and drops it on revoked access", async () => {
+  let denied = false;
+  let subscribed = false;
+  const visit = vi.fn();
   const api = vi.fn(async (url: string, init: RequestInit) => {
-    const query = new URL(url, "https://example.invalid").searchParams;
-    const window = { from: query.get("from"), until: query.get("until") };
-    return Response.json({ ...sample, window, items: [{ ...sample.items[0], read: init.method === "POST" }] });
+    if (url.endsWith("/risk-subscriptions")) {
+      if (init.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual(subscribed ? { expectedRevision: 1, unsubscribe: 1 } : { expectedRevision: 0, subscribe: "sales" });
+        subscribed = !subscribed;
+      }
+      return Response.json(subscriptionList(subscribed ? ["sales"] : [], "reviewer", subscribed ? 1 : init.method === "POST" ? 2 : 0));
+    }
+    return denied ? Response.json({}, { status: 403 }) : alertResponse(url, "sales", init.method === "POST");
   });
   vi.stubGlobal("fetch", api);
-  const action = (name: string) => fireEvent.click(insightSelectors("[data-action=" + name + "]"));
-  const page = render(<LocaleProvider><MyAlerts /></LocaleProvider>);
+  render(<LocaleProvider><AlertDesk visit={visit} current="sales" /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-action=watch-risks]")).toBeTruthy());
+  expect(api.mock.calls.every(([url]) => url.endsWith("/risk-subscriptions"))).toBe(true);
+  inboxAction("watch-risks");
+  await waitFor(() => expect(insightSelectors("[data-reminder=VERIFY][data-read=false]")).toBeTruthy());
+  inboxAction("read-risk");
+  await waitFor(() => expect(insightSelectors("[data-reminder=VERIFY][data-read=true]")).toBeTruthy());
+  const mark = api.mock.calls.find(([url, init]) => url.includes("projects/sales/risk-inbox?from=") && init.method === "POST");
+  expect(mark?.[1]).toMatchObject({ headers: { "Idempotency-Key": digest }, body: JSON.stringify({ reminderId: digest }) });
+  inboxAction("unread-risks");
+  expect(insightSelectors("[data-reminder]")).toBeNull();
+  inboxAction("unread-risks");
+  inboxAction("visit-risk");
+  expect(visit).toHaveBeenCalledWith(expect.objectContaining({ project: "sales", item: expect.objectContaining({ read: true }) }));
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   try {
-    expect(api).not.toHaveBeenCalled();
-    action("watch-risks");
-    await waitFor(() => expect(insightSelectors("[data-reminder=VERIFY][data-read=false]")).toBeTruthy());
-    action("read-risk");
-    await waitFor(() => expect(insightSelectors("[data-reminder=VERIFY][data-read=true]")).toBeTruthy());
-    expect(api.mock.calls[1]![0]).toContain("projects/sales/risk-inbox?from=");
-    expect(api.mock.calls[1]![1]).toMatchObject({ method: "POST", headers: { "Idempotency-Key": digest },
-      body: JSON.stringify({ reminderId: digest }) });
-    action("unread-risks");
+    fireEvent(document, new Event("visibilitychange"));
     expect(insightSelectors("[data-reminder]")).toBeNull();
-    action("unread-risks");
-    action("visit-risk");
-    expect(visit).toHaveBeenCalledWith(expect.objectContaining({ project: "sales", item: expect.objectContaining({ read: true }) }));
-    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    try {
-      fireEvent(document, new Event("visibilitychange"));
-      expect(insightSelectors("[data-reminder]")).toBeNull();
-      expect(api).toHaveBeenCalledTimes(2);
-      api.mockResolvedValueOnce(Response.json({}, { status: 403 }));
-      hidden.mockReturnValue(false);
-      fireEvent(document, new Event("visibilitychange"));
-      await waitFor(() => expect(insightSelectors("[data-risk-inbox=denied]")).toBeTruthy());
-      expect(insightSelectors("[data-reminder]")).toBeNull();
-    } finally { hidden.mockRestore(); }
-    action("unwatch-risks");
-    expect(insightSelectors("[data-risk-inbox]")).toBeNull();
-  } finally {
-    page.unmount();
-    window.localStorage.removeItem(JSON.stringify(["matrix.devops.risk", installedRoutes.devops, "tenant", "reviewer"]));
-  }
+    denied = true;
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(insightSelectors("[data-risk-inbox=denied]")).toBeTruthy());
+    expect(insightSelectors("[data-reminder]")).toBeNull();
+  } finally { hidden.mockRestore(); }
+  inboxAction("unwatch-risks");
+  await waitFor(() => expect(insightSelectors("[data-action=watch-risks]")).toBeTruthy());
+  expect(subscribed).toBe(false);
+});
+
+it("restores a personal cross-project queue and retires a concealed project without reading its history", async () => {
+  const visit = vi.fn();
+  let list = subscriptionList(["tools", undefined, "sales"]);
+  const request = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("risk-subscriptions")) {
+      if (init.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual({ expectedRevision: 3, unsubscribe: 2 });
+        list = { ...list, revision: 4, items: list.items.filter(x => x.number !== 2) };
+      }
+      return Response.json(list);
+    }
+    if (url.includes("/tools/")) return alertResponse(url, "tools", true);
+    if (url.includes("/sales/")) return alertResponse(url, "sales");
+    throw new Error("cannot read concealed project");
+  });
+  vi.stubGlobal("fetch", request);
+  render(<LocaleProvider><AlertDesk visit={visit} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-risk-inbox=partial]")).toBeTruthy());
+  expect(document.querySelectorAll("[data-reminder]")).toHaveLength(2);
+  expect(insightSelectors("[data-action=visit-risk]").textContent).toContain("Orders · sales");
+  inboxAction("visit-risk");
+  expect(visit).toHaveBeenCalledWith(expect.objectContaining({ project: "sales" }));
+  expect(insightSelectors("[data-action=unwatch-risks]")).toBeNull();
+  const filter = insightSelectors("[name=risk-project]");
+  fireEvent.change(filter, { target: { value: "1" } });
+  expect(insightSelectors("[data-risk-project=tools]")).toBeTruthy();
+  expect(insightSelectors("[data-risk-project=sales]")).toBeNull();
+  fireEvent.change(filter, { target: { value: "2" } });
+  expect(insightSelectors("[data-reminder]")).toBeNull();
+  inboxAction("unwatch-risks");
+  await waitFor(() => expect(insightSelectors("[data-risk-inbox=ready]")).toBeTruthy());
+  expect(document.querySelectorAll("[data-reminder]")).toHaveLength(2);
+  expect(request.mock.calls.filter(([url]) => url.includes("/risk-inbox?"))).toHaveLength(4);
+});
+
+it("isolates one unavailable project and ignores delayed rows after an account switch", async () => {
+  const late = delayedDirectory();
+  let actor = "reviewer";
+  const api = vi.fn(async (url: string) => {
+    if (url.endsWith("risk-subscriptions")) return Response.json(subscriptionList(actor === "reviewer" ? ["sales", "tools"] : [], actor));
+    if (url.includes("/tools/")) return Response.json({}, { status: 409 });
+    return late.promise;
+  });
+  vi.stubGlobal("fetch", api);
+  const page = render(<LocaleProvider><AlertDesk /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-subscription-status=changed]")).toBeTruthy());
+  actor = "other";
+  page.rerender(<LocaleProvider><AlertDesk viewer={actor} /></LocaleProvider>);
+  await act(async () => late.resolve(alertResponse(api.mock.calls.find(([url]) => url.includes("/sales/"))![0], "sales")));
+  expect(insightSelectors("[data-reminder]")).toBeNull();
+  expect(insightSelectors("[data-subscription]")).toBeNull();
+});
+
+it("keeps current tasks visible on a peer project failure and requires refresh after a concurrent subscription edit", async () => {
+  const api = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("risk-subscriptions")) return init.method === "POST" ? Response.json({}, { status: 409 })
+      : Response.json(subscriptionList(["sales", "tools"]));
+    return url.includes("/tools/") ? Response.json({}, { status: 503 }) : alertResponse(url, "sales");
+  });
+  vi.stubGlobal("fetch", api);
+  render(<LocaleProvider><AlertDesk /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-risk-inbox=partial]")).toBeTruthy());
+  expect(insightSelectors("[data-risk-project=sales]")).toBeTruthy();
+  expect(insightSelectors("[data-subscription-status=unavailable]")).toBeTruthy();
+  fireEvent.change(insightSelectors("[name=risk-project]"), { target: { value: "1" } });
+  inboxAction("unwatch-risks");
+  await waitFor(() => expect(insightSelectors("[data-subscriptions=changed]")).toBeTruthy());
+  expect(insightSelectors("[data-reminder]")).toBeNull();
+  inboxAction("refresh-inbox");
+  await waitFor(() => expect(insightSelectors("[data-risk-project=sales]")).toBeTruthy());
+  expect(api.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
 });
 
 it("opens the exact cleared alert and reloads its authorized disposition from a personal task", async () => {
@@ -8515,36 +8619,44 @@ it("opens the exact cleared alert and reloads its authorized disposition from a 
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it("delivers newly assigned alerts without manual refresh and stops the timer after unsubscribe", async () => {
+it("discovers account subscriptions from another console and stops replaying history after unsubscribe", async () => {
   let reads = 0;
-  const request = vi.fn(async (url: string) => {
-    const q = new URL(url, "https://example.invalid").searchParams;
-    const inbox = inboxSample();
-    return Response.json({ ...inbox, viewerId: "oncall", items: ++reads > 1 ? inbox.items : [],
-      window: { from: q.get("from"), until: q.get("until") } });
+  let watching = true;
+  const request = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("risk-subscriptions")) {
+      if (init.method === "POST") watching = false;
+      return Response.json(subscriptionList(watching ? ["sales"] : [], "oncall", watching ? 1 : 2));
+    }
+    reads++;
+    return alertResponse(url, "sales", false, "oncall");
   });
   vi.stubGlobal("fetch", request);
-  function Desk() {
-    const inbox = useRiskInbox(installedRoutes, "tenant", "oncall", "browser", [{ id: "sales", name: "Orders" }], expire);
-    return <RiskAlerts inbox={inbox} current="sales" visit={vi.fn()} />;
-  }
   vi.useFakeTimers();
-  const page = render(<LocaleProvider><Desk /></LocaleProvider>);
+  const page = render(<LocaleProvider><AlertDesk viewer="oncall" current="sales" /></LocaleProvider>);
   try {
-    fireEvent.click(insightSelectors("[data-action=watch-risks]"));
-    await act(() => vi.advanceTimersByTimeAsync(10));
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(insightSelectors("[data-reminder]")).toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(120000));
-    await act(() => vi.advanceTimersByTimeAsync(10));
-    expect(request).toHaveBeenCalledTimes(2);
+    const tick = async () => {
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+    };
+    await tick();
+    expect(reads).toBe(1);
     expect(insightSelectors("[data-reminder=VERIFY]")).toBeTruthy();
-    fireEvent.click(insightSelectors("[data-action=unwatch-risks]"));
+    await act(() => vi.advanceTimersByTimeAsync(120000));
+    await tick();
+    expect(reads).toBe(2);
+    inboxAction("unwatch-risks");
+    await tick();
     await act(() => vi.advanceTimersByTimeAsync(125000));
-    expect(request).toHaveBeenCalledTimes(2);
+    await tick();
+    expect(reads).toBe(2);
+    expect(insightSelectors("[data-action=watch-risks]")).toBeTruthy();
+    watching = true;
+    await act(() => vi.advanceTimersByTimeAsync(120000));
+    await tick();
+    expect(reads).toBe(3);
+    expect(insightSelectors("[data-reminder=VERIFY]")).toBeTruthy();
   } finally {
     page.unmount();
     vi.useRealTimers();
-    window.localStorage.removeItem(JSON.stringify(["matrix.devops.risk", installedRoutes.devops, "tenant", "oncall"]));
   }
 });

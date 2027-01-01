@@ -2298,6 +2298,8 @@ describe("live console authority and navigation", () => {
         { id: "orders", name: "Orders" }, { id: "sales", name: "Sales" },
         { id: "tax", name: "Tax", myWork: { projectId: "tax", subjectId: route.user, review: { ...review, title: "Private" }, changes: [] } }
       ] });
+      if (path.endsWith("/risk-subscriptions")) return Response.json({ scope: { tenantId: "company" },
+        viewerId: route.user, revision: 0, items: [] });
       if (path.endsWith("/my-work")) return Response.json({ scope, subjectId: route.user, observedAt: change.updatedAt,
         items: [{ projectId: "orders", review, replays: [] }, { projectId: "sales", replays: [change] }] });
       if (path.endsWith("/projects/orders/release-review")) return Response.json({ projectId: "orders", version: 3, mode: "PREVIEW", status: "NONE" });
@@ -2311,7 +2313,8 @@ describe("live console authority and navigation", () => {
     expect(screen.getAllByText("MR #9")).toHaveLength(1);
     expect(screen.queryByText("Private")).toBeNull();
     expect(document.querySelector("select[name=project],select[name=pipeline]")).toBeNull();
-    expect(read.mock.calls.map(([path]) => path.split("/").pop())).toEqual(["projects", "my-work"]);
+    await waitFor(() => expect(read.mock.calls.map(([path]) => path.split("/").pop()).sort())
+      .toEqual(["my-work", "projects", "risk-subscriptions"]));
     fireEvent.click(document.querySelector("[data-work-review=orders]")!);
     await waitFor(() => expect(document.querySelector("[data-review-status=NONE]")).toBeTruthy());
     expect(read.mock.calls.filter(([path]) => path.endsWith("/release-review"))).toHaveLength(1);
@@ -2375,6 +2378,8 @@ describe("live console authority and navigation", () => {
     const read = vi.fn(async (path: string) => {
       if (path.endsWith("/projects")) return Response.json({ scope: { tenantId: "company" },
         items: items.map(({ projectId: id }) => ({ id, name: "Project " + id })) });
+      if (path.endsWith("/risk-subscriptions")) return Response.json({ scope: { tenantId: "company" },
+        viewerId: route.user, revision: 0, items: [] });
       if (path.endsWith("/my-work")) return Response.json({ scope: { tenantId: "company" }, subjectId: route.user,
         observedAt: "2026-01-01T00:00:00Z", items });
       if (path.endsWith("/pipelines")) return Response.json({ scope: { tenantId: "company" }, items: [] });
@@ -2438,7 +2443,8 @@ describe("live console authority and navigation", () => {
     expect(rows()[0]?.textContent).toContain("MR #106");
     fireEvent.click(toggle);
     expect(rows()[0]?.textContent).toContain("MR #106");
-    expect(read.mock.calls.map(([path]) => path.split("/").pop())).toEqual(["projects", "my-work"]);
+    await waitFor(() => expect(read.mock.calls.map(([path]) => path.split("/").pop()).sort())
+      .toEqual(["my-work", "projects", "risk-subscriptions"]));
     fireEvent.click(rows()[0]!);
     await waitFor(() => expect(read.mock.calls.some(([path]) => path.includes("q=" + changes[6]!.runId))).toBe(true));
     await screen.findByText("全部变更");

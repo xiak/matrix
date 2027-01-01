@@ -1615,6 +1615,11 @@ func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
 		inbox := "/v1/projects/shop/risk-inbox" + dates
 		target := "/v1/projects/shop/risk-follow-ups" + dates + "&kind=STALLED&runId=pipeline-run-" + strings.Repeat("c", 48) + "&stepVersion=1&evidenceDigest=sha256:" + strings.Repeat("d", 64)
 		for _, test := range []struct{ url, body string }{
+			{"/v1/risk-subscriptions?viewerId=admin", ""},
+			{"/v1/risk-subscriptions", `{"expectedRevision":0,"subscribe":"shop","viewerId":"admin"}`},
+			{"/v1/risk-subscriptions", `{"expectedRevision":1,"subscribe":"shop","unsubscribe":1}`},
+			{"/v1/risk-subscriptions", `{"expectedRevision":0,"unsubscribe":1}`},
+			{"/v1/risk-subscriptions", `{"subscribe":"shop"}`},
 			{inbox + "&viewerId=admin", ""}, {inbox + "&pipelineId=hidden", ""}, {inbox + dates, ""},
 			{inbox, `{"reminderId":"sha256:` + strings.Repeat("a", 64) + `"}`}, {inbox, `{"viewerId":"admin","reminderId":"forged"}`},
 			{target + "&kind=STALLED", ""}, {target + "&actor=admin", ""}, {strings.Replace(target, "stepVersion=1", "stepVersion=0", 1), ""},

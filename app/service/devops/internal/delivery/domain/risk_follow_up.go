@@ -172,3 +172,76 @@ func (f RiskFollowUp) Reminder(tenant, project, actor string, risk DeliveryRisk,
 	raw, _ := json.Marshal([]any{"matrix.risk-reminder.v1", tenant, project, actor, task, len(f.Events), risk})
 	return task, ContentDigest(raw)
 }
+
+// A slot is identified by the revision that added it. A stale cancellation
+// can never remove a later subscription to the same project.
+const MaxRiskSubscriptions = 8
+
+type RiskSubscription struct {
+	Number  uint64            `json:"number"`
+	Project devops.ResourceID `json:"projectId,omitempty"`
+}
+
+type RiskSubscriptions struct {
+	Revision uint64             `json:"revision"`
+	Items    []RiskSubscription `json:"items"`
+}
+
+type RiskSubscriptionChange struct {
+	Expected    *uint64            `json:"expectedRevision"`
+	Subscribe   *devops.ResourceID `json:"subscribe,omitempty"`
+	Unsubscribe *uint64            `json:"unsubscribe,omitempty"`
+}
+
+func (c RiskSubscriptionChange) Valid() bool {
+	if c.Expected == nil || *c.Expected >= devops.MaximumContractInteger || (c.Subscribe == nil) == (c.Unsubscribe == nil) {
+		return false
+	}
+	if c.Subscribe != nil {
+		return devops.ValidateID("projectId", string(*c.Subscribe)) == nil
+	}
+	return *c.Unsubscribe > 0 && *c.Unsubscribe <= *c.Expected
+}
+
+func (s RiskSubscriptions) Valid() bool {
+	if s.Revision > devops.MaximumContractInteger || len(s.Items) > MaxRiskSubscriptions || s.Items == nil {
+		return false
+	}
+	var last uint64
+	seen := map[devops.ResourceID]bool{}
+	for _, item := range s.Items {
+		if item.Number <= last || item.Number > s.Revision || seen[item.Project] || devops.ValidateID("projectId", string(item.Project)) != nil {
+			return false
+		}
+		last, seen[item.Project] = item.Number, true
+	}
+	return true
+}
+
+func (s RiskSubscriptions) Change(c RiskSubscriptionChange) (RiskSubscriptions, error) {
+	if !c.Valid() {
+		return RiskSubscriptions{}, ErrInvalidRisk
+	}
+	if !s.Valid() || *c.Expected != s.Revision {
+		return RiskSubscriptions{}, ErrRiskConflict
+	}
+	next := RiskSubscriptions{Revision: s.Revision + 1, Items: make([]RiskSubscription, 0, len(s.Items)+1)}
+	for _, item := range s.Items {
+		if c.Unsubscribe != nil && *c.Unsubscribe == item.Number {
+			continue
+		}
+		if c.Subscribe != nil && *c.Subscribe == item.Project {
+			return RiskSubscriptions{}, ErrRiskConflict
+		}
+		next.Items = append(next.Items, item)
+	}
+	if c.Subscribe != nil {
+		if len(s.Items) == MaxRiskSubscriptions {
+			return RiskSubscriptions{}, ErrRiskConflict
+		}
+		next.Items = append(next.Items, RiskSubscription{Number: next.Revision, Project: *c.Subscribe})
+	} else if len(next.Items) == len(s.Items) {
+		return RiskSubscriptions{}, ErrRiskConflict
+	}
+	return next, nil
+}

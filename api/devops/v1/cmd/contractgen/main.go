@@ -282,6 +282,10 @@ func buildPaths() object {
 				},
 			},
 		},
+		"/v1/risk-subscriptions": object{
+			"get":  deliveryOperation("listRiskSubscriptions", "Read my project risk subscriptions", "", "RiskSubscriptions"),
+			"post": deliveryOperation("changeRiskSubscriptions", "Subscribe to one project or retire one of my subscriptions", "RiskSubscriptionChange", "RiskSubscriptions"),
+		},
 		"/v1/projects/{projectId}/risk-inbox": object{
 			"get":  deliveryOperation("getRiskInbox", "List my actionable delivery risks in this project window", "", "RiskInbox"),
 			"post": deliveryOperation("readRiskReminder", "Acknowledge one current personal reminder", "RiskReceipt", "RiskInbox"),
@@ -1037,6 +1041,9 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
+	if output == "RiskSubscriptions" {
+		params = []any{}
+	}
 	if output == "RiskInbox" {
 		params = []any{openapi31.PathIDParameter("projectId"),
 			object{"name": "from", "in": "query", "required": true, "schema": checkSecond()},
@@ -1123,6 +1130,9 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, openapi31.ComponentRef("#/components/parameters/IdempotencyKey"))
 		op["description"] = "Idempotency-Key is sha256:<hex> of the canonical command JSON. A repeated command cannot replace the enrollment or advance a different version."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
+	}
+	if output == "RiskSubscriptions" {
+		op["description"] = "Personal to this tenant and user. Project IDs are omitted after losing project visibility. Subscribe requires project, pipeline collection and risk read with handling or review duties. Unsubscribe by original subscription number. POST uses one Idempotency-Key per intent and the last revision. A stale change or ninth subscription returns 409. Task evidence and permissions are checked independently by the risk inbox."
 	}
 	if input == "PoolVerificationCommand" {
 		op["description"] = "Confirm one pool and purpose per intent. Use the template digest for BIND and the binding ID for REVOKE. Read back the binding. IAM consent alone never permits execution, release or deployment."
@@ -2164,6 +2174,11 @@ func deliverySchemas(s object) {
 	riskAction := enum("CLAIM", "REPORT", "RELEASE", "VERIFY", "RETURN", "REASSIGN")
 	riskReason := object{"type": "string", "minLength": 1, "maxLength": 240}
 	riskVersion := object{"type": "integer", "minimum": 1, "maximum": 128}
+	subscriptionNumber := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}
+	closed("RiskSubscription", object{"number": subscriptionNumber, "projectId": id}, "projectId")
+	closed("RiskSubscriptions", object{"scope": ref("ResourceScope"), "viewerId": id, "revision": n, "items": list("RiskSubscription", 0, 8)})
+	closed("RiskSubscriptionChange", object{"expectedRevision": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1}, "subscribe": id, "unsubscribe": subscriptionNumber}, "subscribe", "unsubscribe")
+	s["RiskSubscriptionChange"].(object)["oneOf"] = []any{object{"required": []string{"subscribe"}}, object{"required": []string{"unsubscribe"}}}
 	closed("RiskReceipt", object{"reminderId": digest})
 	closed("RiskReminder", object{"reminderId": digest, "task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"), "version": object{"type": "integer", "minimum": 0, "maximum": 127}, "read": object{"type": "boolean"}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk")})
 	closed("RiskInbox", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskReminder", 0, 960)})

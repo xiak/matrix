@@ -55,7 +55,7 @@ func (v *handler) riskFollowUp(w http.ResponseWriter, r *http.Request) {
 		}
 		cmd = &c
 	}
-	v.serveRisk(w, r, func(a, pipelines port.Authorization, authorize mainline.ProjectAuthorization) (any, error) {
+	v.serveRisk(w, r, true, func(a, pipelines port.Authorization, authorize mainline.ProjectAuthorization) (any, error) {
 		return v.config.Mainline.FollowRisk(r.Context(), a, pipelines, s, cmd, key, authorize)
 	})
 }
@@ -94,12 +94,40 @@ func (v *handler) riskInbox(w http.ResponseWriter, r *http.Request) {
 		}
 		id = item.ID
 	}
-	v.serveRisk(w, r, func(a, pipelines port.Authorization, authorize mainline.ProjectAuthorization) (any, error) {
+	v.serveRisk(w, r, true, func(a, pipelines port.Authorization, authorize mainline.ProjectAuthorization) (any, error) {
 		return v.config.Mainline.RiskInbox(r.Context(), a, pipelines, project, window, id, authorize)
 	})
 }
 
-func (v *handler) serveRisk(w http.ResponseWriter, r *http.Request, run func(port.Authorization, port.Authorization, mainline.ProjectAuthorization) (any, error)) {
+func (v *handler) riskSubscriptions(w http.ResponseWriter, r *http.Request) {
+	write := r.Method == http.MethodPost
+	if write && !v.acceptEnvelope(w, r, http.MethodPost, true) || !write && !v.acceptEnvelope(w, r, http.MethodGet, false) {
+		return
+	}
+	var key string
+	var cmd *domain.RiskSubscriptionChange
+	if write {
+		var ok bool
+		key, ok = idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		c, ok := decodeJSON[domain.RiskSubscriptionChange](w, r)
+		if !ok {
+			return
+		}
+		if !c.Valid() {
+			writeDelivery(w, r, nil, domain.ErrInvalidRisk)
+			return
+		}
+		cmd = &c
+	}
+	v.serveRisk(w, r, cmd != nil && cmd.Subscribe != nil, func(a, pipelines port.Authorization, authorize mainline.ProjectAuthorization) (any, error) {
+		return v.config.Mainline.RiskSubscriptions(r.Context(), a, pipelines, cmd, key, authorize)
+	})
+}
+
+func (v *handler) serveRisk(w http.ResponseWriter, r *http.Request, needPipelines bool, run func(port.Authorization, port.Authorization, mainline.ProjectAuthorization) (any, error)) {
 	a, ok := v.authorizeResource(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, "collection", true)
 	if !ok {
 		return
@@ -108,10 +136,14 @@ func (v *handler) serveRisk(w http.ResponseWriter, r *http.Request, run func(por
 		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
 		return
 	}
-	pipelines, err := v.authorizeRelatedResource(r, a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
-	if err != nil {
-		writeAuthorizationError(w, requestID(r), err)
-		return
+	var pipelines port.Authorization
+	if needPipelines {
+		var err error
+		pipelines, err = v.authorizeRelatedResource(r, a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
+		if err != nil {
+			writeAuthorizationError(w, requestID(r), err)
+			return
+		}
 	}
 	report, err := run(a, pipelines, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
 		if action == iam.ActionDevOpsRiskRead {

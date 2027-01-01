@@ -127,12 +127,22 @@ func (l Ledger) riskAccess(ctx context.Context, a, pipelines port.Authorization,
 	if err != nil {
 		return empty, err
 	}
-	grant, err := authorize.require(a, iam.ActionDevOpsRiskRead, iam.ResourceDevOpsProject, project)
+	access, err := riskDuties(a, project, authorize)
 	if err != nil {
 		return empty, err
 	}
 	if history.Status != "READY" {
 		return empty, ErrStale
+	}
+	access.history = history
+	return access, nil
+}
+
+func riskDuties(a port.Authorization, project devops.ResourceID, authorize ProjectAuthorization) (riskAccess, error) {
+	var empty riskAccess
+	grant, err := authorize.require(a, iam.ActionDevOpsRiskRead, iam.ResourceDevOpsProject, project)
+	if err != nil {
+		return empty, err
 	}
 	handle, h, err := authorize.inspect(a, iam.ActionDevOpsRiskHandle, iam.ResourceDevOpsProject, project)
 	if err != nil {
@@ -145,7 +155,7 @@ func (l Ledger) riskAccess(ctx context.Context, a, pipelines port.Authorization,
 	if h && !sameReader(a, handle) || v && !sameReader(a, review) {
 		return empty, port.ErrAuthorizationUnavailable
 	}
-	return riskAccess{history, grant, handle, review, h, v}, nil
+	return riskAccess{grant: grant, handle: handle, review: review, canHandle: h, canReview: v}, nil
 }
 
 func (l Ledger) FollowRisk(ctx context.Context, a, pipelines port.Authorization, s RiskSelection, cmd *domain.RiskCommand, key string, authorize ProjectAuthorization) (RiskView, error) {
@@ -331,4 +341,97 @@ func (l Ledger) RiskInbox(ctx context.Context, a, pipelines port.Authorization, 
 		return empty, err
 	}
 	return out, nil
+}
+
+type RiskSubscriptionRecord struct {
+	domain.RiskSubscriptions
+	KeyDigest, RequestDigest string
+}
+
+type RiskSubscriptionList struct {
+	Viewer string               `json:"viewerId"`
+	Scope  devops.ResourceScope `json:"scope"`
+	domain.RiskSubscriptions
+}
+
+// Only an opt-in needs project duties. Losing access to a project must
+// not prevent the original user from unsubscribing by number.
+func (l Ledger) RiskSubscriptions(ctx context.Context, a, pipelines port.Authorization, cmd *domain.RiskSubscriptionChange, key string, authorize ProjectAuthorization) (RiskSubscriptionList, error) {
+	var empty RiskSubscriptionList
+	if !a.List || a.Subject.Kind != devops.SubjectUser || a.Action != iam.ActionDevOpsProjectRead ||
+		a.Resource != (iam.ResourceReference{Kind: iam.ResourceDevOpsProject, ID: "collection"}) || port.ValidateAuthorization(a) != nil || authorize == nil {
+		return empty, domain.ErrPublicationDenied
+	}
+	if (cmd == nil) != (key == "") || cmd != nil && !cmd.Valid() {
+		return empty, domain.ErrInvalidRisk
+	}
+	grant := a
+	if cmd != nil && cmd.Subscribe != nil {
+		id := *cmd.Subscribe
+		project, err := authorize.require(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, id)
+		if err != nil {
+			return empty, err
+		}
+		if !canListChanges(id, project, pipelines) {
+			return empty, domain.ErrPublicationDenied
+		}
+		access, err := riskDuties(a, id, authorize)
+		if err != nil {
+			return empty, err
+		}
+		if !access.canHandle && !access.canReview {
+			return empty, domain.ErrPublicationDenied
+		}
+		grant = access.grant
+	}
+	var subscriptions domain.RiskSubscriptions
+	err := l.Store.WithinMainline(ctx, grant, func(tx Transaction, _ time.Time) error {
+		rec, e := tx.RiskSubscriptions(ctx)
+		if e != nil {
+			return e
+		}
+		if !rec.Valid() {
+			return domain.ErrRiskConflict
+		}
+		subscriptions = rec.RiskSubscriptions
+		if cmd == nil {
+			return nil
+		}
+		raw, _ := json.Marshal(cmd)
+		k, d := domain.ContentDigest([]byte(key)), domain.ContentDigest(raw)
+		if k == rec.KeyDigest {
+			if rec.RequestDigest != d {
+				return domain.ErrRiskConflict
+			}
+			return nil
+		}
+		if subscriptions.Revision != *cmd.Expected {
+			return ErrStale
+		}
+		subscriptions, e = subscriptions.Change(*cmd)
+		if e != nil {
+			return e
+		}
+		return tx.AppendRiskSubscriptions(ctx, RiskSubscriptionRecord{subscriptions, k, d})
+	})
+	if err != nil {
+		return empty, err
+	}
+
+	// Never make IAM calls inside a database transaction. The numeric slot
+	// remains visible only to this principal, even when project read is lost.
+	subscriptions.Items = slices.Clone(subscriptions.Items)
+	for i, item := range subscriptions.Items {
+		p, ok, e := authorize.inspect(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, item.Project)
+		if e != nil {
+			return empty, e
+		}
+		if ok && !sameReader(a, p) {
+			return empty, port.ErrAuthorizationUnavailable
+		}
+		if !ok {
+			subscriptions.Items[i].Project = ""
+		}
+	}
+	return RiskSubscriptionList{a.Subject.ID, devops.ResourceScope{TenantID: a.TenantID}, subscriptions}, nil
 }
