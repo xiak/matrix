@@ -166,14 +166,36 @@ func installedDirectoryHost(m release.Manifest) bool {
 		m.TopologyDigest == contractDescriptionDigest(directoryContract(m))
 }
 
-func SupportsApplicationGateway(m release.Manifest) bool {
-	return SupportsCandidateContract(m) || installedDirectoryHost(m)
+func federationContract(m release.Manifest) contract {
+	c := directoryContract(m)
+	mountFederation(c.Compose.Services, "/matrix-installation-root")
+	return c
 }
 
-// ContractFor binds the IAM-only registration channel to each new host.
+// The installed predecessor already mounts the IAM registry, but its
+// gateway inherits the host's worker count. Reproduce it only for lifecycle reads.
+func installedFederationHost(m release.Manifest) bool {
+	return (m.Kind == release.ControlPlaneManifestKind || m.Kind == release.ManifestKind) &&
+		m.TopologyDigest == contractDescriptionDigest(federationContract(m))
+}
+
+func SupportsFederation(m release.Manifest) bool {
+	return SupportsCandidateContract(m) || installedFederationHost(m)
+}
+
+func SupportsApplicationGateway(m release.Manifest) bool {
+	return SupportsFederation(m) || installedDirectoryHost(m)
+}
+
+// OpenResty auto sizes against host CPUs, not the gateway's one CPU and
+// 512 MiB cgroup. Keep the limit in both the signed contract and Compose.
+func boundGatewayWorkers(services map[string]serviceConfig) {
+	services["apisix"].Environment["APISIX_WORKER_PROCESSES"] = "1"
+}
+
 func ContractFor(manifest release.Manifest) string {
-	c := directoryContract(manifest)
-	mountFederation(c.Compose.Services, "/matrix-installation-root")
+	c := federationContract(manifest)
+	boundGatewayWorkers(c.Compose.Services)
 	return contractDescriptionDigest(c)
 }
 
@@ -319,6 +341,9 @@ func compileProductTopology(manifest release.Manifest, options Options, isolated
 	}
 	if SupportsCandidateContract(manifest) {
 		mountFederation(document.Services, options.Root)
+		boundGatewayWorkers(document.Services)
+	} else if installedFederationHost(manifest) {
+		mountFederation(document.Services, options.Root)
 	} else if !installedDirectoryHost(manifest) && !staticControl(manifest) && !managedControl(manifest) {
 		for _, name := range []string{"iam", "audit", "paas-api", "devops-api"} {
 			delete(document.Services[name].Environment, "MATRIX_BROWSER_ORIGIN")
@@ -339,7 +364,7 @@ func ValidateInstalledContract(manifest release.Manifest) error {
 	if err := release.ValidateInstalledManifest(manifest); err != nil {
 		return errors.New("installed release manifest contract is unsupported")
 	}
-	if staticControl(manifest) || managedControl(manifest) || installedDirectoryHost(manifest) {
+	if staticControl(manifest) || managedControl(manifest) || installedDirectoryHost(manifest) || installedFederationHost(manifest) {
 		return nil
 	}
 	if manifest.Kind == release.ControlPlaneManifestKind || manifest.HasServiceBindings() {
@@ -407,7 +432,7 @@ func CompileInstalled(manifest release.Manifest, options Options) (Result, error
 		return Result{}, err
 	}
 	if !release.IsLegacyProductlessManifest(manifest) {
-		if staticControl(manifest) || managedControl(manifest) || installedDirectoryHost(manifest) || manifest.TopologyDigest == bearerOnlyContractDigest || release.IsFiveManagedProductsManifest(manifest) || release.IsSixManagedProductsManifest(manifest) {
+		if staticControl(manifest) || managedControl(manifest) || installedDirectoryHost(manifest) || installedFederationHost(manifest) || manifest.TopologyDigest == bearerOnlyContractDigest || release.IsFiveManagedProductsManifest(manifest) || release.IsSixManagedProductsManifest(manifest) {
 			return compileProductTopology(manifest, options, true)
 		}
 		if release.IsFourManagedProductsManifest(manifest) {

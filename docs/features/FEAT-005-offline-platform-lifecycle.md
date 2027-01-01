@@ -433,6 +433,15 @@ Install performs:
    authorization, Audit ingestion, and an Application PaaS smoke Deployment;
 8. atomic commit of the current release only after every verification passes.
 
+For both combined and control-plane candidates the signed topology sets
+`APISIX_WORKER_PROCESSES=1` for the one-CPU, 512 MiB gateway. Host CPU
+discovery inside OpenResty can otherwise exhaust the container on large
+hosts. The exact preceding federation topology remains reproducible for
+installed lifecycle operations only, with the IAM registration mount intact.
+The pinned APISIX 3.17 provider test consumed the compiled environment on
+a 128-logical-CPU Linux host and passed all four combinations of HTTP or
+HTTPS proxy ingress and DevOps selected or omitted.
+
 An uncertain Docker or database effect is observed before retry. A failed
 fresh install removes only objects proved to belong to its uncommitted
 installation identity and retains a sanitized journal for diagnosis.

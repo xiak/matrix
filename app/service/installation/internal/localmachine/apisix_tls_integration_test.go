@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -186,14 +187,24 @@ http {
 	}
 	containerName := "matrix-apisix-enrollment-test-" + testID
 	t.Cleanup(func() { removeDockerTestContainer(t, containerName) })
+	var runtime struct {
+		Services map[string]struct {
+			Environment map[string]string `json:"environment"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(compiled.ComposeJSON, &runtime); err != nil {
+		t.Fatal(err)
+	}
 	arguments := []string{
 		"run", "--detach", "--name", containerName,
 		"--label", "com.xiak.matrix.test=node-enrollment-tls",
 		"--cpus", "1", "--memory", "512m", "--pids-limit", "256",
 		"--user", "0:0",
 		"--network", networkName,
-		"--env", "APISIX_STAND_ALONE=true",
 		"--publish", "127.0.0.1:" + strconv.Itoa(publicPort) + ":9080/tcp",
+	}
+	for key, value := range runtime.Services["apisix"].Environment {
+		arguments = append(arguments, "--env", key+"="+value)
 	}
 	if withPaaS {
 		arguments = append(arguments, "--publish", "127.0.0.1:"+strconv.Itoa(hostPort)+":"+
