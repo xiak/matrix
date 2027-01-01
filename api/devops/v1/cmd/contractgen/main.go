@@ -282,6 +282,10 @@ func buildPaths() object {
 				},
 			},
 		},
+		"/v1/projects/{projectId}/risk-follow-ups": object{
+			"get":  deliveryOperation("getRiskFollowUp", "Read the disposition of one visible project risk", "", "RiskView"),
+			"post": deliveryOperation("followRisk", "Claim, report or independently review a delivery risk", "RiskCommand", "RiskView"),
+		},
 		"/v1/check-history": object{"get": checkHistoryOperation()},
 		"/v1/my-work":       object{"get": personalWorkOperation()},
 		"/v1/projects": object{
@@ -1029,6 +1033,15 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
+	if output == "RiskView" {
+		params = []any{openapi31.PathIDParameter("projectId"),
+			object{"name": "from", "in": "query", "required": true, "schema": checkSecond()},
+			object{"name": "until", "in": "query", "required": true, "schema": checkSecond()},
+			object{"name": "kind", "in": "query", "required": true, "schema": object{"type": "string", "enum": []string{"CHECK_FAILURES", "SLOW_DELIVERY", "STALLED", "DELIVERY_FAILURE"}}},
+			object{"name": "runId", "in": "query", "required": true, "description": "First run in the ordered risk evidence, including the baseline.", "schema": pipelineRunIDParameter()["schema"]},
+			object{"name": "stepVersion", "in": "query", "required": true, "description": "Zero for series, exact positive starting stage version otherwise.", "schema": object{"type": "integer", "minimum": 0, "maximum": 13}},
+			object{"name": "evidenceDigest", "in": "query", "required": true, "schema": object{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}}
+	}
 	if output == "ReleaseSchedules" || output == "ReleaseProgress" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 		filter := object{"name": "after", "in": "query", "schema": openapi31.Ref("ReleaseCursor")}
@@ -1085,6 +1098,9 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
 	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
+	if output == "RiskView" {
+		op["description"] = "Requires the complete authorized single project check history, its exact evidence digest and project devops.risk.read. Handle grants CLAIM, REPORT and RELEASE. Independent review grants RETURN, REASSIGN to the queue or VERIFY after the signal clears. Append at the event count with a unique actor/project Idempotency-Key. Replays require the original evidence and current access and return the current log with the original appliedVersion."
+	}
 	if input == "VerificationGraph" {
 		op["description"] = "Read-only. Requires read access to this project and no Idempotency-Key. Each wave contains tasks able to start once their dependencies pass, subject to capacity. The two mandatory checks are required. Optional reviewed script nodes consume the same snapshot and pin their instance ID and parameters. Dependencies must point to another node in this plan and be acyclic. A preview grants no permission to run or save."
 		op["requestBody"] = openapi31.JSONRequestBody(input)
@@ -2133,6 +2149,14 @@ func deliverySchemas(s object) {
 		object{"properties": object{"kind": object{"const": "SLOW_DELIVERY"}, "stepVersion": false, "runIds": object{"minItems": 5}}},
 		object{"properties": object{"kind": enum("STALLED", "DELIVERY_FAILURE"), "runIds": object{"maxItems": 1}}, "required": []string{"stepVersion"}},
 	}
+	riskAction := enum("CLAIM", "REPORT", "RELEASE", "VERIFY", "RETURN", "REASSIGN")
+	riskReason := object{"type": "string", "minLength": 1, "maxLength": 240}
+	riskVersion := object{"type": "integer", "minimum": 1, "maximum": 128}
+	closed("RiskCommand", object{"expectedVersion": object{"type": "integer", "minimum": 0, "maximum": 127}, "action": riskAction, "reason": riskReason})
+	closed("RiskEvent", object{"version": riskVersion, "actor": id, "action": riskAction, "reason": riskReason, "recordedAt": stamp, "window": ref("CheckWindow"), "risk": ref("DeliveryRisk"), "evidenceDigest": digest})
+	closed("RiskView", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "risk": ref("DeliveryRisk"), "evidenceDigest": digest, "observedAt": stamp,
+		"state": enum("UNCLAIMED", "OWNED", "SUBMITTED", "VERIFIED"), "owner": id, "events": list("RiskEvent", 0, 128), "appliedVersion": riskVersion,
+		"actions": object{"type": "array", "items": riskAction, "uniqueItems": true, "maxItems": 2}}, "owner", "appliedVersion")
 	closed("DeliveryRiskReview", object{"policyVersion": object{"const": 1}, "items": list("DeliveryRisk", 0, 960)})
 	s["DeliveryRiskReview"].(object)["description"] = "Window-local evidence grouped by project, pipeline and repository binding. Two failed checks or two deployments at least 50 percent and five minutes slower than the preceding three-run median open one episode. Two good observations clear it. An in-flight stage without a receipt for 30 minutes is distinct from a failed deployment. A rollback does not prove service health."
 	closed("CheckHistory", object{

@@ -124,6 +124,10 @@ func writeDelivery(w http.ResponseWriter, r *http.Request, result any, err error
 		writeProblem(w, requestID(r), 412, devops.ErrorPreconditionFailed, "No new task commit", "push a new commit to the development branch", false)
 	case errors.Is(err, domain.ErrTeamTaskConflict):
 		writeProblem(w, requestID(r), 409, devops.ErrorConflict, "Team task changed", "reload project tasks and verify the selected versions", false)
+	case errors.Is(err, domain.ErrInvalidRisk):
+		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid risk follow-up", "check the risk selection, version, action and single-line reason", false)
+	case errors.Is(err, domain.ErrRiskConflict):
+		writeProblem(w, requestID(r), 409, devops.ErrorConflict, "Risk changed", "reload the complete project window and confirm the original request", false)
 	case errors.Is(err, domain.ErrInvalidFlow):
 		writeProblem(w, requestID(r), 400, devops.ErrorInvalidArgument, "Invalid release flow", "check the graph, pipeline bindings and command", false)
 	case errors.Is(err, mainline.ErrStale), errors.Is(err, domain.ErrFlowConflict):

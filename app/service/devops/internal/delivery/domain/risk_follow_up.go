@@ -1,0 +1,147 @@
+package domain
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	devops "github.com/xiak/matrix/api/devops/v1"
+)
+
+// An episode keeps its identity as recovery evidence arrives. The initial
+// latency baseline is part of the trigger. A later failure has its own key.
+func (r DeliveryRisk) Episode() string {
+	n := 1
+	switch r.Kind {
+	case "CHECK_FAILURES":
+		n = 2
+	case "SLOW_DELIVERY":
+		n = 5
+	case "STALLED", "DELIVERY_FAILURE":
+		if r.StepVersion == 0 || len(r.RunIDs) != 1 {
+			return ""
+		}
+	default:
+		return ""
+	}
+	if len(r.RunIDs) < n || n > 1 && r.StepVersion != 0 {
+		return ""
+	}
+	raw, _ := json.Marshal([]any{"matrix.delivery-risk.v1", r.Kind, r.RunIDs[:n], r.StepVersion})
+	return ContentDigest(raw)
+}
+
+type RiskCommand struct {
+	Expected *uint64 `json:"expectedVersion"`
+	Action   string  `json:"action"`
+	Reason   string  `json:"reason"`
+}
+
+func (c RiskCommand) Valid() bool {
+	return c.Expected != nil && *c.Expected < MaxRiskEvents && validProjectText(c.Reason, 240, false) &&
+		slices.Contains([]string{"CLAIM", "RELEASE", "REPORT", "RETURN", "VERIFY", "REASSIGN"}, c.Action)
+}
+
+const MaxRiskEvents = 128
+
+var (
+	ErrInvalidRisk  = errors.New("invalid risk follow-up")
+	ErrRiskConflict = errors.New("inconsistent risk follow-up evidence")
+)
+
+type RiskEvent struct {
+	Version    uint64       `json:"version"`
+	Actor      string       `json:"actor"`
+	Action     string       `json:"action"`
+	Reason     string       `json:"reason"`
+	RecordedAt time.Time    `json:"recordedAt"`
+	Window     CheckWindow  `json:"window"`
+	Digest     string       `json:"evidenceDigest"`
+	Risk       DeliveryRisk `json:"risk"`
+}
+
+type RiskFollowUp struct {
+	State  string      `json:"state"`
+	Owner  string      `json:"owner,omitempty"`
+	Events []RiskEvent `json:"events"`
+}
+
+// An operator can report work while a signal is active. A reviewer may
+// return it for more work, but cannot certify their own report, dismiss
+// a signal, or mark missing evidence as recovery.
+func (f RiskFollowUp) Actions(actor string, r DeliveryRisk, handle, review bool) []string {
+	actions := []string{}
+	if len(f.Events) >= MaxRiskEvents {
+		return actions
+	}
+	switch f.State {
+	case "UNCLAIMED":
+		if handle {
+			actions = append(actions, "CLAIM")
+		}
+	case "OWNED":
+		if f.Owner == actor && handle {
+			actions = append(actions, "REPORT", "RELEASE")
+		}
+		if f.Owner != actor && review {
+			actions = append(actions, "REASSIGN")
+		}
+	case "SUBMITTED":
+		if f.Owner != actor && review {
+			if r.State == riskCleared {
+				actions = append(actions, "VERIFY")
+			}
+			actions = append(actions, "RETURN")
+		}
+	}
+	return actions
+}
+
+// Replay validates both the chain of responsibility and visibility of all
+// samples cited in past decisions. A narrower observation cannot undo a
+// verified recovery or expose a note about a now-inaccessible run.
+func RestoreRiskFollowUp(events []RiskEvent, current DeliveryRisk, now time.Time) (RiskFollowUp, error) {
+	f := RiskFollowUp{State: "UNCLAIMED", Events: []RiskEvent{}}
+	id := current.Episode()
+	if id == "" || now.IsZero() {
+		return RiskFollowUp{}, ErrInvalidRisk
+	}
+	for _, e := range events {
+		if e.Version != uint64(len(f.Events)+1) || e.RecordedAt.After(now) || !e.Window.Valid() || e.Window.PipelineID != "" ||
+			e.Risk.Episode() != id || devops.ValidateDigest("evidenceDigest", e.Digest) != nil ||
+			!slices.Contains([]string{riskActive, riskVerifying, riskCleared}, e.Risk.State) ||
+			!validProjectText(e.Reason, 240, false) || e.RecordedAt.IsZero() ||
+			devops.ValidateSubjectRef(devops.SubjectRef{Kind: devops.SubjectUser, ID: e.Actor}) != nil ||
+			!slices.Contains(f.Actions(e.Actor, e.Risk, true, true), e.Action) || !f.canObserve(e.Risk, e.RecordedAt) {
+			return RiskFollowUp{}, ErrRiskConflict
+		}
+		switch e.Action {
+		case "CLAIM":
+			f.State, f.Owner = "OWNED", e.Actor
+		case "RELEASE", "REASSIGN":
+			f.State, f.Owner = "UNCLAIMED", ""
+		case "REPORT":
+			f.State = "SUBMITTED"
+		case "RETURN":
+			f.State = "OWNED"
+		case "VERIFY":
+			f.State = "VERIFIED"
+		}
+		f.Events = append(f.Events, e)
+	}
+	if !f.canObserve(current, now) {
+		return RiskFollowUp{}, ErrRiskConflict
+	}
+	return f, nil
+}
+
+func (f RiskFollowUp) canObserve(r DeliveryRisk, at time.Time) bool {
+	if len(f.Events) == 0 {
+		return true
+	}
+	prev := f.Events[len(f.Events)-1]
+	n := len(prev.Risk.RunIDs)
+	return !at.Before(prev.RecordedAt) && len(r.RunIDs) >= n && slices.Equal(prev.Risk.RunIDs, r.RunIDs[:n]) &&
+		(prev.Risk.State != riskCleared || r.State == riskCleared && n == len(r.RunIDs))
+}

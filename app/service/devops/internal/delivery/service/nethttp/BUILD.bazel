@@ -14,6 +14,7 @@ matrix_go_library(
         "release_flow.go",
         "release_template.go",
         "requirement.go",
+        "risk_follow_up.go",
         "run_control.go",
         "sbom.go",
         "software_release.go",

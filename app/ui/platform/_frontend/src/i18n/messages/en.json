@@ -1369,6 +1369,46 @@
     "clock": "Check to deploy ends at the first successful deployment. Check duration includes all terminal checks. Each other stage uses its own samples. Rollback completion needs a separate health check in Monitoring to confirm recovery. Percentiles use nearest rank. A dash indicates no samples."
   },
   "DeliveryRisks": {
+    "follow": {
+      "open": "Follow-up",
+      "owner": "Owner",
+      "refresh": "Refresh log",
+      "saved": "Entry {version} confirmed.",
+      "reason": "Note",
+      "hint": "Describe your next step, resolution or review. Omit secrets.",
+      "invalid": "Enter a single line with 1 to 240 characters.",
+      "loading": "Checking follow-up",
+      "saving": "Saving and checking the entry",
+      "denied": "You don’t have access to this follow-up.",
+      "missing": "Risk not found.",
+      "changed": "The log changed or project evidence is incomplete. Check again.",
+      "unavailable": "The follow-up is unavailable.",
+      "uncertain": "Couldn’t confirm the write. Retry with the same request.",
+      "retry": "Retry submission",
+      "UNCLAIMED": "Unclaimed",
+      "OWNED": "In progress",
+      "SUBMITTED": "Awaiting review",
+      "VERIFIED": "Verified",
+      "independent": "The signal has cleared. Another authorized reviewer can verify the result.",
+      "awaiting": "The signal is still open. Check again after recovery evidence arrives.",
+      "readOnly": "You can only view the log right now.",
+      "act": {
+        "CLAIM": "Claim",
+        "REPORT": "Submit result",
+        "RELEASE": "Release claim",
+        "RETURN": "Request changes",
+        "VERIFY": "Verify result",
+        "REASSIGN": "Return to queue"
+      },
+      "past": {
+        "CLAIM": "Claimed",
+        "REPORT": "Submitted result",
+        "RELEASE": "Released claim",
+        "RETURN": "Requested changes",
+        "VERIFY": "Verified",
+        "REASSIGN": "Returned to queue"
+      }
+    },
     "overview": "Overview",
     "title": "Delivery risks",
     "state": "Risk status",

@@ -10,6 +10,55 @@ import (
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestRiskResolutionRequiresASeparateReviewerAndVisibleRecovery(t *testing.T) {
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	signal := DeliveryRisk{Kind: "CHECK_FAILURES", State: "ACTIVE", RunIDs: []devopsv1.ResourceID{"a", "b"}}
+	event := func(v uint64, actor, action string, r DeliveryRisk) RiskEvent {
+		return RiskEvent{Version: v, Actor: actor, Action: action, Reason: "Investigated failures", Risk: r,
+			RecordedAt: at, Window: CheckWindow{From: at.Add(-time.Hour), Until: at}, Digest: ContentDigest([]byte("basis"))}
+	}
+	cleared := DeliveryRisk{Kind: signal.Kind, State: "CLEARED", RunIDs: []devopsv1.ResourceID{"a", "b", "c", "d"}}
+	if signal.Episode() == "" || signal.Episode() != cleared.Episode() {
+		t.Fatal("lost episode on recovery")
+	}
+	slow := DeliveryRisk{Kind: "SLOW_DELIVERY", State: "ACTIVE", RunIDs: []devopsv1.ResourceID{"a", "b", "c", "d", "e"}}
+	before := slow.Episode()
+	slow.RunIDs[0] = "prior"
+	if before == "" || before == slow.Episode() {
+		t.Fatal("mixed latency baselines")
+	}
+	original := []RiskEvent{event(1, "operator", "CLAIM", signal), event(2, "operator", "REPORT", signal)}
+	f, err := RestoreRiskFollowUp(original, signal, at)
+	if err != nil || f.State != "SUBMITTED" || len(f.Actions("operator", cleared, true, true)) != 0 ||
+		len(f.Actions("reviewer", cleared, true, false)) != 0 || !slices.Equal(f.Actions("reviewer", signal, false, true), []string{"RETURN"}) {
+		t.Fatal("review was not independent", f, err)
+	}
+	decisions := append(original, event(3, "reviewer", "VERIFY", cleared))
+	verified, err := RestoreRiskFollowUp(decisions, cleared, at)
+	if err != nil || verified.State != "VERIFIED" || len(verified.Actions("reviewer", cleared, true, true)) != 0 {
+		t.Fatal("verification", err)
+	}
+	for _, invalid := range [][]RiskEvent{
+		{original[1]}, append(original, event(3, "operator", "VERIFY", cleared)), append(original, event(3, "reviewer", "VERIFY", signal)),
+		{original[0], event(2, "reviewer", "REPORT", signal)}, append(decisions, event(4, "reviewer", "RETURN", cleared)),
+	} {
+		if _, err := RestoreRiskFollowUp(invalid, cleared, at); !errors.Is(err, ErrRiskConflict) {
+			t.Fatal("accepted invalid event", invalid, err)
+		}
+	}
+	for _, r := range []DeliveryRisk{signal, {Kind: signal.Kind, State: "CLEARED", RunIDs: []devopsv1.ResourceID{"a", "b", "d", "e"}}} {
+		if f, e := RestoreRiskFollowUp(decisions, r, at); !errors.Is(e, ErrRiskConflict) || len(f.Events) > 0 {
+			t.Fatal("hidden history", f, e)
+		}
+	}
+	zero := uint64(0)
+	for _, note := range []string{"", " x", "two\nlines", "hidden\u202econtrol"} {
+		if (RiskCommand{Expected: &zero, Action: "CLAIM", Reason: note}).Valid() {
+			t.Fatal("invalid note", note)
+		}
+	}
+}
+
 func TestDeliveryRiskReviewRequiresIndependentEvidenceAndStableRecovery(t *testing.T) {
 	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	point := func(id, project, binding string, offset int, minutes int64) RiskEvidence {
