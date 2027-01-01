@@ -1368,12 +1368,12 @@ DevOps 首页「我的工作」按当前身份汇总跨项目事项。用户可�
 
 #### 项目工作区
 
-侧栏使用[项目工作区与角色路径](FEAT-015-design.md#项目工作区与角色路径)定义的目的页。登录用户经项目授权后，调用 `GET /v1/projects/{projectId}/workspace` 取得本人对该项目的动作集合。平台管理员没有默认项目权限。任务归属、部署、日志、连接及策略继续由各自接口授权。
+侧栏使用[项目工作区与角色路径](FEAT-015-design.md#项目工作区与角色路径)定义的目的页。登录用户经项目授权后，调用 `GET /v1/projects/{projectId}/workspace` 取得本人对该项目的动作集合。项目读取与业务动作分别判定，界面不根据管理员身份推断权限。任务归属、部署、日志、连接及策略继续由各自接口授权。
 
 | 验收范围 | 证据与边界 |
 | --- | --- |
 | [接口](../../../app/service/devops/internal/delivery/service/nethttp/handler_test.go) | 验证项目读取、不同项目职责、无动作可用、身份变化和授权超时。无法核实全部判决时不返回部分结果 |
-| [角色视图](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectDesk.test.tsx) | 隔离授权适配器分别模拟无项目授权的管理员、团队管理员、只读成员、开发、测试、发布、值班与复核。真实 PostgreSQL、HTTP 处理程序与 Linux Chromium 在中英文四种宽度共核对 32 组。该检查不代替各账号实际登录 |
+| [角色视图](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectDesk.test.tsx) | 在一次性 PostgreSQL 环境中通过 Matrix IAM 实际登录初始管理员、未授权成员、团队管理员、只读成员、开发、测试、发布、值班与复核账号。DevOps 通过 IAM 客户端逐项取回决定。Linux Chromium 在 1440、360 中文和 1024、320 英文中核对 36 组工作区，期间 546 条 IAM 判决均有对应审计。初始管理员可读同租户测试项目，未自动获得这 15 项业务权限。未授权成员读取项目返回 403。账号和授权只在隔离环境中创建 |
 | [导航](../../../app/ui/platform/_frontend/src/features/control-plane/routes/ControlPlaneLayout.test.tsx) | 24 个分组下 38 个入口。桌面中文与移动英文独立点击，按当前项目读取，覆盖空结果与拒绝访问。入口检查使用隔离数据，不表示已连接客户外部服务 |
 | [任务与运行](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevelopmentTasks.test.tsx) | 未排期、迭代、指派、当前用户、进度和测试视图复用原任务。按选中的任务读取流程详情，查看日志时再核对运行。部署健康与事件沿用交付证据。代码质量、组件分析和安全分别展示检查、依赖和制品依据，不从任务状态推断安全结论 |
 
