@@ -2233,6 +2233,7 @@ describe("live console authority and navigation", () => {
         elapsedUs: 0, coverage: "MISSING", attempts: 0, retriedAttempts: 0, reclaimedAttempts: 0 };
       const outcomes = { passed: complete, failed: 0, retried: 0, deployed: 0, deployFailed: complete, rolledBack: complete, rollbackFailed: 0, checkToDeploy: none };
       return Response.json({ ...base, status: "READY", evidenceDigest: digest,
+        risks: { policyVersion: 1, items: delivery ? [{ kind: "DELIVERY_FAILURE", state: "CLEARED", runIds: [runId], stepVersion: 5 }] : [] },
         trend: { overall: outcomes, days: [{ date: at.slice(0, 10), outcomes }] },
         progress: { expected: 1, indexed: 1, conflicts: 0, through: { startedAt: at, runId }, lastProcessedAt: at,
           deliveryExpected: stepCount, deliveryIndexed: stepCount, deliveryConflicts: 0 },

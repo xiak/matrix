@@ -301,7 +301,7 @@ function Context({ page }: { page: TaskPage }) {
   </div>;
 }
 
-function TaskDetails({ task, page, children }: { task: Task; page: TaskPage; children: React.ReactNode }) {
+export function TaskDetails({ task, page, children }: { task: Task; page: TaskPage; children: React.ReactNode }) {
   const t = useTranslations("DevelopmentTasks");
   return <div data-task-detail={task.id} className={styles.detail}>
     <div className={styles.inline}><Badge status={tone(task.merge ? "MERGED" : task.state)}>{t(task.merge ? "MERGED" : task.state)}</Badge>

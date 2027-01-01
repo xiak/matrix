@@ -916,6 +916,7 @@
                 "maxItems": 0
               },
               "progress": false,
+              "risks": false,
               "status": {
                 "const": "LIMIT"
               },
@@ -930,6 +931,7 @@
               "items": {
                 "maxItems": 0
               },
+              "risks": false,
               "status": {
                 "const": "GAP"
               },
@@ -967,6 +969,7 @@
               "summary",
               "deliverySummary",
               "trend",
+              "risks",
               "evidenceDigest",
               "progress"
             ]
@@ -1002,6 +1005,9 @@
             "minItems": 1,
             "type": "array",
             "uniqueItems": true
+          },
+          "risks": {
+            "$ref": "#/components/schemas/DeliveryRiskReview"
           },
           "scope": {
             "$ref": "#/components/schemas/ResourceScope"
@@ -3429,6 +3435,112 @@
             "$ref": "#/components/schemas/DeliveryWorkbench"
           }
         ]
+      },
+      "DeliveryRisk": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "CHECK_FAILURES"
+              },
+              "runIds": {
+                "minItems": 2
+              },
+              "stepVersion": false
+            }
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "SLOW_DELIVERY"
+              },
+              "runIds": {
+                "minItems": 5
+              },
+              "stepVersion": false
+            }
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "STALLED",
+                  "DELIVERY_FAILURE"
+                ],
+                "type": "string"
+              },
+              "runIds": {
+                "maxItems": 1
+              }
+            },
+            "required": [
+              "stepVersion"
+            ]
+          }
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "CHECK_FAILURES",
+              "SLOW_DELIVERY",
+              "STALLED",
+              "DELIVERY_FAILURE"
+            ],
+            "type": "string"
+          },
+          "runIds": {
+            "items": {
+              "pattern": "^pipeline-run-[a-f0-9]{48}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "state": {
+            "enum": [
+              "ACTIVE",
+              "VERIFYING",
+              "CLEARED"
+            ],
+            "type": "string"
+          },
+          "stepVersion": {
+            "maximum": 13,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "runIds",
+          "state"
+        ],
+        "type": "object"
+      },
+      "DeliveryRiskReview": {
+        "additionalProperties": false,
+        "description": "Window-local evidence grouped by project, pipeline and repository binding. Two failed checks or two deployments at least 50 percent and five minutes slower than the preceding three-run median open one episode. Two good observations clear it. An in-flight stage without a receipt for 30 minutes is distinct from a failed deployment. A rollback does not prove service health.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryRisk"
+            },
+            "maxItems": 960,
+            "minItems": 0,
+            "type": "array"
+          },
+          "policyVersion": {
+            "const": 1
+          }
+        },
+        "required": [
+          "items",
+          "policyVersion"
+        ],
+        "type": "object"
       },
       "DeliveryRollbackRequest": {
         "additionalProperties": false,

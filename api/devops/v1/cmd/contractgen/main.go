@@ -2127,14 +2127,22 @@ func deliverySchemas(s object) {
 	closed("DeliveryDay", object{"date": object{"type": "string", "format": "date"}, "outcomes": ref("DeliveryIndicators")})
 	closed("DeliveryTrend", object{"overall": ref("DeliveryIndicators"), "days": list("DeliveryDay", 0, 32)})
 	s["DeliveryTrend"].(object)["description"] = "Ascending UTC dates with visible terminal admissions. Later observations stay with their admission day. Overall percentiles use individual spans. A 31-day interval can intersect 32 UTC dates."
+	closed("DeliveryRisk", object{"kind": enum("CHECK_FAILURES", "SLOW_DELIVERY", "STALLED", "DELIVERY_FAILURE"), "state": enum("ACTIVE", "VERIFYING", "CLEARED"), "runIds": object{"type": "array", "items": run, "minItems": 1, "maxItems": 64, "uniqueItems": true}, "stepVersion": object{"type": "integer", "minimum": 1, "maximum": 13}}, "stepVersion")
+	s["DeliveryRisk"].(object)["oneOf"] = []any{
+		object{"properties": object{"kind": object{"const": "CHECK_FAILURES"}, "stepVersion": false, "runIds": object{"minItems": 2}}},
+		object{"properties": object{"kind": object{"const": "SLOW_DELIVERY"}, "stepVersion": false, "runIds": object{"minItems": 5}}},
+		object{"properties": object{"kind": enum("STALLED", "DELIVERY_FAILURE"), "runIds": object{"maxItems": 1}}, "required": []string{"stepVersion"}},
+	}
+	closed("DeliveryRiskReview", object{"policyVersion": object{"const": 1}, "items": list("DeliveryRisk", 0, 960)})
+	s["DeliveryRiskReview"].(object)["description"] = "Window-local evidence grouped by project, pipeline and repository binding. Two failed checks or two deployments at least 50 percent and five minutes slower than the preceding three-run median open one episode. Two good observations clear it. An in-flight stage without a receipt for 30 minutes is distinct from a failed deployment. A rollback does not prove service health."
 	closed("CheckHistory", object{
 		"scope": ref("ResourceScope"), "projectIds": historyProjects(), "window": object{"allOf": []any{ref("CheckWindow"), object{"properties": object{"pipelineId": false}}}},
-		"observedAt": stamp, "status": enum("READY", "GAP", "LIMIT"), "progress": ref("HistoryProgress"), "items": list("HistoryItem", 0, 64), "summary": ref("CheckSummary"), "deliverySummary": ref("DeliverySummary"), "trend": ref("DeliveryTrend"), "evidenceDigest": digest,
-	}, "summary", "deliverySummary", "trend", "evidenceDigest", "progress")
+		"observedAt": stamp, "status": enum("READY", "GAP", "LIMIT"), "progress": ref("HistoryProgress"), "items": list("HistoryItem", 0, 64), "summary": ref("CheckSummary"), "deliverySummary": ref("DeliverySummary"), "trend": ref("DeliveryTrend"), "risks": ref("DeliveryRiskReview"), "evidenceDigest": digest,
+	}, "summary", "deliverySummary", "trend", "risks", "evidenceDigest", "progress")
 	s["CheckHistory"].(object)["oneOf"] = []any{
-		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "progress": false, "summary": false, "deliverySummary": false, "trend": false, "evidenceDigest": false}},
-		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "deliverySummary": false, "trend": false, "evidenceDigest": false}, "required": []string{"progress"}},
-		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}, "deliveryConflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "deliverySummary", "trend", "evidenceDigest", "progress"}},
+		object{"properties": object{"status": object{"const": "LIMIT"}, "items": object{"maxItems": 0}, "progress": false, "summary": false, "deliverySummary": false, "trend": false, "risks": false, "evidenceDigest": false}},
+		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "deliverySummary": false, "trend": false, "risks": false, "evidenceDigest": false}, "required": []string{"progress"}},
+		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}, "deliveryConflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "deliverySummary", "trend", "risks", "evidenceDigest", "progress"}},
 	}
 	closed("PersonalReplay", object{"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "updatedAt": stamp})
 	label := object{"type": "string", "minLength": 1, "maxLength": 240}

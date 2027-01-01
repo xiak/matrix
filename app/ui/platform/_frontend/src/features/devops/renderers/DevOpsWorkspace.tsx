@@ -488,7 +488,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (tab === "delivery-insights" && selected && verified) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <DeliveryInsights key={JSON.stringify([partition, selected.id])} project={selected} routes={routes} tenant={tenant}
+        <DeliveryInsights key={JSON.stringify([partition, selected.id])} project={selected} subjectId={subjectId} routes={routes} tenant={tenant}
           credential={credential} backLabel={backLabel} onBack={backToParent}
           onExpired={() => { invalidate("denied"); expire(credential); }} />
       </Suspense>;

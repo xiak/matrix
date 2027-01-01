@@ -10,6 +10,119 @@ import (
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
 )
 
+func TestDeliveryRiskReviewRequiresIndependentEvidenceAndStableRecovery(t *testing.T) {
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	point := func(id, project, binding string, offset int, minutes int64) RiskEvidence {
+		end := at.Add(time.Duration(offset) * time.Hour)
+		c := CheckSample{RunID: devopsv1.ResourceID(id), PipelineID: "ship", BindingID: devopsv1.ResourceID(binding), StartedAt: end.Add(-time.Minute), CompletedAt: &end, State: devopsv1.PipelineRunFailed}
+		r := RiskEvidence{ProjectID: devopsv1.ResourceID(project), Check: c}
+		if minutes > 0 {
+			r.Check.State = devopsv1.PipelineRunSucceeded
+			deployed := c.StartedAt.Add(time.Duration(minutes) * time.Minute)
+			r.Delivery = &DeliverySample{CheckCompletedAt: end, Steps: []DeliveryStep{{Version: 1, Phase: Deployed, ObservedAt: deployed, ReceivedAt: deployed}}}
+		}
+		return r
+	}
+	review := func(rows []RiskEvidence, want string) []DeliveryRisk {
+		t.Helper()
+		r, err := ReviewDeliveryRisks(rows, at.Add(48*time.Hour))
+		if err != nil || r.PolicyVersion != 1 || r.Items == nil || want == "" && len(r.Items) != 0 || want != "" && (len(r.Items) != 1 || r.Items[0].State != want) {
+			t.Fatal(want, r, err)
+		}
+		return r.Items
+	}
+	first := point("a", "one", "repo", 1, 0)
+	replay := point("replay", "one", "repo", 2, 1)
+	replay.Check.Replay = true
+	replay.Delivery = nil
+	skipped := point("cancel", "one", "repo", 2, 0)
+	skipped.Check.State = devopsv1.PipelineRunCancelled
+	rows := []RiskEvidence{point("other", "two", "repo", 2, 0), point("moved", "one", "other", 2, 0), replay, skipped, first}
+	review(rows, "")
+	rows = append(rows, point("b", "one", "repo", 3, 0))
+	if s := review(rows, "ACTIVE")[0]; s.Kind != "CHECK_FAILURES" || !slices.Equal(s.RunIDs, []devopsv1.ResourceID{"a", "b"}) {
+		t.Fatal(s)
+	}
+	rows = append(rows, point("c", "one", "repo", 4, 1))
+	review(rows, "VERIFYING")
+	rows = append(rows, point("d", "one", "repo", 5, 0))
+	review(rows, "ACTIVE")
+	rows = append(rows, point("e", "one", "repo", 6, 1), point("f", "one", "repo", 7, 1))
+	slices.Reverse(rows)
+	if s := review(rows, "CLEARED")[0]; len(s.RunIDs) != 6 || s.RunIDs[5] != "f" {
+		t.Fatal(s)
+	}
+	// A change of baseline must not turn a recovery into a new breach.
+	// 12 clears the 10-minute baseline, even though [5,15,5] would flag it.
+	var recovered []RiskEvidence
+	for i, minutes := range []int64{10, 10, 10, 15, 15, 5, 15, 5, 12, 20} {
+		recovered = append(recovered, point(string(rune('a'+i)), "one", "repo", i, minutes))
+	}
+	review(recovered, "CLEARED")
+	again, err := ReviewDeliveryRisks(append(recovered, point("k", "one", "repo", 10, 20)), at.Add(48*time.Hour))
+	if err != nil || len(again.Items) != 2 || again.Items[1].State != "ACTIVE" ||
+		!slices.Equal(again.Items[1].RunIDs, []devopsv1.ResourceID{"g", "h", "i", "j", "k"}) {
+		t.Fatal("second alarm must require two new breaches", again, err)
+	}
+	for _, v := range [][2]int64{{5, 9}, {20, 29}, {10, 15}} {
+		var cycle []RiskEvidence
+		for i, n := range []int64{v[0] + 1, v[0] - 1, v[0], v[1], v[1]} {
+			cycle = append(cycle, point(string(rune('a'+i)), "one", "repo", i, n))
+		}
+		if v[0] != 10 {
+			review(cycle, "")
+			continue
+		}
+		if s := review(cycle, "ACTIVE")[0]; s.Kind != "SLOW_DELIVERY" || len(s.RunIDs) != 5 {
+			t.Fatal(s)
+		}
+		cycle = append(cycle, point("f", "one", "repo", 5, 16), point("g", "one", "repo", 6, 14))
+		review(cycle, "VERIFYING")
+		cycle = append(cycle, point("h", "one", "repo", 7, 14))
+		review(cycle, "CLEARED")
+	}
+}
+
+func TestRiskReviewSeparatesReceiptSilenceFromRollbackAndRecovery(t *testing.T) {
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	steps := []DeliveryStep{}
+	add := func(p DeliveryPhase, mins int) {
+		ts := at.Add(time.Duration(mins) * time.Minute)
+		steps = append(steps, DeliveryStep{Phase: p, Version: uint64(len(steps) + 1), ObservedAt: ts, ReceivedAt: ts})
+	}
+	review := func(now time.Time) []DeliveryRisk {
+		r, err := ReviewDeliveryRisks([]RiskEvidence{{Check: CheckSample{RunID: "run", State: devopsv1.PipelineRunSucceeded, StartedAt: at.Add(-time.Minute), CompletedAt: &at}, Delivery: &DeliverySample{CheckCompletedAt: at, Steps: steps}}}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Items
+	}
+	add(Deploying, 0)
+	if len(review(at.Add(30*time.Minute-time.Microsecond))) != 0 {
+		t.Fatal("early warning")
+	}
+	if x := review(at.Add(30 * time.Minute)); len(x) != 1 || x[0].State != "ACTIVE" || x[0].Kind != "STALLED" {
+		t.Fatal(x)
+	}
+	add(DeployFailed, 31)
+	end := at.Add(55 * time.Minute)
+	if x := review(end); len(x) != 2 || x[0].State != "CLEARED" || x[1].State != "ACTIVE" || x[1].Kind != "DELIVERY_FAILURE" {
+		t.Fatal(x)
+	}
+	add(RollingBack, 33)
+	if x := review(end); len(x) != 2 || x[1].State != "VERIFYING" {
+		t.Fatal(x)
+	}
+	add(RollbackFailed, 39)
+	if x := review(end); len(x) != 2 || x[1].State != "ACTIVE" || x[1].StepVersion != 2 {
+		t.Fatal(x)
+	}
+	steps[3].Phase = RolledBack
+	if x := review(end); len(x) != 2 || x[1].State != "CLEARED" {
+		t.Fatal(x)
+	}
+}
+
 func TestDeliveryTrendKeepsOriginalAdmissionAndIndependentOutcomes(t *testing.T) {
 	midnight := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	var checks []CheckSample

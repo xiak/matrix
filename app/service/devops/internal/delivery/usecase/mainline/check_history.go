@@ -63,17 +63,18 @@ type HistoryProgress struct {
 }
 
 type CheckHistory struct {
-	Scope           devops.ResourceScope    `json:"scope"`
-	Projects        []devops.ResourceID     `json:"projectIds"`
-	Window          domain.CheckWindow      `json:"window"`
-	ObservedAt      time.Time               `json:"observedAt"`
-	Status          string                  `json:"status"`
-	Progress        *HistoryProgress        `json:"progress,omitempty"`
-	Items           []HistoryItem           `json:"items"`
-	Summary         *domain.CheckSummary    `json:"summary,omitempty"`
-	Trend           *domain.DeliveryTrend   `json:"trend,omitempty"`
-	DeliverySummary *domain.DeliverySummary `json:"deliverySummary,omitempty"`
-	Digest          string                  `json:"evidenceDigest,omitempty"`
+	Scope           devops.ResourceScope       `json:"scope"`
+	Projects        []devops.ResourceID        `json:"projectIds"`
+	Window          domain.CheckWindow         `json:"window"`
+	ObservedAt      time.Time                  `json:"observedAt"`
+	Status          string                     `json:"status"`
+	Progress        *HistoryProgress           `json:"progress,omitempty"`
+	Items           []HistoryItem              `json:"items"`
+	Summary         *domain.CheckSummary       `json:"summary,omitempty"`
+	Risks           *domain.DeliveryRiskReview `json:"risks,omitempty"`
+	Trend           *domain.DeliveryTrend      `json:"trend,omitempty"`
+	DeliverySummary *domain.DeliverySummary    `json:"deliverySummary,omitempty"`
+	Digest          string                     `json:"evidenceDigest,omitempty"`
 }
 
 func ValidHistoryProjects(projects []devops.ResourceID) bool {
@@ -244,6 +245,7 @@ func (r *CheckHistory) reconcile(records []CheckRecord) error {
 	// The receipt clock is operational, not part of the evidence identity.
 	facts := make([]any, len(records))
 	var tracked []domain.DeliverySample
+	evidence := make([]domain.RiskEvidence, len(records))
 	for i, row := range records {
 		sample, err := domain.SampleCheck(row.Run, row.Tasks)
 		if err != nil {
@@ -253,6 +255,7 @@ func (r *CheckHistory) reconcile(records []CheckRecord) error {
 		samples[i] = sample
 		item := HistoryItem{ProjectID: row.Run.ProjectID, EventID: h.EventID, Version: row.Run.Status.ResourceVersion, ReceivedAt: h.ReceivedAt.UTC(), ProcessedAt: h.ProcessedAt.UTC(), Check: sample, Delivery: deliveries[i]}
 		r.Items = append(r.Items, item)
+		evidence[i] = domain.RiskEvidence{ProjectID: item.ProjectID, Check: sample, Delivery: item.Delivery}
 		fact := []any{item.ProjectID, item.EventID, item.Version, item.Check}
 		if d := item.Delivery; d != nil {
 			tracked = append(tracked, *d)
@@ -275,6 +278,11 @@ func (r *CheckHistory) reconcile(records []CheckRecord) error {
 	if err != nil {
 		return err
 	}
+	risks, err := domain.ReviewDeliveryRisks(evidence, r.ObservedAt)
+	if err != nil {
+		return err
+	}
+	r.Risks = &risks
 	r.Trend = &trend
 	r.DeliverySummary = &delivery
 	raw, err := json.Marshal([]any{"matrix.check-history.v2", r.Scope, r.Projects, r.Window, facts})

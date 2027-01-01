@@ -1,3 +1,46 @@
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem;
+  border-block-end: var(--xiak-border-subtle);
+}
+.tabs button {
+  border: 0;
+  border-block-end: .125rem solid transparent;
+  border-radius: 0;
+  height: 2.375rem;
+  padding-inline: .375rem;
+}
+.tabs [aria-pressed=true] { color: var(--xiak-color-accent-text); border-block-end-color: currentColor; }
+.tabs [data-open-risks] {
+  background: var(--xiak-color-bg-item-selected);
+  color: var(--xiak-color-accent-text);
+  border-radius: .75rem;
+  padding-inline: .375rem;
+  line-height: 1.25rem;
+}
+.toolbar [data-action=recheck-risks] { margin-inline-start: auto; }
+.dashboard .risk > summary { display: grid; grid-template-columns: .5rem minmax(0, 1.3fr) minmax(0, 1fr) 10rem 6rem; }
+.dashboard .risk > summary > :last-child { justify-self: end; }
+.signal { font-size: var(--xiak-font-size-small); }
+.advice {
+  background: var(--xiak-color-bg-item-selected);
+  padding: .625rem .875rem;
+  border-radius: .375rem;
+}
+.task { display: grid; grid-template-columns: minmax(0, 1fr); gap: .625rem; }
+.task > button { justify-self: start; }
+@container metrics (max-width: 45rem) {
+  .dashboard .risk > summary { grid-template-columns: .5rem minmax(0, 1fr) auto; column-gap: .5rem; }
+  .dashboard .risk > summary > :last-child { grid-area: 1 / 3; }
+  .dashboard .risk > summary > time, .dashboard .risk > summary > .signal {
+    grid-column: 2 / -1;
+    padding-inline-start: 0;
+    order: 0;
+  }
+  .toolbar [data-period] { padding-inline: .2rem; }
+  .toolbar .periods:has([data-period]) { column-gap: 0; }
+}
 .dashboard {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

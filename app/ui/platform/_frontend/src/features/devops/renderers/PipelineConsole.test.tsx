@@ -4,7 +4,7 @@ import { ContentPage, TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes, readNodeLog } from "../repositories/delivery";
 import { moduleUsage } from "../repositories/moduleUsage";
-import { checkHistory, checkMetrics } from "../repositories/checkMetrics";
+import { checkHistory, checkMetrics, reviewRisks, type HistoryItem } from "../repositories/checkMetrics";
 import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
@@ -6759,6 +6759,8 @@ function deliveryReport(phases: string[], totals: Partial<typeof noDeliveries>) 
     status: "READY", items: [item], summary: { ...summary, replays: 0 },
     progress: { expected: 1, indexed: 1, conflicts: 0, through: { startedAt: observedAt, runId }, lastProcessedAt: late(55),
       deliveryIndexed: steps.length, deliveryExpected: steps.length, deliveryConflicts: 0 },
+    risks: { policyVersion: 1, items: phases.includes("DEPLOY_FAILED") ? [{ kind: "DELIVERY_FAILURE", runIds: [runId],
+      stepVersion: phases.indexOf("DEPLOY_FAILED") + 1, state: phases.includes("ROLLED_BACK") ? "CLEARED" : "ACTIVE" }] : [] },
     trend: historyTrend(1, phases), deliverySummary: { ...noDeliveries, tracked: 1, mergeWait: band(86_400_000_002), ...totals }
   };
 }
@@ -6808,6 +6810,83 @@ function insightLimit(url: string) {
   return Response.json({ status: "LIMIT", items: [], projectIds: q.getAll("projectId"), scope: archive.scope, observedAt: late(56),
     window: { from: q.get("from"), until: q.get("until") } });
 }
+it("requires every delivery risk to refer to its precise receipt, rule and observation window", async () => {
+  const x = deliveryReport(["BUILDING"], {});
+  const signal = { kind: "STALLED", state: "ACTIVE", runIds: [runId], stepVersion: 1 };
+  const at = { ...x, observedAt: "2026-12-21T01:32:05.000004Z", risks: { policyVersion: 1, items: [signal] } };
+  await expect(readHistory(at)).resolves.toMatchObject({ risks: at.risks });
+  for (const risks of [undefined, x.risks, { ...at.risks, policyVersion: 2 }, { ...at.risks, items: [signal, signal] },
+    ...[{ kind: "DELIVERY_FAILURE" }, { state: "CLEARED" }, { runIds: [] }, { runIds: ["pipeline-run-" + "a".repeat(48)] },
+      { stepVersion: 2 }].map(change => ({ policyVersion: 1, items: [{ ...signal, ...change }] }))]) {
+    await expect(readHistory({ ...at, risks })).rejects.toThrow();
+  }
+  await expect(readHistory({ ...at, observedAt: "2026-12-21T01:32:05.000003Z" })).rejects.toThrow();
+});
+
+it("reconciles delivery risk baselines and two successive recoveries without mixing bindings or replays", () => {
+  const rows = [10, 9, 12, 15, 16, 10, 15, 12, 11].map((minutes, i) => {
+    const started = Date.parse(observedAt) + i * 3600000;
+    const time = (min: number) => new Date(started + min * 60000).toISOString();
+    return { projectId: "sales", check: { ...checkSample, replay: false, runId: String(i),
+      startedAt: time(0), completedAt: time(1) }, delivery: { steps: [{ phase: "DEPLOYED", observedAt: time(minutes) }] } };
+  }) as unknown as HistoryItem[];
+  const until = "2026-12-21T00:00:00Z";
+  const slow = { kind: "SLOW_DELIVERY", state: "CLEARED", runIds: rows.map(r => r.check.runId) };
+  expect(reviewRisks([...rows].reverse(), until).items).toEqual([slow]);
+  expect(reviewRisks(rows.slice(0, 6), until).items[0]?.state).toBe("VERIFYING");
+  const failures = rows.slice(0, 5).map(({ check, ...r }) => ({ ...r, delivery: undefined,
+    check: { ...check, checkState: "FAILED" as const } }));
+  failures[1]!.check.replay = true;
+  failures[2]!.check.repositoryBindingId = "separate";
+  expect(reviewRisks(failures, until).items).toEqual([{ kind: "CHECK_FAILURES", state: "ACTIVE", runIds: ["0", "3", "4"] }]);
+});
+
+it("opens a verified delivery risk task on demand and clears it on another attempt or loss of access", async () => {
+  const ready = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK"],
+    { published: 1, deployFailed: 1, rolledBack: 1, timeToPublish: band(2), timeToRollback: band(1) });
+  const id = "task-" + "4".repeat(32);
+  const page = { plan: { version: 0, iterations: [], requirements: [] }, canPlan: false, assigneeIds: ["user"], scope: archive.scope,
+    projectId: "sales", ownerId: "user", repositoryPath: "shop/app", targetBranch: "main", workflowName: "Check changes" };
+  const task = { id, sourceConnectionId: "external", externalRepositoryId: "151", sourceDigest: digest, bindingDigest: digest,
+    bindingId: checkSample.repositoryBindingId, sourceBranch: "feat/devops-candidates/" + id, tenantId: "tenant", projectId: "sales", ownerId: "user",
+    workflowId: "flow-" + "a".repeat(32), workflowDigest: digest, repositoryPath: "shop/app", targetBranch: "main",
+    updatedAt: observedAt, title: "Boundary threshold", state: "IN_REVIEW", version: 5, mergeRequest: checkSample.changeNumber,
+    baseCommit: "b".repeat(40), headCommit: "c".repeat(40) };
+  const detail = (run: string) => Response.json({ ...page, items: [{ ...task, workflowState: "SUCCEEDED", instanceId: "instance-" + "f".repeat(64),
+    runs: [{ nodeId: "unit", pipelineId: checkSample.pipelineId, state: "SUCCEEDED", runId: run }] }] });
+  const fetcher = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+    .mockImplementationOnce(async url => insightLimit(url))
+    .mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] }))
+    .mockResolvedValueOnce(Response.json({ ...page, items: [task] })).mockResolvedValueOnce(detail(runId))
+    .mockResolvedValueOnce(Response.json({ ...page, items: [task] })).mockResolvedValueOnce(detail("pipeline-run-" + "4".repeat(48)))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+  vi.stubGlobal("fetch", fetcher);
+  render(dashboard());
+  await waitFor(() => expect(analyticsState()).toBe("LIMIT"));
+  insightsWindow();
+  await waitFor(() => expect(analyticsState()).toBe("READY"));
+  const click = (q: string) => fireEvent.click(insightSelectors(q));
+  click("[data-insights-view=risks]");
+  expect(insightSelectors("[data-risk-kind]")).toBeNull();
+  click("[data-risk-filter=cleared]");
+  click("[data-risk-state=CLEARED] > summary");
+  await waitFor(() => expect(insightSelectors("[data-check-sample]")).toBeTruthy());
+  click("[data-check-sample] > summary");
+  await waitFor(() => expect(insightSelectors("[data-action=inspect-risk-task]")).toBeTruthy());
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  click("[data-action=inspect-risk-task]");
+  await waitFor(() => expect(insightSelectors("[data-task-detail]")?.textContent).toContain(task.title));
+  click("[data-action=inspect-risk-task]");
+  expect(insightSelectors("[data-task-detail]")).toBeNull();
+  click("[data-action=inspect-risk-task]");
+  await waitFor(() => expect(insightSelectors("[data-task-unavailable]")).toBeTruthy());
+  expect(document.body.textContent).not.toContain(task.title);
+  click("[data-action=recheck-risks]");
+  expect(insightSelectors("[data-risk-review]")).toBeNull();
+  await waitFor(() => expect(analyticsState()).toBe("denied"));
+  expect(fetcher).toHaveBeenCalledTimes(7);
+});
+
 it("opens delivery insights, narrows to exact receipts without refetch and drops the report after a denied refresh", async () => {
   const ready = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK"],
     { published: 1, deployFailed: 1, rolledBack: 1, timeToPublish: band(2), timeToRollback: band(1) });
@@ -6909,9 +6988,9 @@ it("checks project membership, receipt identity, continuous progress and raw ran
   const item = { projectId: "sales", eventId: "audit-" + "1".repeat(64), version: 5, processedAt: finished, receivedAt: finished, check: checkSample };
   const progress = { ...noSteps, expected: 1, indexed: 1, conflicts: 0, through: { startedAt: observedAt, runId }, lastProcessedAt: finished };
   const full = { scope: archive.scope, window: week, observedAt: finished, evidenceDigest: digest, status: "READY",
-    projectIds: ["cart", "sales"], items: [item], summary, progress, deliverySummary: noDeliveries, trend: historyTrend(0) };
+    projectIds: ["cart", "sales"], items: [item], summary, progress, deliverySummary: noDeliveries, trend: historyTrend(0), risks: { policyVersion: 1, items: [] } };
   await expect(readHistory(full)).resolves.toMatchObject({ items: [checkSample], status: "READY" });
-  const gap = { ...full, status: "GAP", items: [], progress: { ...progress, expected: 3, conflicts: 1 }, summary: undefined, deliverySummary: undefined, trend: undefined, evidenceDigest: undefined };
+  const gap = { ...full, status: "GAP", items: [], progress: { ...progress, expected: 3, conflicts: 1 }, summary: undefined, deliverySummary: undefined, trend: undefined, risks: undefined, evidenceDigest: undefined };
   await expect(readHistory(gap, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" })).resolves.toMatchObject({ status: "GAP" });
   const lateProgress = { expected: 1, indexed: 0, conflicts: 0, deliveryExpected: 3, deliveryIndexed: 3, deliveryConflicts: 0 };
   await expect(readHistory({ ...gap, progress: lateProgress })).resolves.toMatchObject({ status: "GAP" });
@@ -6921,6 +7000,7 @@ it("checks project membership, receipt identity, continuous progress and raw ran
     { summary: { ...summary, elapsed: band(42) } }, { progress: { ...progress, through: undefined } }, { progress: { ...progress, expected: 2 } },
     { progress: { ...progress, lastProcessedAt: observedAt } }, { items: [{ ...item, processedAt: observedAt }] },
     { items: [{ ...item, receivedAt: "2026-12-20T01:02:05Z" }] }, { items: [{ ...item, eventId: "other" }] },
+    { risks: undefined }, { ...gap, risks: full.risks }, { ...limit, risks: full.risks },
     { trend: undefined }, { trend: historyTrend(1) }, { ...gap, trend: full.trend }, { ...limit, trend: full.trend },
     { ...limit, progress }, { ...gap, deliverySummary: noDeliveries }, { ...limit, deliverySummary: noDeliveries },
     { ...gap, progress: { ...lateProgress, deliveryConflicts: 1 } }, { ...gap, progress: { ...lateProgress, deliveryExpected: 14 } },
