@@ -1,0 +1,44 @@
+.desk {
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-space-16);
+  overflow-wrap: anywhere;
+}
+.desk ul, .desk dl, .desk p {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.desk li, .desk details {
+  border-block-start: var(--xiak-border-subtle);
+  padding-block: 12px;
+}
+.desk summary { cursor: pointer; }
+.desk li ul, .desk details ul, .desk dl {
+  margin-block-start: 12px;
+  padding-inline-start: var(--xiak-space-16);
+}
+.desk strong, .desk summary, .desk dt {
+  font-weight: 600;
+  color: var(--xiak-color-text-strong);
+}
+.desk dd {
+  white-space: pre-wrap;
+  margin: var(--xiak-space-8) 0 var(--xiak-space-16);
+}
+.row, .scope, .scope span, .shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xiak-space-8);
+}
+.row { justify-content: space-between; }
+.scope, .row > span, .desk p {
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-small);
+  line-height: 1.6;
+}
+.scope { column-gap: var(--xiak-space-16); }
+.row + .scope { margin-block-start: var(--xiak-space-8); }
+.scope [data-granted="true"] { color: var(--xiak-color-text-strong); }

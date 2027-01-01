@@ -47,3 +47,28 @@
 .note { display: grid; gap: var(--xiak-spacing-tight); white-space: pre-wrap; line-height: 1.5; }
 .block li[data-test-event] { display: grid; grid-template-columns: minmax(0, 1fr); padding-block: var(--xiak-spacing-default); }
 .block li[data-test-event] bdi, .block li[data-test-event] strong { flex: none; max-width: 100%; }
+
+.schedule { display: grid; gap: var(--xiak-space-8); font-size: var(--xiak-font-size-small); }
+.schedule > button {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) auto minmax(10rem, 2fr) auto;
+  text-align: start;
+  color: var(--xiak-color-text-muted);
+  font: inherit;
+  gap: 12px;
+  padding: var(--xiak-space-8);
+  background: transparent;
+  border: 0;
+  border-block-start: var(--xiak-border-subtle);
+  align-items: center;
+  cursor: pointer;
+}
+.schedule strong { color: var(--xiak-color-text-strong); }
+.schedule svg { width: 100%; height: 12px; fill: currentColor; }
+.schedule > button:hover, .schedule > button[aria-pressed="true"] {
+  background: var(--xiak-color-bg-item-hover);
+  color: var(--xiak-color-accent-text);
+}
+@container (width < 760px) {
+  .schedule > button { grid-template-columns: 1fr; gap: 4px; }
+}

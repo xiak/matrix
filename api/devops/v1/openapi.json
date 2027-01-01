@@ -9640,6 +9640,52 @@
         ],
         "type": "object"
       },
+      "ProjectWorkspace": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "enum": [
+                "devops.requirement.read",
+                "devops.requirement.edit",
+                "devops.requirement.review",
+                "devops.requirement.accept",
+                "devops.integration.test",
+                "devops.release.edit",
+                "devops.release.activate",
+                "devops.release.start",
+                "devops.release.review",
+                "devops.release.execute",
+                "devops.release.rollback",
+                "devops.distribution.read",
+                "devops.risk.read",
+                "devops.risk.handle",
+                "devops.risk.review"
+              ],
+              "type": "string"
+            },
+            "maxItems": 15,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "viewerId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "actions",
+          "projectId",
+          "scope",
+          "viewerId"
+        ],
+        "type": "object"
+      },
       "PublishSoftwareRelease": {
         "additionalProperties": false,
         "properties": {
@@ -24750,6 +24796,67 @@
           }
         },
         "summary": "List built-in workflow node types and configuration limits"
+      }
+    },
+    "/v1/projects/{projectId}/workspace": {
+      "get": {
+        "operationId": "getProjectWorkspace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectWorkspace"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Inspect the current user's project responsibilities"
       }
     },
     "/v1/repository-bindings": {

@@ -15,19 +15,22 @@ import {
 } from "../repositories/delivery";
 import type { Directory } from "../repositories/provisioning";
 import { releaseSource, type ReleaseSource } from "../repositories/softwareReleases";
-import { emptyFilters, projectChanges, type ChangeLocation, type Visit } from "./changeNavigation";
-import { moveSelection, Outcome, RunDetails, runMarkers } from "./DeliveryWorkbench";
+import { type changePage, emptyFilters, projectChanges, type ChangeLocation, type Visit } from "./changeNavigation";
+import { moveSelection, Outcome, RunDetails, RunLog, runMarkers } from "./DeliveryWorkbench";
 import styles from "./DeliveryWorkbench.module.css";
 
 type Props = {
+  view?: ReturnType<typeof changePage>;
   routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory;
   location: ChangeLocation; visit: Visit; backLabel: string; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
   onCreateRelease?(source: ReleaseSource): void;
   fromWork?: boolean;
 };
 type Client = ReturnType<typeof deliveryClient>;
-export default function ProjectChanges({ routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork }: Props) {
+export default function ProjectChanges({ view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork }: Props) {
   const t = useTranslations("ProjectChanges");
+  const workspace = useTranslations("ProjectWorkspace");
+  const title = view && view !== "project-changes" ? workspace(`pages.${view}`) : t("title");
   const labels = useTranslations("PipelineConsole");
   const toolbar = useTableToolbarLabels();
   const locale = useLocale();
@@ -98,8 +101,8 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   [directory.pipelines, project, t]);
   const invalid = !validSearch(q);
   const filtered = Boolean(q || pipelineId || status);
-  return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={t("title")}>
-    <PageHeader title={t("title")} back={{ label: focused ? labels("backToWork") : backLabel, onClick: onBack }}
+  return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={title} data-change-view={view}>
+    <PageHeader title={title} back={{ label: focused ? labels("backToWork") : backLabel, onClick: onBack }}
       context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</bdi>}
       search={focused ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
         labels: toolbar, focusRef: search, value: q, maxLength: 96, invalid, "aria-describedby": invalid ? "flow-search-error" : undefined,
@@ -154,7 +157,7 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
               previous={after ? () => browse(cursors.slice(0, -1)) : undefined}
               next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
           </div>}
-          {selected ? <Evidence key={selected.runId} row={selected} marker={markers.get(selected.runId)} location={location} visit={visit}
+          {selected ? <Evidence view={view} key={selected.runId} row={selected} marker={markers.get(selected.runId)} location={location} visit={visit}
             listed={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId)} onCreateRelease={onCreateRelease}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
@@ -166,11 +169,12 @@ export default function ProjectChanges({ routes, tenant, credential, directory, 
   </section>;
 }
 
-function Evidence({ row, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
-  Pick<Props, "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
+function Evidence({ view, row, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
+  Pick<Props, "view" | "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
   { row: ProjectChange; marker?: string; client: Client; listed: boolean }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
+  const desk = useTranslations("ProjectWorkspace");
   const chain = useTranslations("SupplyChain");
   const releases = useTranslations("SoftwareReleases");
   const timing = useTranslations("ChangeTiming");
@@ -193,10 +197,30 @@ function Evidence({ row, marker, location, visit, client, onExpired, onRelated, 
   </Alert>;
   const asset = result.data.delivery?.artifact;
   const source = asset && releaseSource(asset);
+  const { flow } = result.data;
+  if (view === "logs") return <section className={styles.reason} data-log-run={flow.runId}>
+    <p><bdi>{row.pipelineId}</bdi> · !{row.changeNumber} · <bdi>{flow.runId}</bdi></p>
+    <RunLog key={flow.runId} flow={flow} readLog={client.log} onExpired={onExpired} />
+  </section>;
+  const supply = view === "artifacts" || view === "security";
   return <>
-    {invalid ? <Alert status="warning">{chain(invalid)}</Alert> :
-      <RunDetails marker={marker} pending={false} readLog={client.log} onExpired={onExpired}
-        review={{ evidence: result.data, stage: selection?.stage, related: () => onRelated(row),
+    {view === "pipeline-runs" && !invalid && <p data-pipeline-run={flow.runId} className={styles.reason}>
+      <bdi>{row.pipelineId}</bdi> · !{row.changeNumber} · <bdi>{flow.runId}</bdi>
+    </p>}
+    {invalid ? <Alert status="warning">{chain(invalid)}</Alert> : supply ?
+      <section data-artifact-run={flow.runId}>
+        <p><bdi>{row.pipelineId}</bdi> · !{row.changeNumber} · <bdi>{flow.runId}</bdi></p>
+        {asset ? <>
+          <p><strong>{asset.input.destination.repository}</strong></p>
+          <p className={styles.reason}><code>{asset.manifestDigest}</code></p>
+          {view === "security" && <p>{desk("evidenceScope")}</p>}
+          <Button data-action="supply-chain" size="small" variant="secondary" aria-haspopup="dialog"
+            onClick={() => setOpen("supply")}>{chain("title")}</Button>
+          {view === "artifacts" && source && listed && onCreateRelease && <CreateButton data-action="create-release"
+            label={releases("create")} onClick={() => onCreateRelease(source)} />}
+        </> : <p>{desk("noArtifact")}</p>}
+      </section> : <RunDetails marker={marker} pending={false} readLog={client.log} onExpired={onExpired}
+        review={{ evidence: result.data, stage: selection?.stage ?? (view === "quality" ? "CHECK" : undefined), related: () => onRelated(row),
           changeActions: <>
             <Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
               onClick={() => setOpen("timing")}>{timing("title")}</Button>

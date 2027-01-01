@@ -91,6 +91,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/ready", value.ready)
 	routes.HandleFunc("/v1/my-work", value.personalWork)
 	routes.HandleFunc("/v1/risk-subscriptions", value.riskSubscriptions)
+	routes.HandleFunc("/v1/projects/{projectId}/workspace", value.projectWorkspace)
 	routes.HandleFunc("/v1/projects/{projectId}/risk-register", value.riskRegister)
 	routes.HandleFunc("/v1/projects/{projectId}/risk-inbox", value.riskInbox)
 	routes.HandleFunc("/v1/projects/{projectId}/risk-follow-ups", value.riskFollowUp)
@@ -229,6 +230,39 @@ func (value *handler) projects(response http.ResponseWriter, request *http.Reque
 	})
 	writeMutation(response, request, http.StatusCreated, "/v1/projects/"+string(body.ID),
 		result.Value.Metadata.ResourceVersion, result.Value, devopsv1.ValidateDevOpsProject, err)
+}
+
+func (v *handler) projectWorkspace(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptEnvelope(w, r, http.MethodGet, false) {
+		return
+	}
+	id, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	a, ok := v.authorize(w, r, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, id)
+	if !ok {
+		return
+	}
+	project, err := v.workflow.GetProject(r.Context(), pipelineconfiguration.GetProjectQuery{Authorization: a, ProjectID: id})
+	if err != nil {
+		writeResource(w, r, project.Metadata.ResourceVersion, project, devopsv1.ValidateDevOpsProject, err)
+		return
+	}
+	if project.Metadata.ID != id || project.Metadata.Scope.TenantID != a.TenantID || devopsv1.ValidateDevOpsProject(project) != nil {
+		writeAuthorizationError(w, requestID(r), port.ErrAuthorizationUnavailable)
+		return
+	}
+	inspect := mainline.ProjectAuthorization(func(action iamv1.Action, kind iamv1.ResourceKind, target devopsv1.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, target)
+	})
+	page, err := inspect.Workspace(a, id)
+	if err != nil {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeDelivery(w, r, page, nil)
 }
 
 func (value *handler) project(response http.ResponseWriter, request *http.Request) {

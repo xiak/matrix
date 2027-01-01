@@ -278,3 +278,30 @@ it("refuses to open a repair receipt for a different failed merge", async () => 
   await expect(api.change(new AbortController().signal, { action: "CREATE", title: draft.title, ...shipping, expectedPlanVersion: 2,
     fixFor: id, returnVersion: 2, failedCommit: request.mergeCommit }, "key")).rejects.toMatchObject({ status: 409 });
 });
+
+it("keeps personal assignments apart from the planner's own queue and reports only visible task outcomes", async () => {
+  const delegated = { ...draft, ...shipping, ownerId: "member", assignedBy: "user" };
+  vi.stubGlobal("fetch", async () => Response.json({ ...page, plan: scheduled, canPlan: true,
+    assigneeIds: ["user", "member"], items: [delegated] }));
+  const view = render(<LocaleProvider><DevelopmentTasks {...props} view="my-tasks" /></LocaleProvider>);
+  await waitFor(() => expect(button("create-task")).toBeTruthy());
+  expect(document.querySelector("[data-development-task]")).toBeNull();
+  view.rerender(<LocaleProvider><DevelopmentTasks {...props} view="project-progress" /></LocaleProvider>);
+  expect(document.querySelector("[data-progress-counts]")?.textContent).toMatch(/1.*0.*0.*0/);
+  view.rerender(<LocaleProvider><DevelopmentTasks {...props} view="iterations" /></LocaleProvider>);
+  const period = document.querySelector("[data-period]")!;
+  expect(period.textContent).toContain(iteration.startDate);
+  fireEvent.click(period);
+  expect(period.getAttribute("aria-pressed")).toBe("true");
+  expect(document.querySelector("[data-development-task]")).toBeTruthy();
+});
+
+it("opens the authorized instance from the MR queue and passes its exact run to the log reader", async () => {
+  vi.stubGlobal("fetch", async (url: string) => Response.json({ ...page, items: [url.includes("?id=") ? done : mr] }));
+  const onRun = vi.fn();
+  render(<LocaleProvider><DevelopmentTasks {...props} view="workflow-runs" onRun={onRun} /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(draft.title));
+  await waitFor(() => expect(document.querySelector("[data-task-log=unit]")).toBeTruthy());
+  fireEvent.click(document.querySelector("[data-task-log=unit]")!);
+  expect(onRun).toHaveBeenCalledWith(check.pipelineId, check.runId);
+});

@@ -16,18 +16,19 @@ type Props = {
   apply?(issue: JiraIssue): void;
 };
 
-export function JiraAccess(props: Props) {
+export function JiraAccess(props: Props & { embedded?: boolean }) {
   const t = useTranslations("Requirements.jira");
   const [team, setTeam] = useState(false);
-  return <Dialog open title={t(props.apply ? "import" : "title")} closeLabel={t("close")} onClose={props.close}>
-    <div className={styles.picker}>
+  const content = <div className={styles.picker}>
       {!props.apply && <div className={styles.row} role="group" aria-label={t("identity")}>
         {[false, true].map(value => <Button key={String(value)} aria-pressed={team === value}
           data-action={value ? "jira-team" : "jira-personal"} variant={team === value ? "primary" : "secondary"}
           onClick={() => setTeam(value)}>{t(value ? "team" : "personal")}</Button>)}
       </div>}
       <Connection key={String(team)} {...props} team={team} />
-    </div>
+    </div>;
+  return props.embedded ? content : <Dialog open title={t(props.apply ? "import" : "title")} closeLabel={t("close")} onClose={props.close}>
+    {content}
   </Dialog>;
 }
 

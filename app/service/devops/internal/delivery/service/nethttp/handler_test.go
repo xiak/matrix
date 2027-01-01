@@ -955,13 +955,13 @@ func TestHandlerNormalizesPipelineRunControlFailures(t *testing.T) {
 	}
 }
 
-func mustHandler(t *testing.T, authorizer *fakeAuthorizer, workflow *fakeWorkflow) http.Handler {
+func mustHandler(t *testing.T, authorizer port.Authorizer, workflow *fakeWorkflow) http.Handler {
 	return mustHandlerWithControl(t, authorizer, workflow, newFakeRunControl(t))
 }
 
 func mustHandlerWithControl(
 	t *testing.T,
-	authorizer *fakeAuthorizer,
+	authorizer port.Authorizer,
 	workflow *fakeWorkflow,
 	control *fakeRunControl,
 ) http.Handler {
@@ -1988,6 +1988,72 @@ func (a *permissionViewer) Authorize(ctx context.Context, request port.Authoriza
 		err = a.check(request, &d)
 	}
 	return d, err
+}
+
+func TestWorkspaceOnlyReportsVerifiedProjectResponsibilities(t *testing.T) {
+	for _, tc := range []struct {
+		role   string
+		grants []iamv1.Action
+		status int
+	}{
+		{"member", nil, 200}, {"tester", []iamv1.Action{iamv1.ActionDevOpsRequirementRead, iamv1.ActionDevOpsIntegrationTest}, 200},
+		{"release", []iamv1.Action{iamv1.ActionDevOpsReleaseExecute, iamv1.ActionDevOpsReleaseRollback}, 200},
+		{"reviewer", []iamv1.Action{iamv1.ActionDevOpsRiskRead, iamv1.ActionDevOpsRiskReview}, 200},
+		{"admin without project grant", nil, 403}, {"drift", nil, 503}, {"timeout", nil, 503}, {"other project", nil, 503}, {"injected", nil, 400},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			viewer := &permissionViewer{}
+			viewer.check = func(r port.AuthorizationRequest, a *port.Authorization) error {
+				if r.Resource.Kind != iamv1.ResourceDevOpsProject || r.Resource.ID != "project-one" || r.List {
+					t.Fatal("unexpected resource")
+				}
+				if r.Action == iamv1.ActionDevOpsProjectRead {
+					if tc.role == "admin without project grant" {
+						return port.ErrActionDenied
+					}
+					return nil
+				}
+				if r.Action == iamv1.ActionDevOpsReleaseEdit {
+					if tc.role == "drift" {
+						a.Subject.ID = "someone-else"
+						return nil
+					}
+					if tc.role == "timeout" {
+						return port.ErrAuthorizationUnavailable
+					}
+				}
+				if slices.Contains(tc.grants, r.Action) || tc.role == "timeout" || tc.role == "drift" {
+					return nil
+				}
+				return port.ErrActionDenied
+			}
+			path := "/v1/projects/project-one/workspace"
+			if tc.role == "injected" {
+				path += "?viewerId=another-user"
+			}
+			f := newFakeWorkflow(t)
+			if tc.role == "other project" {
+				f.project.Metadata.ID = "other"
+			}
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.Header.Set("Authorization", "Bearer caller-credential")
+			w := httptest.NewRecorder()
+			mustHandler(t, viewer, f).ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("got %d want %d: %s", w.Code, tc.status, w.Body.String())
+			}
+			if w.Code != 200 {
+				if strings.Contains(w.Body.String(), "devops.requirement.read") || strings.Contains(w.Body.String(), "user-authorized") {
+					t.Fatal("partial result")
+				}
+				return
+			}
+			var p mainline.ProjectWorkspace
+			if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || p.ProjectID != "project-one" || p.Scope.TenantID != "tenant-authorized" || p.ViewerID != "user-authorized" || p.Actions == nil || !slices.Equal(p.Actions, tc.grants) || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+				t.Fatalf("unexpected workspace: %s", w.Body.String())
+			}
+		})
+	}
 }
 
 func TestReviewTaskDoesNotDiscloseAnotherUsersBatch(t *testing.T) {
