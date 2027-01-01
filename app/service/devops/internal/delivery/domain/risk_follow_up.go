@@ -53,14 +53,36 @@ func FollowUpWindow(kind string, original, current CheckWindow) CheckWindow {
 	return original
 }
 
-// Look for a first claim only where the trigger and any subsequent
-// recovery still fit in a single authorized report ending at this cutoff.
+// Multi-run signals need an uninterrupted series through the reporting cutoff.
+func (w CheckWindow) ClaimStart() time.Time { return w.Until.Add(-maxCheckSpan) }
+
+// A single run carries all its subsequent receipts regardless of admission
+// date. Reopen the smallest complete interval containing its admission.
+func (w CheckWindow) EarlierDelivery(admitted time.Time) CheckWindow {
+	if admitted.IsZero() || !admitted.Before(w.ClaimStart()) {
+		return CheckWindow{}
+	}
+	from := admitted.UTC().Truncate(time.Second)
+	return CheckWindow{From: from, Until: from.Add(time.Second)}
+}
+
 func (w CheckWindow) EarlierChecks() CheckWindow {
-	prior := CheckWindow{From: w.Until.Add(-maxCheckSpan), Until: w.From}
+	prior := CheckWindow{From: w.ClaimStart(), Until: w.From}
 	if !prior.Valid() {
 		return CheckWindow{}
 	}
 	return prior
+}
+
+// These latest phases can still carry an open failure or a missing
+// receipt. The ledger must be reconciled before issuing any reminder.
+func UnsettledDeliveryPhases() []DeliveryPhase {
+	return []DeliveryPhase{Building, Publishing, Deploying, RollingBack, DeployFailed, RollbackFailed}
+}
+
+// A run-specific lookup must never create a trend from an isolated sample.
+func (r DeliveryRisk) OpenOnRun(run devops.ResourceID) bool {
+	return r.triggerSize() == 1 && r.RunIDs[0] == run && (r.State == riskActive || r.State == riskVerifying)
 }
 
 // Later observations can resolve an old signal. A new failure after a

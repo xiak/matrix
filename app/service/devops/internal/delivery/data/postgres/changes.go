@@ -115,7 +115,10 @@ func (t mainlineTx) CheckIndex(ctx context.Context, selection mainline.CheckSele
 		sql += " AND (created_at,id)<($7,$8)"
 		args = append(args, after.StartedAt, after.RunID)
 	}
-	rows, err := t.tx.Query(ctx, sql+" ORDER BY created_at DESC,id DESC LIMIT $6", args...)
+	return collectCheckKeys(t.tx.Query(ctx, sql+" ORDER BY created_at DESC,id DESC LIMIT $6", args...))
+}
+
+func collectCheckKeys(rows pgx.Rows, err error) ([]mainline.CheckKey, error) {
 	if err != nil {
 		return nil, err
 	}

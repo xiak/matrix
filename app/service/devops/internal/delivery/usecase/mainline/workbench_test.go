@@ -554,7 +554,12 @@ func (r *changeArchive) HistoricalEnrollment(context.Context, devops.PipelineRun
 
 type backlogChecks struct {
 	Transaction
-	index []CheckKey
+	index     []CheckKey
+	unsettled []CheckKey
+}
+
+func (b backlogChecks) UnsettledDeliveries(_ context.Context, _ time.Time, limit int) ([]CheckKey, error) {
+	return b.unsettled[:min(limit, len(b.unsettled))], nil
 }
 
 func (b backlogChecks) CheckIndex(_ context.Context, _ CheckSelection, _ CheckKey, limit int) ([]CheckKey, error) {
@@ -563,6 +568,35 @@ func (b backlogChecks) CheckIndex(_ context.Context, _ CheckSelection, _ CheckKe
 
 func (b backlogChecks) OpenRiskOrigins(context.Context, domain.CheckWindow, int) ([]RiskOrigin, error) {
 	return nil, nil
+}
+
+func TestLongRunningClaimsRequireStableHeadsAndBoundedWindows(t *testing.T) {
+	end := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
+	h := CheckHistory{Projects: []devops.ResourceID{"shop"}, Window: domain.CheckWindow{From: end.Add(-7 * 24 * time.Hour), Until: end}}
+	at := end.Add(-90*24*time.Hour + time.Millisecond)
+	key := CheckKey{ProjectID: "shop", PipelineID: "orders", RunID: "earlier", StartedAt: at}
+	p := priorRisks{handle: true, unsettled: []CheckKey{key}}
+	current := []domain.DeliveryRisk{{Kind: "STALLED", State: "ACTIVE", StepVersion: 1, RunIDs: []devops.ResourceID{"latest"}}}
+	for _, index := range [][]CheckKey{nil, {key}, {{ProjectID: "shop", PipelineID: "orders", RunID: "changed", StartedAt: at}}} {
+		tx := backlogChecks{unsettled: index}
+		items, earlier, incomplete, e := p.collect(t.Context(), tx, end, h, current, nil)
+		if e != nil || !incomplete || len(earlier) != 0 || len(items) != 1 || !slices.Equal(items[0].RunIDs, current[0].RunIDs) {
+			t.Fatal("missing source or changed delivery displaced current work", items, earlier, incomplete, e)
+		}
+	}
+	for i := 1; i <= maxPriorWindows; i++ {
+		p.unsettled = append(p.unsettled, CheckKey{StartedAt: at.Add(time.Duration(i) * time.Second)})
+	}
+	if windows := p.deliveryWindows(h.Window); len(windows) != maxPriorWindows || !p.incomplete {
+		t.Fatal("unbounded historical recheck", windows)
+	}
+	p = priorRisks{}
+	for i := 0; i <= domain.MaxCheckSamples; i++ {
+		p.unsettled = append(p.unsettled, CheckKey{StartedAt: at.Add(time.Duration(i) * time.Millisecond)})
+	}
+	if windows := p.deliveryWindows(h.Window); len(windows) != 1 || len(windows[h.Window.EarlierDelivery(at)]) != domain.MaxCheckSamples || !p.incomplete {
+		t.Fatal("failed to share an admission second or signal overflow")
+	}
 }
 
 func TestFirstClaimRequiresCompleteHistoryAndStableCoverage(t *testing.T) {

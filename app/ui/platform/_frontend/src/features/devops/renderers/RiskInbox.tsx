@@ -7,7 +7,7 @@ import { Badge, Button, NativeSelect, RefreshButton } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { CheckWindow } from "../repositories/checkMetrics";
-import { maxRiskProjects, riskInbox, riskSubscriptions, type RiskInbox, type RiskReminder, type SubscriptionEdit } from "../repositories/riskFollowUp";
+import { admissionSecond, maxRiskProjects, riskInbox, riskSubscriptions, type RiskInbox, type RiskReminder, type SubscriptionEdit } from "../repositories/riskFollowUp";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { UtcTimestamp } from "./DirectoryTable";
 import { useProjectRead, type ProjectReadResult } from "./useProjectRead";
@@ -196,7 +196,7 @@ export function RiskAlerts({ inbox, current, visit }: {
           const title = project.name + " · " + project.id;
           return <div key={number + item.reminderId} data-reminder={item.task} data-prior-claim={priorClaim || undefined} data-prior={item.evidenceWindow && "true"} data-urgency={item.urgency} data-read={String(item.read)} data-risk-project={project.id}>
             <Button variant="ghost" data-action="visit-risk" onClick={() => visit({ project: project.id, item, period })}>
-              <Badge status={item.read ? "neutral" : item.task === "RETURNED" ? "danger" : "info"}>{t(priorClaim ? "priorClaim" : item.task)}</Badge>
+              <Badge status={item.read ? "neutral" : item.task === "RETURNED" ? "danger" : "info"}>{t(priorClaim ? admissionSecond(item) ? "deliveryClaim" : "priorClaim" : item.task)}</Badge>
               {item.evidenceWindow && !priorClaim && <Badge status="neutral">{t("prior")}</Badge>}
               {groups.length > 1 && <bdi title={title}>{label(group)}</bdi>}
               <span>{r(item.risk.kind)} · {r(item.risk.state)}</span>

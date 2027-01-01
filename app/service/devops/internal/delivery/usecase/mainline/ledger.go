@@ -37,6 +37,7 @@ type Transaction interface {
 	BaselineRecord(context.Context, domain.DutyKey, uint64, string) (BaselineRecord, error)
 	SaveBaseline(context.Context, BaselineRecord) error
 	OpenRiskOrigins(context.Context, domain.CheckWindow, int) ([]RiskOrigin, error)
+	UnsettledDeliveries(context.Context, time.Time, int) ([]CheckKey, error)
 	RiskRecords(context.Context, []string) (map[string][]RiskRecord, error)
 	RiskSubscriptions(context.Context) (RiskSubscriptionRecord, error)
 	AppendRiskSubscriptions(context.Context, RiskSubscriptionRecord) error

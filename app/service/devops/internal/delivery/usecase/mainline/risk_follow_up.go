@@ -299,9 +299,30 @@ func claimWindow(ctx context.Context, tx Transaction, h CheckHistory) (domain.Ch
 type priorRisks struct {
 	handle     bool
 	discovery  domain.CheckWindow
+	unsettled  []CheckKey
 	heads      []RiskOrigin
 	histories  []CheckHistory
 	incomplete bool
+}
+
+// Bound the number of additional authorization rounds independently of the
+// existing follow-up windows. A complete admission second remains mandatory
+// even if only one run in it was identified by the index.
+func (p *priorRisks) deliveryWindows(w domain.CheckWindow) map[domain.CheckWindow][]CheckKey {
+	groups := make(map[domain.CheckWindow][]CheckKey)
+	for i, key := range p.unsettled {
+		window := w.EarlierDelivery(key.StartedAt)
+		if i >= domain.MaxCheckSamples || len(groups) == maxPriorWindows && groups[window] == nil {
+			p.incomplete = true
+			break
+		}
+		if !window.Valid() {
+			p.incomplete = true
+			continue
+		}
+		groups[window] = append(groups[window], key)
+	}
+	return groups
 }
 
 func (l Ledger) priorRisks(ctx context.Context, a, pipelines port.Authorization, access riskAccess, authorize ProjectAuthorization) (priorRisks, error) {
@@ -313,6 +334,9 @@ func (l Ledger) priorRisks(ctx context.Context, a, pipelines port.Authorization,
 		if e == nil && access.canHandle {
 			prior.handle = true
 			prior.discovery, prior.incomplete, e = claimWindow(ctx, tx, access.history)
+			if e == nil {
+				prior.unsettled, e = tx.UnsettledDeliveries(ctx, w.ClaimStart(), domain.MaxCheckSamples+1)
+			}
 		}
 		return e
 	})
@@ -343,6 +367,9 @@ func (l Ledger) priorRisks(ctx context.Context, a, pipelines port.Authorization,
 	if prior.discovery.Valid() {
 		seen[prior.discovery] = true
 	}
+	for window := range prior.deliveryWindows(w) {
+		seen[window] = true
+	}
 	for window := range seen {
 		h, err := l.CheckHistory(ctx, a, pipelines, access.history.Projects, window, authorize)
 		if err != nil {
@@ -362,8 +389,8 @@ type riskSource struct {
 	initial bool
 }
 
-// Only the shared lookback window can introduce a first claim. The older
-// recorded windows remain restricted to their exact decisions.
+// Recorded windows alone only contribute their exact decisions. Initial
+// claims require a complete trend window or a matching delivery index key.
 func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h CheckHistory, risks []domain.DeliveryRisk, samples map[devops.ResourceID]domain.RiskEvidence) ([]domain.DeliveryRisk, map[string]riskSource, bool, error) {
 	heads, err := tx.OpenRiskOrigins(ctx, h.Window, domain.MaxCheckSamples+1)
 	if err != nil {
@@ -380,6 +407,14 @@ func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h
 		if limited || source != p.discovery {
 			p.incomplete = true
 			p.discovery = domain.CheckWindow{}
+		}
+		unsettled, err := tx.UnsettledDeliveries(ctx, h.Window.ClaimStart(), domain.MaxCheckSamples+1)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if !slices.Equal(unsettled, p.unsettled) {
+			p.incomplete = true
+			p.unsettled = nil
 		}
 	}
 	active := make(map[string]bool)
@@ -433,6 +468,27 @@ func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h
 		if !active[id] && r.OpenedBefore(h.Window.From, samples) {
 			risks = append(risks, r)
 			carried[id] = riskSource{window: p.discovery, initial: true}
+			active[id] = true
+		}
+	}
+	byWindow := p.deliveryWindows(h.Window)
+	for _, key := range p.unsettled {
+		window := h.Window.EarlierDelivery(key.StartedAt)
+		if !slices.Contains(byWindow[window], key) {
+			continue
+		}
+		sample, found := samples[key.RunID]
+		if earlier[window] == nil || !found || sample.ProjectID != key.ProjectID || sample.Check.PipelineID != key.PipelineID ||
+			!sample.Check.StartedAt.Equal(key.StartedAt) {
+			p.incomplete = true
+			continue
+		}
+		for id, r := range earlier[window] {
+			if !active[id] && r.OpenOnRun(key.RunID) {
+				risks = append(risks, r)
+				carried[id] = riskSource{window: window, initial: true}
+				active[id] = true
+			}
 		}
 	}
 	return risks, carried, p.incomplete, nil

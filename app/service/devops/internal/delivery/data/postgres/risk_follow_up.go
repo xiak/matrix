@@ -11,6 +11,22 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
+// Use the latest ledger phase only to route the admission. In particular,
+// never rediscover a superseded failure after a rollback succeeded. The
+// authorized history, not this index, establishes silence and recovery.
+func (t mainlineTx) UnsettledDeliveries(ctx context.Context, before time.Time, limit int) ([]mainline.CheckKey, error) {
+	return collectCheckKeys(t.tx.Query(ctx, `SELECT c.project_id,c.pipeline_id,c.id,c.created_at
+ FROM delivery.repository_checks c
+ JOIN LATERAL (
+    SELECT phase FROM delivery.mainline_history h
+    WHERE h.tenant_id=c.tenant_id AND h.pipeline_id=c.pipeline_id AND h.run_id=c.id
+    ORDER BY version DESC LIMIT 1
+ ) AS latest ON latest.phase=ANY($4::text[])
+ WHERE c.tenant_id=$1 AND c.project_id=$2 AND c.created_at<$3 AND c.completed_at IS NOT NULL
+ ORDER BY c.created_at,c.id LIMIT $5`, t.auth.TenantID, t.auth.Resource.ID, before,
+		domain.UnsettledDeliveryPhases(), limit))
+}
+
 // Select the head before filtering. A later verification or a newer window
 // must never resurrect a superseded assignment. Only read routing fields.
 func (t mainlineTx) OpenRiskOrigins(ctx context.Context, window domain.CheckWindow, limit int) ([]mainline.RiskOrigin, error) {

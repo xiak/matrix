@@ -142,6 +142,14 @@ export function currentDuty(item: RiskReminder, view: FollowUp) {
     (item.task !== "RETURNED" || last.action === "RETURN") && (item.task !== "HANDLE" || last.action === "CLAIM");
 }
 
+// Older, run-specific signals reopen the UTC second of admission. The
+// returned delivery still contains later receipts for that run.
+export function admissionSecond(item: RiskReminder) {
+  const source = item.evidenceWindow;
+  return !!source && (item.risk.kind === "STALLED" || item.risk.kind === "DELIVERY_FAILURE") &&
+    Date.parse(source.until) - Date.parse(source.from) === 1000;
+}
+
 export function validateInbox(body: RiskInbox, tenant: string, actor: string, project: string, period: CheckWindow, read?: string) {
   if (body.scope?.tenantId !== tenant || body.viewerId !== actor || body.projectId !== project || !isUTCInstant(body.observedAt) ||
     !validWindow(body.window) || body.window.pipelineId !== undefined || body.window.from !== period.from || body.window.until !== period.until ||
@@ -149,6 +157,9 @@ export function validateInbox(body: RiskInbox, tenant: string, actor: string, pr
     !Array.isArray(body.items) || body.items.length > 1024) invalid();
   const earlier = new Set<string>();
   let discoveryStart: string | undefined;
+  const before = Date.parse(period.until) - 31 * 86400000;
+  const admissions = new Set<string>();
+  const deliveries = new Map<string, string>();
   let carried = 0;
   const seen = new Set<string>();
   const keys = new Set<string>();
@@ -171,8 +182,16 @@ export function validateInbox(body: RiskInbox, tenant: string, actor: string, pr
     if (source !== undefined) {
       if (!source || !validWindow(source) || source.pipelineId !== undefined || source.from >= period.from ||
         source.until > period.until) invalid();
-      if (version === 0) {
-        // A first claim must include newer recovery evidence up to this cutoff.
+      if (version === 0 && Date.parse(source.from) < before) {
+        if (!admissionSecond(item) || Date.parse(source.until) > before || Date.parse(item.since) < Date.parse(source.from)) invalid();
+        admissions.add(source.from);
+        const run = risk.runIds[0]!;
+        const admission = JSON.stringify([source.from, pipelineId, repositoryBindingId]);
+        if (deliveries.has(run) && deliveries.get(run) !== admission) invalid();
+        deliveries.set(run, admission);
+        if (admissions.size > 8 || deliveries.size > 64) invalid();
+      } else if (version === 0) {
+        // Trends require continuous recovery evidence through this cutoff.
         if (source.until !== period.until || (discoveryStart && discoveryStart !== source.from)) invalid();
         discoveryStart = source.from;
       } else {
