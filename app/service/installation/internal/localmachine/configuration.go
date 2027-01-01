@@ -205,7 +205,7 @@ func generatedConfiguration(manifest release.Manifest, compiled topology.Result,
 // registry and validates protected paths on re-entry. Rolling back leaves
 // the directory intact and excludes it from the predecessor's mounts.
 func ensureFederationRegistry(root string, m release.Manifest) error {
-	if !topology.SupportsCandidateContract(m) {
+	if !topology.SupportsFederation(m) {
 		return nil
 	}
 	return ensureManagedMutableFile(root, filepath.Join(layout.IAMFederationDirectory, "providers.json"), []byte("[]\n"))

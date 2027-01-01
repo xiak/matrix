@@ -877,6 +877,46 @@ func TestCompileProducesClosedOfflinePlatformTopology(t *testing.T) {
 	}
 }
 
+func assertGatewayWorkerBoundary(t *testing.T, current release.Manifest, opt Options, previousDigest string) {
+	t.Helper()
+	next, err := Compile(current, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc composeDocument
+	if err := json.Unmarshal(next.ComposeJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	const setting = "APISIX_WORKER_PROCESSES"
+	for name, service := range doc.Services {
+		n, ok := service.Environment[setting]
+		if (name == "apisix") != ok || ok && n != "1" {
+			t.Fatalf("unexpected worker count for %s: %q", name, n)
+		}
+	}
+	previous := current
+	previous.TopologyDigest = previousDigest
+	if _, err := Compile(previous, opt); err == nil || !SupportsFederation(previous) || !SupportsApplicationGateway(previous) {
+		t.Fatal("only installed hosts may retain the unbounded federation profile")
+	}
+	old, err := CompileInstalled(previous, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(doc.Services["apisix"].Environment, setting)
+	var original composeDocument
+	if err := json.Unmarshal(old.ComposeJSON, &original); err != nil || !reflect.DeepEqual(doc, original) {
+		t.Fatalf("prior gateway or IAM configuration changed: %v", err)
+	}
+}
+
+func TestOfflineGatewayCountsWorkersWithinItsQuota(t *testing.T) {
+	assertGatewayWorkerBoundary(t, topologyManifest(), Options{
+		InstallationID: "mxi-" + strings.Repeat("a", 32), Root: "/srv/matrix",
+		Listener: "127.0.0.1", Port: 8080, NorthboundOrigin: "https://matrix.example.test:443",
+	}, "sha256:e24c95abc5c1b42606b7f0a748e37e7bf3b295190bf5ae0b63bc0eb4e2eff521")
+}
+
 func TestControlPlaneStartsWithoutTenantRuntimes(t *testing.T) {
 	manifest := topologyManifest()
 	manifest.Kind = release.ControlPlaneManifestKind
@@ -899,6 +939,7 @@ func TestControlPlaneStartsWithoutTenantRuntimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertGatewayWorkerBoundary(t, manifest, options, "sha256:ddd8d28f2b1a65015062a9631cb571fd65d0f9e5fc00540c050660e11ee6cc2e")
 	installed, err := CompileInstalled(manifest, options)
 	if err != nil || !slices.Equal(installed.ComposeJSON, result.ComposeJSON) {
 		t.Fatalf("cannot reproduce installed control plane: %v", err)
