@@ -3139,7 +3139,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				p := report.Progress
 				if report.Status != "GAP" || p.Through != nil || p.LastProcessedAt != nil || p.Expected != 1 || p.Indexed != 0 ||
 					p.DeliveryExpected != int(stage.Version) || p.DeliveryConflicts != conflicts || p.DeliveryIndexed+missing+conflicts != int(stage.Version) ||
-					len(report.Items) != 0 || report.Summary != nil || report.DeliverySummary != nil || report.Digest != "" {
+					len(report.Items) != 0 || report.Summary != nil || report.DeliverySummary != nil || report.Trend != nil || report.Digest != "" {
 					t.Fatalf("incomplete delivery leaked into metrics: %s %+v", report.Status, p)
 				}
 			}
@@ -3174,11 +3174,13 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			t.Run("authorized stage observations reconcile gaps independently of check completion", func(t *testing.T) {
 				ready := history(reader)
 				if ready.Status != "READY" || ready.Digest == published.Digest || ready.DeliverySummary == nil || ready.DeliverySummary.Deployed != 1 ||
+					ready.Trend == nil || len(ready.Trend.Days) != 1 || ready.Trend.Overall.Deployed != 1 || ready.Trend.Overall.CheckToDeploy.Samples != 1 ||
 					ready.DeliverySummary.TimeToDeploy.Samples != 1 || ready.DeliverySummary.TimeToRollback.Samples != 0 || ready.Progress.DeliveryIndexed != 5 {
 					t.Fatalf("deployment facts missing: %+v", ready)
 				}
 				d := ready.Items[0].Delivery
 				if len(d.Steps) != 5 || d.Steps[4].Phase != domain.Deployed || d.Steps[2].Phase != domain.Published ||
+					*ready.Trend.Overall.CheckToDeploy.P50 != d.Steps[4].ObservedAt.Sub(ready.Items[0].Check.StartedAt).Microseconds() ||
 					*ready.DeliverySummary.TimeToDeploy.P95 != d.Steps[4].ObservedAt.Sub(d.Steps[2].ObservedAt).Microseconds() {
 					t.Fatal("used processing time instead of receipt observations")
 				}
@@ -3193,7 +3195,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					}
 					return reader(action, kind, id)
 				})
-				if hidden.Status != "READY" || hidden.Progress.DeliveryExpected != 0 || hidden.DeliverySummary == nil || hidden.DeliverySummary.Tracked != 0 ||
+				if hidden.Status != "READY" || hidden.Progress.DeliveryExpected != 0 || hidden.DeliverySummary == nil || hidden.DeliverySummary.Tracked != 0 || hidden.Trend == nil || len(hidden.Trend.Days) != 0 || hidden.Trend.Overall.Passed != 0 ||
 					hidden.Progress.LastProcessedAt != nil || len(hidden.Items) != 0 {
 					t.Fatal("invisible delivery leaked progress")
 				}
@@ -3479,6 +3481,13 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			if e != nil || restored.Rollback == nil || *restored.Rollback != request || len(restored.Deliveries) == 0 ||
 				restored.Deliveries[0].Phase != domain.RolledBack || restored.Deliveries[0].Handoff != h {
 				t.Fatal("lost signed rollback receipt", e)
+			}
+			consume()
+			outcomes := history(reader)
+			if outcomes.Status != "READY" || outcomes.Trend == nil || len(outcomes.Trend.Days) != 1 ||
+				outcomes.Trend.Overall.Deployed != 1 || outcomes.Trend.Overall.RolledBack != 1 || outcomes.Trend.Days[0].Outcomes.RolledBack != 1 ||
+				outcomes.Trend.Overall.CheckToDeploy.Samples != 1 || outcomes.DeliverySummary.TimeToRollback.Samples != 1 {
+				t.Fatal("rollback erased the preceding deployment or escaped the admission day", outcomes.Trend)
 			}
 			if after := planProgress(); after.AcceptanceDigest != signedPlan.AcceptanceDigest || after.Status != "ACCEPTED" {
 				t.Fatal("rollback altered past release acceptance")

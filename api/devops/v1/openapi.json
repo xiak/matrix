@@ -919,7 +919,8 @@
               "status": {
                 "const": "LIMIT"
               },
-              "summary": false
+              "summary": false,
+              "trend": false
             }
           },
           {
@@ -932,7 +933,8 @@
               "status": {
                 "const": "GAP"
               },
-              "summary": false
+              "summary": false,
+              "trend": false
             },
             "required": [
               "progress"
@@ -964,6 +966,7 @@
             "required": [
               "summary",
               "deliverySummary",
+              "trend",
               "evidenceDigest",
               "progress"
             ]
@@ -1013,6 +1016,9 @@
           },
           "summary": {
             "$ref": "#/components/schemas/CheckSummary"
+          },
+          "trend": {
+            "$ref": "#/components/schemas/DeliveryTrend"
           },
           "window": {
             "allOf": [
@@ -3022,6 +3028,23 @@
         ],
         "type": "object"
       },
+      "DeliveryDay": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "outcomes": {
+            "$ref": "#/components/schemas/DeliveryIndicators"
+          }
+        },
+        "required": [
+          "date",
+          "outcomes"
+        ],
+        "type": "object"
+      },
       "DeliveryDestination": {
         "additionalProperties": false,
         "properties": {
@@ -3339,6 +3362,61 @@
           "observedAt",
           "phase",
           "version"
+        ],
+        "type": "object"
+      },
+      "DeliveryIndicators": {
+        "additionalProperties": false,
+        "description": "Original passed and failed checks by admission, excluding replays. Retried counts such checks with at least one retry. Deployment and rollback outcomes count separately. Check-to-deploy spans admission to a successful deployment observation.",
+        "properties": {
+          "checkToDeploy": {
+            "$ref": "#/components/schemas/CheckPercentiles"
+          },
+          "deployFailed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deployed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "passed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retried": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rollbackFailed": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rolledBack": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "checkToDeploy",
+          "deployFailed",
+          "deployed",
+          "failed",
+          "passed",
+          "retried",
+          "rollbackFailed",
+          "rolledBack"
         ],
         "type": "object"
       },
@@ -3728,6 +3806,28 @@
             "artifact"
           ]
         },
+        "type": "object"
+      },
+      "DeliveryTrend": {
+        "additionalProperties": false,
+        "description": "Ascending UTC dates with visible terminal admissions. Later observations stay with their admission day. Overall percentiles use individual spans. A 31-day interval can intersect 32 UTC dates.",
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryDay"
+            },
+            "maxItems": 32,
+            "minItems": 0,
+            "type": "array"
+          },
+          "overall": {
+            "$ref": "#/components/schemas/DeliveryIndicators"
+          }
+        },
+        "required": [
+          "days",
+          "overall"
+        ],
         "type": "object"
       },
       "DeliveryWorkbench": {

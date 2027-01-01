@@ -21,6 +21,7 @@ import { DevOpsWorkspaceLoading } from "./DevOpsWorkspaceLoading";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
 import styles from "./PipelineConsole.module.css";
 
+const DeliveryInsights = lazy(() => import("./DeliveryInsights"));
 const DeploymentWatch = lazy(() => import("./DeploymentWatch"));
 const ReleasePlans = lazy(() => import("./ReleasePlans"));
 const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
@@ -483,6 +484,13 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []} salesClosed={salesClosed}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "market"; backToParent(); }} />
+      </Suspense>;
+    }
+    if (tab === "delivery-insights" && selected && verified) {
+      return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
+        <DeliveryInsights key={JSON.stringify([partition, selected.id])} project={selected} routes={routes} tenant={tenant}
+          credential={credential} backLabel={backLabel} onBack={backToParent}
+          onExpired={() => { invalidate("denied"); expire(credential); }} />
       </Suspense>;
     }
     if (tab === "deployment-watch" && selected && verified && pipelinesReady) {

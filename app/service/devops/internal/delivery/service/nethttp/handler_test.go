@@ -1634,7 +1634,7 @@ func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
 	get(query, 403)
 	a.denyList = false
 	empty := get(query, 200)
-	if empty.Status != "READY" || len(empty.Projects) != 2 || empty.Projects[0] != "cart" || empty.Progress == nil || empty.Progress.Expected != 0 || empty.Summary == nil || empty.DeliverySummary == nil || empty.DeliverySummary.Tracked != 0 || empty.DeliverySummary.TimeToPublish.P50 != nil || empty.Items == nil || empty.Digest == "" {
+	if empty.Status != "READY" || len(empty.Projects) != 2 || empty.Projects[0] != "cart" || empty.Progress == nil || empty.Progress.Expected != 0 || empty.Summary == nil || empty.DeliverySummary == nil || empty.DeliverySummary.Tracked != 0 || empty.Trend == nil || empty.Trend.Days == nil || len(empty.Trend.Days) != 0 || empty.Trend.Overall.CheckToDeploy.P50 != nil || empty.DeliverySummary.TimeToPublish.P50 != nil || empty.Items == nil || empty.Digest == "" {
 		t.Fatal("empty history", empty)
 	}
 	for i := 66; i > 0; i-- {
@@ -1643,7 +1643,7 @@ func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
 	}
 	d.keys[0].PipelineID = "hidden"
 	report := get(query, 200)
-	if report.Status != "LIMIT" || report.Progress != nil || len(report.Items) != 0 || report.Digest != "" || report.Summary != nil {
+	if report.Status != "LIMIT" || report.Trend != nil || report.Progress != nil || len(report.Items) != 0 || report.Digest != "" || report.Summary != nil {
 		t.Fatal("partial limit response")
 	}
 	a.revoked = true

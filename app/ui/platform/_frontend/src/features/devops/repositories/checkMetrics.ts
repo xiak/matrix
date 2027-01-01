@@ -122,11 +122,48 @@ type Progress = {
   deliveryExpected: number; deliveryIndexed: number; deliveryConflicts: number;
   through?: { startedAt: string; runId: string };
 };
+export type DeliveryIndicators = {
+  passed: number; failed: number; retried: number; deployed: number; deployFailed: number;
+  rolledBack: number; rollbackFailed: number; checkToDeploy: Band;
+};
+type DeliveryTrend = { overall: DeliveryIndicators; days: { date: string; outcomes: DeliveryIndicators }[] };
+
+// These are also the drill-down predicates. A rollback retains the preceding deployment outcome.
+export function deliveryOutcome({ check, delivery }: HistoryItem) {
+  const step = (phase: Phase) => delivery?.steps.find(s => s.phase === phase);
+  const deployed = step("DEPLOYED");
+  const passed = !check.replay && check.checkState === "SUCCEEDED";
+  const failed = !check.replay && check.checkState === "FAILED";
+  return {
+    date: check.startedAt.slice(0, 10), passed, failed, retried: (passed || failed) && check.retriedAttempts > 0,
+    deployed: !!deployed, deployFailed: !!step("DEPLOY_FAILED"),
+    rolledBack: !!step("ROLLED_BACK"), rollbackFailed: !!step("ROLLBACK_FAILED"),
+    span: deployed ? elapsed(instant(check.startedAt), instant(deployed.observedAt)) : undefined
+  };
+}
+
+function checkTrend(trend: DeliveryTrend, items: HistoryItem[]) {
+  const rows = items.map(deliveryOutcome);
+  function verify(outcomes: DeliveryIndicators, samples: typeof rows) {
+    for (const key of ["passed", "failed", "retried", "deployed", "deployFailed", "rolledBack", "rollbackFailed"] as const) {
+      if (outcomes?.[key] !== samples.filter(row => row[key]).length) invalid();
+    }
+    checkBand(outcomes.checkToDeploy, samples.map(row => row.span));
+  }
+  const dates = [...new Set(rows.map(row => row.date))].sort();
+  if (!trend || !Array.isArray(trend.days) || trend.days.length !== dates.length) invalid();
+  verify(trend.overall, rows);
+  for (const [i, bucket] of trend.days.entries()) {
+    if (bucket?.date !== dates[i]) invalid();
+    verify(bucket.outcomes, rows.filter(row => row.date === bucket.date));
+  }
+}
+
 type HistoryResponse = {
   scope: { tenantId: string }; window: CheckWindow; observedAt: string; projectIds: string[]; items: HistoryItem[];
-} & ({ status: "READY"; progress: Progress; summary: Summary; deliverySummary: DeliverySummary; evidenceDigest: string } |
-  { status: "GAP"; progress: Progress; summary?: never; deliverySummary?: never; evidenceDigest?: never } |
-  { status: "LIMIT"; progress?: never; summary?: never; deliverySummary?: never; evidenceDigest?: never });
+} & ({ status: "READY"; progress: Progress; summary: Summary; deliverySummary: DeliverySummary; trend: DeliveryTrend; evidenceDigest: string } |
+  { status: "GAP"; progress: Progress; summary?: never; deliverySummary?: never; trend?: never; evidenceDigest?: never } |
+  { status: "LIMIT"; progress?: never; summary?: never; deliverySummary?: never; trend?: never; evidenceDigest?: never });
 
 const instant = (startedAt: string) => checkSpan({ startedAt }).start;
 type Phase = DeliveryStep["phase"];
@@ -211,7 +248,7 @@ export async function checkHistory(routes: DeliveryRoutes, credential: string, t
       !Array.isArray(report.projectIds) || report.projectIds.length !== expected.length ||
       report.projectIds.some((p, i) => p !== expected[i]) || !Array.isArray(report.items) || report.items.length > 64) invalid();
   if (report.status !== "READY" && (report.items.length || report.summary !== undefined ||
-      report.deliverySummary !== undefined || report.evidenceDigest !== undefined)) invalid();
+      report.deliverySummary !== undefined || report.trend !== undefined || report.evidenceDigest !== undefined)) invalid();
   if (report.status === "LIMIT") {
     if (report.progress !== undefined) invalid();
     return { ...report, items: [] as CheckSample[] };
@@ -257,6 +294,7 @@ export async function checkHistory(routes: DeliveryRoutes, credential: string, t
   }
   if (steps !== p.deliveryExpected || (latest !== undefined && latest !== instant(p.lastProcessedAt!))) invalid();
   checkDeliverySummary(report.deliverySummary, deliveries);
+  checkTrend(report.trend, report.items);
   return { ...report, items, receipts };
 }
 

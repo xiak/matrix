@@ -97,8 +97,8 @@ function DeliveryHistory({ item }: { item: HistoryItem }) {
   </section>;
 }
 
-function CheckEntry({ row, marker, source, inspect }: {
-  row: CheckSample; marker?: string; source?: HistoryItem; inspect(row: CheckSample): void;
+export function CheckEntry({ row, marker, source, inspect, outcome }: {
+  row: CheckSample; marker?: string; source?: HistoryItem; outcome?: string; inspect(row: CheckSample): void;
 }) {
   const t = useTranslations("CheckMetrics");
   const timing = useTranslations("ChangeTiming");
@@ -113,6 +113,7 @@ function CheckEntry({ row, marker, source, inspect }: {
       <span>
         <strong>{source && source.projectId + " · "}MR #{row.changeNumber} · {row.pipelineId}</strong>{row.replay && " · " + t("replay")}
         {marker && <> <code title={row.runId} data-workflow-run={row.runId}>{marker}</code></>}
+        {outcome && <small className={styles.phase}>{outcome}</small>}
         {last && <small className={styles.phase} data-last-delivery={last.phase}>{t("deliveryTitle")} · {pipeline(last.phase)}</small>}
       </span>
       <span>{stamp(row.startedAt)} · {time(row.elapsedUs)}</span>
@@ -182,7 +183,7 @@ function Snapshot({ report, inspect }: { report: Ready; inspect(row: CheckSample
   </>;
 }
 
-function HistoryProgress({ report }: { report: Exclude<CheckHistory, { status: "LIMIT" }> }) {
+export function HistoryProgress({ report }: { report: Exclude<CheckHistory, { status: "LIMIT" }> }) {
   const t = useTranslations("CheckMetrics");
   const { expected, indexed, through, conflicts, lastProcessedAt, deliveryExpected, deliveryIndexed, deliveryConflicts } = report.progress;
   const missing = expected - indexed - conflicts;

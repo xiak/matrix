@@ -196,6 +196,99 @@ func SummarizeSamples(window CheckWindow, at time.Time, rows []CheckSample) (Che
 	return totals, nil
 }
 
+// DeliveryIndicators use the admission cohort, even when deployment happens
+// later. A replay, cancellation or manual intervention is visible evidence,
+// never another pass or fail. Deployments and rollbacks have separate bases.
+type DeliveryIndicators struct {
+	Passed         int              `json:"passed"`
+	Failed         int              `json:"failed"`
+	Retried        int              `json:"retried"`
+	Deployed       int              `json:"deployed"`
+	DeployFailed   int              `json:"deployFailed"`
+	RolledBack     int              `json:"rolledBack"`
+	RollbackFailed int              `json:"rollbackFailed"`
+	CheckToDeploy  CheckPercentiles `json:"checkToDeploy"`
+}
+
+type DeliveryDay struct {
+	Date     string             `json:"date"`
+	Outcomes DeliveryIndicators `json:"outcomes"`
+}
+
+type DeliveryTrend struct {
+	Overall DeliveryIndicators `json:"overall"`
+	Days    []DeliveryDay      `json:"days"`
+}
+
+// SummarizeTrend takes the same aligned, reconciled checks and signed delivery
+// chains as the history read. Percentiles are computed over individual spans,
+// never over daily medians. Sparse days carry no imputed observations.
+func SummarizeTrend(checks []CheckSample, deliveries []*DeliverySample) (DeliveryTrend, error) {
+	if len(checks) != len(deliveries) || len(checks) > MaxCheckSamples {
+		return DeliveryTrend{}, errCheckClock
+	}
+	type bucket struct {
+		values DeliveryIndicators
+		spans  []int64
+	}
+	var total bucket
+	byDay := make(map[string]*bucket)
+	dates := []string{}
+	for i, r := range checks {
+		day := r.StartedAt.UTC().Format(time.DateOnly)
+		if byDay[day] == nil {
+			byDay[day] = new(bucket)
+			dates = append(dates, day)
+		}
+		d := deliveries[i]
+		if d != nil && (r.Replay || r.State != devops.PipelineRunSucceeded || r.CompletedAt == nil || !r.CompletedAt.Equal(d.CheckCompletedAt)) {
+			return DeliveryTrend{}, errCheckClock
+		}
+		if r.Replay || r.State != devops.PipelineRunSucceeded && r.State != devops.PipelineRunFailed {
+			continue
+		}
+		for _, b := range []*bucket{&total, byDay[day]} {
+			if r.State == devops.PipelineRunSucceeded {
+				b.values.Passed++
+			} else {
+				b.values.Failed++
+			}
+			if r.Retried > 0 {
+				b.values.Retried++
+			}
+			if d == nil {
+				continue
+			}
+			for _, step := range d.Steps {
+				switch step.Phase {
+				case Deployed:
+					span, ok := checkInterval(r.StartedAt, step.ObservedAt)
+					if !ok || step.ObservedAt.Before(d.CheckCompletedAt) {
+						return DeliveryTrend{}, errCheckClock
+					}
+					b.values.Deployed++
+					b.spans = append(b.spans, span)
+				case DeployFailed:
+					b.values.DeployFailed++
+				case RolledBack:
+					b.values.RolledBack++
+				case RollbackFailed:
+					b.values.RollbackFailed++
+				}
+			}
+		}
+	}
+	total.values.CheckToDeploy = percentiles(total.spans)
+	out := DeliveryTrend{Overall: total.values, Days: make([]DeliveryDay, 0, len(dates))}
+	slices.Sort(dates)
+	for _, date := range dates {
+		b := byDay[date]
+		b.values.CheckToDeploy = percentiles(b.spans)
+		out.Days = append(out.Days, DeliveryDay{Date: date, Outcomes: b.values})
+	}
+	return out, nil
+}
+
 // DeliverySample is a verified history following one original check. The two
 // arrival clocks measure when MATRIX had both facts, not when a person merged.
 type DeliverySample struct {
