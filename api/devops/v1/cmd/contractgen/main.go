@@ -282,6 +282,10 @@ func buildPaths() object {
 				},
 			},
 		},
+		"/v1/projects/{projectId}/risk-inbox": object{
+			"get":  deliveryOperation("getRiskInbox", "List my actionable delivery risks in this project window", "", "RiskInbox"),
+			"post": deliveryOperation("readRiskReminder", "Acknowledge one current personal reminder", "RiskReceipt", "RiskInbox"),
+		},
 		"/v1/projects/{projectId}/risk-follow-ups": object{
 			"get":  deliveryOperation("getRiskFollowUp", "Read the disposition of one visible project risk", "", "RiskView"),
 			"post": deliveryOperation("followRisk", "Claim, report or independently review a delivery risk", "RiskCommand", "RiskView"),
@@ -1033,6 +1037,11 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
+	if output == "RiskInbox" {
+		params = []any{openapi31.PathIDParameter("projectId"),
+			object{"name": "from", "in": "query", "required": true, "schema": checkSecond()},
+			object{"name": "until", "in": "query", "required": true, "schema": checkSecond()}}
+	}
 	if output == "RiskView" {
 		params = []any{openapi31.PathIDParameter("projectId"),
 			object{"name": "from", "in": "query", "required": true, "schema": checkSecond()},
@@ -1098,6 +1107,9 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
 	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
+	if output == "RiskInbox" {
+		op["description"] = "Requires the same complete single-project history and risk read access as follow-up. Tasks depend on current handle and independent review rights. POST uses the reminderId itself as the Idempotency-Key. A read receipt affects the current viewer and exact task evidence only. An incomplete window or obsolete reminder returns 409."
+	}
 	if output == "RiskView" {
 		op["description"] = "Requires the complete authorized single project check history, its exact evidence digest and project devops.risk.read. Handle grants CLAIM, REPORT and RELEASE. Independent review grants RETURN, REASSIGN to the queue or VERIFY after the signal clears. Append at the event count with a unique actor/project Idempotency-Key. Replays require the original evidence and current access and return the current log with the original appliedVersion."
 	}
@@ -2152,6 +2164,9 @@ func deliverySchemas(s object) {
 	riskAction := enum("CLAIM", "REPORT", "RELEASE", "VERIFY", "RETURN", "REASSIGN")
 	riskReason := object{"type": "string", "minLength": 1, "maxLength": 240}
 	riskVersion := object{"type": "integer", "minimum": 1, "maximum": 128}
+	closed("RiskReceipt", object{"reminderId": digest})
+	closed("RiskReminder", object{"reminderId": digest, "task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"), "version": object{"type": "integer", "minimum": 0, "maximum": 127}, "read": object{"type": "boolean"}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk")})
+	closed("RiskInbox", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskReminder", 0, 960)})
 	closed("RiskCommand", object{"expectedVersion": object{"type": "integer", "minimum": 0, "maximum": 127}, "action": riskAction, "reason": riskReason})
 	closed("RiskEvent", object{"version": riskVersion, "actor": id, "action": riskAction, "reason": riskReason, "recordedAt": stamp, "window": ref("CheckWindow"), "risk": ref("DeliveryRisk"), "evidenceDigest": digest})
 	closed("RiskView", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "risk": ref("DeliveryRisk"), "evidenceDigest": digest, "observedAt": stamp,

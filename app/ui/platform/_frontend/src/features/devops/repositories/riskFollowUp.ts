@@ -95,3 +95,55 @@ export function riskFollowUp(routes: DeliveryRoutes, credential: string, subject
     return validate(body, report, risk, subjectId, intent);
   };
 }
+
+export type RiskReminder = {
+  reminderId: string; task: "CLAIM" | "HANDLE" | "RETURNED" | "REVIEW" | "VERIFY";
+  version: number; read: boolean; pipelineId: string; repositoryBindingId: string; risk: DeliveryRisk;
+};
+export type RiskInbox = {
+  scope: { tenantId: string }; viewerId: string; projectId: string; observedAt: string;
+  window: CheckWindow; items: RiskReminder[];
+};
+
+export function validateInbox(body: RiskInbox, tenant: string, actor: string, project: string, period: CheckWindow, read?: string) {
+  if (body.scope?.tenantId !== tenant || body.viewerId !== actor || body.projectId !== project || !isUTCInstant(body.observedAt) ||
+    !validWindow(body.window) || body.window.pipelineId !== undefined || body.window.from !== period.from || body.window.until !== period.until ||
+    !Array.isArray(body.items) || body.items.length > 960) invalid();
+  const seen = new Set<string>();
+  const keys = new Set<string>();
+  for (const { reminderId, pipelineId, repositoryBindingId, risk, task, version, read } of body.items) {
+    const single = risk.kind === "STALLED" || risk.kind === "DELIVERY_FAILURE";
+    const min = risk.kind === "SLOW_DELIVERY" ? 5 : 2;
+    if (typeof reminderId !== "string" || !/^sha256:[a-f0-9]{64}$/.test(reminderId) || seen.has(reminderId) ||
+      typeof read !== "boolean" || ![pipelineId, repositoryBindingId].every(id => typeof id === "string" && pipelineID.test(id)) ||
+      !Number.isInteger(version) || version < 0 || version >= 128 || !["CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"].includes(task) ||
+      (task !== "CLAIM" && version === 0) || (task === "REVIEW" || task === "VERIFY") && version < 2 || task === "RETURNED" && version < 3 ||
+      !["ACTIVE", "VERIFYING", "CLEARED"].includes(risk.state) || (task === "CLAIM" || task === "REVIEW") && risk.state === "CLEARED" ||
+      task === "VERIFY" && risk.state !== "CLEARED" || risk.kind === "STALLED" && risk.state === "VERIFYING" ||
+      !Array.isArray(risk.runIds) || risk.runIds.length > 64 || new Set(risk.runIds).size !== risk.runIds.length ||
+      !risk.runIds.every(id => typeof id === "string" && /^pipeline-run-[a-f0-9]{48}$/.test(id)) ||
+      (single ? risk.runIds.length !== 1 || !Number.isInteger(risk.stepVersion) || risk.stepVersion! < 1 || risk.stepVersion! > 13
+        : !["CHECK_FAILURES", "SLOW_DELIVERY"].includes(risk.kind) || risk.stepVersion !== undefined || risk.runIds.length < min)) invalid();
+    const key = [risk.kind, risk.runIds[0], risk.stepVersion].join("/");
+    if (keys.has(key)) invalid();
+    keys.add(key);
+    seen.add(reminderId);
+  }
+  if (read && !body.items.some(item => item.reminderId === read && item.read)) invalid();
+  return body;
+}
+
+export async function riskInbox(routes: DeliveryRoutes, credential: string, tenant: string, actor: string,
+  project: string, period: CheckWindow, signal: AbortSignal, read?: string) {
+  if (!pipelineID.test(project) || !pipelineID.test(actor) || !tenant || !validWindow(period) || period.pipelineId !== undefined ||
+    read !== undefined && !/^sha256:[a-f0-9]{64}$/.test(read)) invalid();
+  const params = new URLSearchParams({ from: period.from, until: period.until });
+  const path = routes.devops + "projects/" + project + "/risk-inbox?" + params;
+  const headers = { Authorization: "Bearer " + credential };
+  const { status, body } = await requestJSONResponse<RiskInbox>(path, !read ? { signal, headers } : {
+    signal, method: "POST", headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": read },
+    body: JSON.stringify({ reminderId: read })
+  });
+  if (status !== 200) invalid();
+  return validateInbox(body, tenant, actor, project, period, read);
+}

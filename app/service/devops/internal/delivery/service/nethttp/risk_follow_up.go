@@ -55,6 +55,51 @@ func (v *handler) riskFollowUp(w http.ResponseWriter, r *http.Request) {
 		}
 		cmd = &c
 	}
+	v.serveRisk(w, r, func(a, pipelines port.Authorization, authorize mainline.ProjectAuthorization) (any, error) {
+		return v.config.Mainline.FollowRisk(r.Context(), a, pipelines, s, cmd, key, authorize)
+	})
+}
+
+type readRisk struct {
+	ID string `json:"reminderId"`
+}
+
+func (v *handler) riskInbox(w http.ResponseWriter, r *http.Request) {
+	write := r.Method == http.MethodPost
+	if write && !v.acceptEnvelopeMode(w, r, http.MethodPost, true, true) || !write && !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	window, ok := checkWindow(r.URL.RawQuery)
+	if !ok || window.PipelineID != "" {
+		writeDelivery(w, r, nil, domain.ErrInvalidRisk)
+		return
+	}
+	var id string
+	if write {
+		key, ok := idempotencyKey(w, r)
+		if !ok {
+			return
+		}
+		item, ok := decodeJSON[readRisk](w, r)
+		if !ok {
+			return
+		}
+		if key != item.ID || devops.ValidateDigest("reminderId", item.ID) != nil {
+			writeDelivery(w, r, nil, domain.ErrInvalidRisk)
+			return
+		}
+		id = item.ID
+	}
+	v.serveRisk(w, r, func(a, pipelines port.Authorization, authorize mainline.ProjectAuthorization) (any, error) {
+		return v.config.Mainline.RiskInbox(r.Context(), a, pipelines, project, window, id, authorize)
+	})
+}
+
+func (v *handler) serveRisk(w http.ResponseWriter, r *http.Request, run func(port.Authorization, port.Authorization, mainline.ProjectAuthorization) (any, error)) {
 	a, ok := v.authorizeResource(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, "collection", true)
 	if !ok {
 		return
@@ -68,7 +113,7 @@ func (v *handler) riskFollowUp(w http.ResponseWriter, r *http.Request) {
 		writeAuthorizationError(w, requestID(r), err)
 		return
 	}
-	report, err := v.config.Mainline.FollowRisk(r.Context(), a, pipelines, s, cmd, key, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+	report, err := run(a, pipelines, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
 		if action == iam.ActionDevOpsRiskRead {
 			for _, read := range []port.Authorization{pipelines, a} {
 				if _, e := v.authorizeRelatedResource(r, a, read.Action, read.Resource.Kind, "collection", true); e != nil {

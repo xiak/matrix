@@ -145,3 +145,30 @@ func (f RiskFollowUp) canObserve(r DeliveryRisk, at time.Time) bool {
 	return !at.Before(prev.RecordedAt) && len(r.RunIDs) >= n && slices.Equal(prev.Risk.RunIDs, r.RunIDs[:n]) &&
 		(prev.Risk.State != riskCleared || r.State == riskCleared && n == len(r.RunIDs))
 }
+
+// Reminder is the next personal responsibility, independent of the read
+// receipt. Reassignment is an exceptional reviewer action, not a task for
+// every reviewer. A read receipt cannot silence a later return or regression.
+func (f RiskFollowUp) Reminder(tenant, project, actor string, risk DeliveryRisk, handle, review bool) (string, string) {
+	actions := f.Actions(actor, risk, handle, review)
+	var task string
+	switch {
+	case slices.Contains(actions, "REPORT"):
+		task = "HANDLE"
+		if len(f.Events) > 0 && f.Events[len(f.Events)-1].Action == "RETURN" {
+			task = "RETURNED"
+		}
+	case slices.Contains(actions, "VERIFY"):
+		task = "VERIFY"
+	case slices.Contains(actions, "RETURN"):
+		task = "REVIEW"
+	case risk.State != riskCleared && slices.Contains(actions, "CLAIM"):
+		task = "CLAIM"
+	default:
+		return "", ""
+	}
+	// Include the ordered samples of this episode only. A new observation
+	// matters even when the series returns to its earlier ACTIVE state.
+	raw, _ := json.Marshal([]any{"matrix.risk-reminder.v1", tenant, project, actor, task, len(f.Events), risk})
+	return task, ContentDigest(raw)
+}

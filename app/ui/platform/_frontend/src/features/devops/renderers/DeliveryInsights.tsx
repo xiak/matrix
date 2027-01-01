@@ -7,6 +7,7 @@ import { Alert, Button, EmptyState, FormField, NativeSelect, PageHeader, Spinner
 import { checkHistory, deliveryOutcome, validWindow, type CheckHistory, type CheckSample, type DeliveryIndicators } from "../repositories/checkMetrics";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
+import { RiskAlerts, RiskNotice, type RiskTarget, type useRiskInbox } from "./RiskInbox";
 import { DeliveryRisks } from "./DeliveryRisks";
 import { CheckEntry, HistoryProgress } from "./CheckMetrics";
 import { ChangeTimingDialog, duration } from "./ChangeTiming";
@@ -19,6 +20,7 @@ import styles from "./DeliveryInsights.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; subjectId?: string; project: ResourceChoice;
+  inbox?: ReturnType<typeof useRiskInbox>; target?: RiskTarget;
   backLabel: string; onBack(): void; onExpired(): void;
 };
 type Ready = Extract<CheckHistory, { status: "READY" }>;
@@ -33,15 +35,18 @@ function recent(days: number) {
 }
 const utc = (v: string) => v + (v.length === 16 ? ":00Z" : "Z");
 
+const reminderWindow = (to: RiskTarget) => ({ from: to.period.from.slice(0, 16), until: to.period.until.slice(0, 16) });
+
 export default function DeliveryInsights(props: Props) {
   const { project, routes, tenant, credential, onExpired } = props;
   const t = useTranslations("DeliveryInsights");
   const m = useTranslations("CheckMetrics");
   const r = useTranslations("DeliveryRisks");
-  const [risks, chooseRisks] = useState(false);
+  const [target, focusRisk] = useState(props.target);
+  const [risks, chooseRisks] = useState(!!props.target);
   const root = useRef<HTMLElement>(null);
   const [period, choose] = useState(7);
-  const [draft, edit] = useState(() => recent(7));
+  const [draft, edit] = useState(() => props.target ? reminderWindow(props.target) : recent(7));
   const [query, request] = useState<typeof draft | undefined>(draft);
   const [revision, refresh] = useState(0);
   const [error, invalidate] = useState<"denied" | "missing" | "changed">();
@@ -59,7 +64,17 @@ export default function DeliveryInsights(props: Props) {
     document.addEventListener("visibilitychange", revisit);
     return () => document.removeEventListener("visibilitychange", revisit);
   }, []);
+  function visit(to: RiskTarget) {
+    focusRisk(to);
+    invalidate(undefined);
+    choose(7);
+    const window = reminderWindow(to);
+    edit(window);
+    request(window);
+    refresh(n => n + 1);
+  }
   function submit(days: number) {
+    focusRisk(undefined);
     const window = days ? recent(days) : draft;
     invalidate(undefined);
     choose(days);
@@ -68,6 +83,7 @@ export default function DeliveryInsights(props: Props) {
     refresh(n => n + 1);
   }
   function changePeriod(days: number) {
+    focusRisk(undefined);
     if (days) return submit(days);
     choose(0);
     request(undefined);
@@ -87,6 +103,7 @@ export default function DeliveryInsights(props: Props) {
         </span>}
       </Button>
     </div>
+    {props.inbox && (risks ? <RiskAlerts inbox={props.inbox} current={project.id} visit={visit} /> : <RiskNotice inbox={props.inbox} />)}
     <div className={styles.toolbar}>
       <div className={styles.periods} role="group" aria-label={t("window")}>
         {[1, 7, 14, 30, 0].map(n => <Button key={n} size="small" variant="ghost" data-period={n} aria-pressed={period === n}
@@ -108,7 +125,7 @@ export default function DeliveryInsights(props: Props) {
     {failure ? <Alert status="warning">{m(failure)}</Alert> :
       loading ? <Spinner /> : report?.status === "LIMIT" ? <Alert status="warning">{t("limit")}</Alert> :
       report?.status === "GAP" ? <div className={history.panel}><HistoryProgress report={report} /></div> :
-      report?.status === "READY" ? <Dashboard report={report} {...props} risks={risks} reread={() => submit(period)} invalidate={invalidate} /> : null}
+      report?.status === "READY" ? <Dashboard report={report} {...props} target={target} risks={risks} reread={() => submit(period)} invalidate={invalidate} /> : null}
   </section>;
 }
 
@@ -161,7 +178,7 @@ function Trend({ report, metric, day, pick }: { report: Ready; metric: Metric; d
   </div>;
 }
 
-function Dashboard({ report, routes, credential, subjectId, risks, reread, onExpired, invalidate }: Props & {
+function Dashboard({ report, target, inbox, routes, credential, subjectId, risks, reread, onExpired, invalidate }: Props & {
   report: Ready; risks: boolean; reread(): void; invalidate(failure: "missing" | "denied" | "changed"): void;
 }) {
   const t = useTranslations("DeliveryInsights");
@@ -195,7 +212,7 @@ function Dashboard({ report, routes, credential, subjectId, risks, reread, onExp
     [m("timeToDeploy"), d.timeToDeploy], [m("timeToRollback"), d.timeToRollback]
   ] as const;
   return <div className={styles.dashboard}>
-    {risks ? <DeliveryRisks {...{ report, routes, credential, subjectId, markers, inspect, onExpired, reread, span }} /> :
+    {risks ? <DeliveryRisks target={target} onHandled={inbox?.refresh} {...{ report, routes, credential, subjectId, markers, inspect, onExpired, reread, span }} /> :
       !report.items.length ? <EmptyState compact icon={<ChartNoAxesCombined />} title={m("empty")} /> : <>
       <div className={styles.metrics} role="group" aria-label={t("measures")}>
         {metrics.map((key, index) => {
