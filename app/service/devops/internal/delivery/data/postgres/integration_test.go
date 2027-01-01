@@ -3429,9 +3429,15 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal("lost immutable deployment receipt")
 			}
 			request := domain.RollbackRequest{RunID: r.ID, Version: stage.Version, Deployment: target.Deployment, ArtifactID: devopsv1.ResourceID(stage.Artifact.ID), Generation: stage.Handoff.Generation, Previous: stage.Handoff.Previous}
-			if _, e := admin.Exec(ctx, `INSERT INTO delivery.rollback_requests(tenant_id,pipeline_id,revision_digest,run_id,principal,document,decision_id,request_id,release_decision_id)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, r.Scope.TenantID, r.PipelineID, candidate.Revision, r.ID, view.Subject, request, view.DecisionID, view.RequestID, "release-rollback"); e != nil {
-				t.Fatal(e)
+			stale := request
+			stale.Generation++
+			if e := ledger.RequestRollback(ctx, view, r.PipelineID, stale, permit(view)); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("rollback of changed generation", e)
+			}
+			for range 2 {
+				if e := ledger.RequestRollback(ctx, view, r.PipelineID, request, permit(view)); e != nil {
+					t.Fatal("rollback", e)
+				}
 			}
 			if waiting, e := ledger.Requirement(ctx, "", projectID, "quote-after", 0, reviewer, nil, "", permit(reviewer)); e != nil || waiting.DeliveryCheck == nil || waiting.DeliveryCheck.Digest != "" || waiting.DeliveryCheck.Status != "BLOCKED" || waiting.DeliveryCheck.Items[0].Status != "ROLLBACK_PENDING" || waiting.DeliveryCheck.Items[0].Receipt != nil {
 				t.Fatal("rollback preview", waiting.DeliveryCheck, e)
@@ -3450,6 +3456,32 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if e != nil || old.DeliveryCheck == nil || old.DeliveryCheck.Status != "ACCEPTED" || old.DeliveryCheck.Revision != 2 || old.DeliveryCheck.Digest != seen["quote"] || old.DeliveryCheck.Items[0].Receipt == nil || *old.DeliveryCheck.Items[0].Receipt != want {
 					t.Fatal("historical decision lost its signed deployment", e)
 				}
+			}
+			// The request remains as immutable authority after the executor finishes.
+			// Replay the same signed head the monitoring page will read.
+			queued, e := ledger.Workbench(ctx, view, r.PipelineID)
+			if e != nil || queued.Rollback == nil || *queued.Rollback != request || queued.Enrollment == nil {
+				t.Fatal("rollback request not bound to the deployment", e)
+			}
+			h := domain.Handoff{SourceGeneration: stage.Handoff.SourceGeneration, Previous: request.Previous, Expected: stage.Handoff.Observed, Generation: request.Generation + 1}
+			for _, phase := range []domain.DeliveryPhase{domain.RollingBack, domain.RolledBack} {
+				if phase == domain.RolledBack {
+					h.Operation, h.Revision, h.Observed = "restore-cart", request.Previous, h.Expected+1
+				}
+				change := domain.Transition{RunID: r.ID, Commit: candidate.Commit, Phase: phase, Expected: stage.Version, Handoff: h}
+				sig := ed25519.Sign(key, change.SigningBytes(*queued.Enrollment))
+				stage, e = ledger.Report(ctx, write, r.PipelineID, domain.SignedTransition{Change: change, Signature: hex.EncodeToString(sig)})
+				if e != nil || stage.Phase != phase {
+					t.Fatalf("signed %s: %v", phase, e)
+				}
+			}
+			restored, e := ledger.Workbench(ctx, view, r.PipelineID)
+			if e != nil || restored.Rollback == nil || *restored.Rollback != request || len(restored.Deliveries) == 0 ||
+				restored.Deliveries[0].Phase != domain.RolledBack || restored.Deliveries[0].Handoff != h {
+				t.Fatal("lost signed rollback receipt", e)
+			}
+			if after := planProgress(); after.AcceptanceDigest != signedPlan.AcceptanceDigest || after.Status != "ACCEPTED" {
+				t.Fatal("rollback altered past release acceptance")
 			}
 			if _, e := recordRequirement(reviewer, "quote", "confirm", wrong); !errors.Is(e, mainline.ErrStale) {
 				t.Fatal("reused key for a different delivery", e)

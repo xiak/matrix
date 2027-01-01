@@ -1392,6 +1392,35 @@ CREATE TABLE IF NOT EXISTS paas.deployment_runtime_snapshots (
     )
 );
 
+-- One bounded health window follows the deployment. The old reading is
+-- carried across a generation change until the new observation is assessed.
+ALTER TABLE paas.deployment_runtime_snapshots ADD COLUMN IF NOT EXISTS watch jsonb;
+
+CREATE OR REPLACE FUNCTION paas.store_deployment_watch(
+    deployment text, revision bigint, observed timestamptz, reading jsonb
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $function$
+BEGIN
+    UPDATE paas.deployment_runtime_snapshots s SET watch=reading
+    WHERE (s.tenant_id,s.deployment_id,s.deployment_generation,s.observed_at)=
+          (paas.current_tenant_id(),deployment,revision,observed)
+      AND (s.watch IS NULL OR ((s.watch#>>'{Reading,sampledAt}')::timestamptz, (s.watch->>'ResourceAt')::timestamptz)
+            < (observed, (reading->>'ResourceAt')::timestamptz))
+      AND EXISTS (SELECT FROM paas.deployment_resource_snapshots r
+          WHERE (r.tenant_id,r.deployment_id,r.deployment_generation,r.observed_at)=
+                (s.tenant_id,s.deployment_id,s.deployment_generation,(reading->>'ResourceAt')::timestamptz)
+            AND (reading#>>'{Reading,validUntil}')::timestamptz<=r.valid_until)
+      AND (reading->>'Generation')::bigint=revision
+      AND reading->>'Revision'=s.application_revision_id
+      AND reading->>'Placement'=s.placement_decision_id
+      AND (reading#>>'{Reading,sampledAt}')::timestamptz=observed
+      AND (reading#>>'{Reading,validUntil}')::timestamptz<=s.valid_until
+      AND reading#>>'{Reading,state}' IN ('UNKNOWN','ALERT','VERIFYING','STABLE');
+    RETURN FOUND;
+END $function$;
+REVOKE ALL ON FUNCTION paas.store_deployment_watch(text,bigint,timestamptz,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION paas.store_deployment_watch(text,bigint,timestamptz,jsonb) TO matrix_paas_worker;
+
 CREATE OR REPLACE FUNCTION paas.valid_deployment_resource_document(
     resource_document jsonb
 )

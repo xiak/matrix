@@ -1,0 +1,39 @@
+.monitor, .confirm {
+  display: grid;
+  gap: .75rem;
+  overflow-wrap: anywhere;
+  font-size: var(--xiak-font-size-small);
+  line-height: 1.6;
+}
+.monitor strong { font-size: var(--xiak-font-size-body); }
+.monitor h3 {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  font-size: var(--xiak-font-size-body);
+  color: var(--xiak-color-text-strong);
+  margin: 0 0 .75rem;
+}
+.monitor h3 svg { width: 1rem; height: 1rem; color: var(--xiak-color-text-muted); }
+.monitor dl {
+  display: grid;
+  grid-template-columns: fit-content(42%) minmax(0, 1fr);
+  gap: .5rem .875rem;
+  margin: .75rem 0 0;
+}
+.monitor dt { color: var(--xiak-color-text-muted); }
+.monitor dd, .confirm p { margin: 0; }
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.25rem;
+  padding-block: 1rem;
+  border-block: var(--xiak-border-subtle);
+}
+.columns section { min-width: 0; }
+.trace summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--xiak-color-accent-text);
+  padding-block: .25rem;
+}

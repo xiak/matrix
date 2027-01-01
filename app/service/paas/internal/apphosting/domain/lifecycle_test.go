@@ -3,6 +3,7 @@ package domain
 import (
 	"strings"
 	"testing"
+	"time"
 
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 )
@@ -104,6 +105,62 @@ func TestDeploymentPressureNeedsPositiveRecoveryEvidence(t *testing.T) {
 	instance.Health = paasv1.DeploymentInstanceHealthNone
 	metric.ID = "other"
 	expect("")
+}
+
+func TestDeploymentWatchFollowsRollbackWithoutReusingProof(t *testing.T) {
+	const rev = "orders-v2"
+	d := paasv1.Deployment{Metadata: paasv1.ResourceMetadata{ID: "orders", ResourceVersion: 5, Scope: paasv1.ResourceScope{Kind: paasv1.AuthorityTenant, TenantID: "one"}}, Generation: 2,
+		Spec:   paasv1.DeploymentSpec{ApplicationRevisionID: rev, DesiredState: paasv1.DeploymentDesiredRunning, Components: []paasv1.DeploymentComponent{{Name: "web", Replicas: 1}}},
+		Status: paasv1.DeploymentStatus{Phase: paasv1.DeploymentReady, ObservedGeneration: 2, ObservedApplicationRevisionID: rev, CurrentOperationID: "deploy", PlacementDecisionID: "placement"}}
+	now := time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC)
+	var watch DeploymentWatch
+	var snap paasv1.DeploymentRuntimeSnapshot
+	step := func(health paasv1.DeploymentInstanceHealth, expected string) {
+		t.Helper()
+		now = now.Add(time.Second)
+		rt := paasv1.DeploymentRuntimeValue{ValidUntil: now.Add(15 * time.Second), Observation: paasv1.DeploymentRuntimeObservation{
+			DeploymentID: d.Metadata.ID, Generation: d.Generation, ApplicationRevisionID: d.Spec.ApplicationRevisionID, ExecutionTargetID: "node-1", ObservedAt: now,
+			Instances: []paasv1.DeploymentRuntimeInstance{{ID: "instance-0123456789abcdef0123456789abcdef", ComponentName: "web", Health: health, State: paasv1.DeploymentInstanceRunning}}}}
+		rs := paasv1.DeploymentResourceValue{ValidUntil: rt.ValidUntil, Observation: paasv1.DeploymentResourceObservation{
+			DeploymentID: d.Metadata.ID, Generation: d.Generation, ApplicationRevisionID: d.Spec.ApplicationRevisionID, ExecutionTargetID: "node-1", ObservedAt: now}}
+		snap = paasv1.DeploymentRuntimeSnapshot{Scope: d.Metadata.Scope, State: paasv1.MeasurementAvailable, Value: &rt, Resources: paasv1.DeploymentResourceSnapshot{State: paasv1.MeasurementAvailable, Value: &rs}}
+		watch, _ = watch.Observe(d, rt, rs, now)
+		replay, pressure := watch.Observe(d, rt, rs, now)
+		if replay != watch || pressure != "" || watch.At(d, snap, now).State != expected {
+			t.Fatalf("want %s, got %+v", expected, watch.Reading)
+		}
+	}
+	step("UNHEALTHY", "ALERT")
+	first := watch.Reading.Alert
+	step("HEALTHY", "VERIFYING")
+	d.Metadata.ResourceVersion++
+	d.Generation++
+	d.Spec.ApplicationRevisionID = "orders-v1"
+	d.Status.ObservedGeneration, d.Status.ObservedApplicationRevisionID = d.Generation, d.Spec.ApplicationRevisionID
+	d.Status.CurrentOperationID = "rollback"
+	if watch.At(d, snap, now).State != "UNKNOWN" {
+		t.Fatal("rollback reused original probe")
+	}
+	step("HEALTHY", "VERIFYING")
+	step("NONE", "UNKNOWN")
+	d.Spec.Components[0].Replicas = 2
+	step("HEALTHY", "UNKNOWN")
+	d.Spec.Components[0].Replicas = 1
+	step("HEALTHY", "VERIFYING")
+	now = now.Add(time.Minute)
+	step("HEALTHY", "VERIFYING")
+	if !watch.open() {
+		t.Fatal("missing data closed alert")
+	}
+	step("HEALTHY", "STABLE")
+	if watch.open() || watch.Reading.Alert.ID != first.ID || first.RecoveredAt != nil || watch.Reading.Alert.Generation != 2 ||
+		watch.At(d, snap, *watch.Reading.ValidUntil).State != "UNKNOWN" {
+		t.Fatal("lost incident or stale proof")
+	}
+	step("UNHEALTHY", "ALERT")
+	if !watch.open() || watch.Reading.Alert.ID == first.ID {
+		t.Fatal("new fault aliased recovered incident")
+	}
 }
 
 func TestOperationTransitionsAreExact(t *testing.T) {
