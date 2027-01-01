@@ -2,14 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChartNoAxesCombined, CircleCheck, Clock3, Rocket, RotateCcw } from "lucide-react";
-import { Alert, Button, EmptyState, FormField, NativeSelect, PageHeader, Spinner } from "@ui/xiak";
+import { ChartNoAxesCombined, ChevronRight, CircleCheck, Clock3, Rocket, RotateCcw } from "lucide-react";
+import { Alert, Badge, Button, EmptyState, FormField, NativeSelect, PageHeader, Spinner } from "@ui/xiak";
 import { checkHistory, deliveryOutcome, validWindow, type CheckHistory, type CheckSample, type DeliveryIndicators } from "../repositories/checkMetrics";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
-import { RiskAlerts, RiskNotice, type RiskTarget, type useRiskInbox } from "./RiskInbox";
+import { recentWeek, RiskAlerts, RiskNotice, type RiskTarget, type useRiskInbox } from "./RiskInbox";
 import { DeliveryRisks } from "./DeliveryRisks";
-import { admissionSecond } from "../repositories/riskFollowUp";
+import { admissionSecond, riskRegister, type RegisterEntry, type RiskRegister } from "../repositories/riskFollowUp";
 import { CheckEntry, HistoryProgress } from "./CheckMetrics";
 import { ChangeTimingDialog, duration } from "./ChangeTiming";
 import { runMarkers } from "./DeliveryWorkbench";
@@ -45,7 +45,13 @@ export default function DeliveryInsights(props: Props) {
   const m = useTranslations("CheckMetrics");
   const r = useTranslations("DeliveryRisks");
   const [target, focusRisk] = useState(props.target);
-  const [risks, chooseRisks] = useState(!!props.target);
+  const [tab, switchTo] = useState<"overview" | "risks" | "register">(props.target ? "risks" : "overview");
+  const risks = tab === "risks", register = tab === "register";
+  const fromRegister = !!target && "evidenceDigest" in target.item;
+  const team = useTranslations("RiskRegister");
+  const [filters, filter] = useState(allWork);
+  const viewer = props.subjectId;
+  const registerTab = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLElement>(null);
   const [period, choose] = useState<number | "prior">(() => reminderPeriod(props.target));
   const [draft, edit] = useState(() => props.target ? reminderWindow(props.target) : recent(7));
@@ -53,10 +59,14 @@ export default function DeliveryInsights(props: Props) {
   const [revision, refresh] = useState(0);
   const [error, invalidate] = useState<"denied" | "missing" | "changed">();
   const valid = validWindow({ from: utc(draft.from), until: utc(draft.until) });
-  const read = useMemo(() => query && !error ? (signal: AbortSignal) =>
+  const read = useMemo(() => !register && query && !error ? (signal: AbortSignal) =>
     checkHistory(routes, credential, tenant, [project.id], { from: utc(query.from), until: utc(query.until) }, signal)
-    : undefined, [query, error, routes, credential, tenant, project.id]);
+    : undefined, [register, query, error, routes, credential, tenant, project.id]);
   const result = useProjectRead(read, onExpired, undefined, 0, revision);
+  const list = useMemo(() => register && viewer ? (signal: AbortSignal) =>
+    riskRegister(routes, credential, tenant, viewer, project.id, recentWeek(), signal) : undefined,
+    [register, viewer, routes, credential, tenant, project.id]);
+  const ledger = useProjectRead(list, onExpired, undefined, 0, revision);
   const report = result?.data;
   const failure = result?.error ?? error;
   const loading = !!read && !result;
@@ -66,7 +76,16 @@ export default function DeliveryInsights(props: Props) {
     document.addEventListener("visibilitychange", revisit);
     return () => document.removeEventListener("visibilitychange", revisit);
   }, []);
+  function openTab(next: typeof tab) {
+    if (fromRegister || next === "register") submit(7);
+    switchTo(next);
+  }
+  function returnToRegister() {
+    openTab("register");
+    registerTab.current?.focus();
+  }
   function visit(to: RiskTarget) {
+    switchTo("risks");
     focusRisk(to);
     invalidate(undefined);
     choose(reminderPeriod(to));
@@ -92,27 +111,33 @@ export default function DeliveryInsights(props: Props) {
     invalidate(undefined);
   }
   return <section className={desk.workspace} ref={root} tabIndex={-1} aria-label={t("title")}
-    data-delivery-insights={failure ?? report?.status ?? (loading ? "loading" : "editing")}>
-    <PageHeader title={t("title")} context={project.name} back={{ label: props.backLabel, onClick: props.onBack }}
-      refresh={query ? { action: "refresh-insights", label: m("read"), refreshing: loading, onClick: () => submit(period) } : undefined} />
+    data-delivery-insights={register ? ledger?.error ?? (ledger?.data ? "READY" : "loading") : failure ?? report?.status ?? (loading ? "loading" : "editing")}>
+    <PageHeader title={t("title")} context={project.name}
+      back={fromRegister ? { label: team("back"), onClick: returnToRegister } : { label: props.backLabel, onClick: props.onBack }}
+      refresh={register ? { action: "refresh-register", label: m("read"), refreshing: !ledger, onClick: () => refresh(n => n + 1) } :
+        query ? { action: "refresh-insights", label: m("read"), refreshing: loading, onClick: fromRegister ? () => { invalidate(undefined); refresh(n => n + 1); } : () => submit(period) } : undefined} />
     <div className={styles.tabs} role="group" aria-label={t("title")}>
-      <Button size="small" variant="ghost" data-insights-view="overview" aria-pressed={!risks}
-        onClick={() => chooseRisks(false)}>{r("overview")}</Button>
+      <Button size="small" variant="ghost" data-insights-view="overview" aria-pressed={tab === "overview"}
+        onClick={() => openTab("overview")}>{r("overview")}</Button>
       <Button size="small" variant="ghost" data-insights-view="risks" aria-pressed={risks}
-        onClick={() => chooseRisks(true)}>{r("title")}
+        onClick={() => openTab("risks")}>{r("title")}
         {report?.status === "READY" && report.items.length > 0 && <span data-open-risks="">
           {report.risks.items.filter(row => row.state !== "CLEARED").length}
         </span>}
       </Button>
+      {viewer && <Button ref={registerTab} size="small" variant="ghost" data-insights-view="register" aria-pressed={register}
+        onClick={() => openTab("register")}>{team("title")}</Button>}
     </div>
-    {props.inbox && (risks ? <RiskAlerts inbox={props.inbox} current={project.id} visit={visit} /> : <RiskNotice inbox={props.inbox} />)}
+    {register ? !ledger ? <Spinner /> : !ledger.data ? <Alert status="warning">{m(ledger.error)}</Alert> :
+      <ProjectRegister data={ledger.data} filters={filters} filter={filter} visit={visit} /> : <>
+    {props.inbox && !fromRegister && (risks ? <RiskAlerts inbox={props.inbox} current={project.id} visit={visit} /> : <RiskNotice inbox={props.inbox} />)}
     <div className={styles.toolbar}>
-      <div className={styles.periods} role="group" aria-label={t("window")}>
+      {fromRegister ? <strong>{team("detail")}</strong> : <div className={styles.periods} role="group" aria-label={t("window")}>
         {[1, 7, 14, 30, 0].map(n => <Button key={n} size="small" variant="ghost" data-period={n} aria-pressed={period === n}
           onClick={() => changePeriod(n)}>
           {!n ? t("custom") : n === 1 ? t("today") : t("last", { days: n })}
         </Button>)}
-      </div>
+      </div>}
       {period === "prior" ? <span data-prior-window="">
         {target && admissionSecond(target.item)
           ? <>{r("admission")} <UtcTimestamp value={utc(draft.from)} /> · {r("laterReceipts")}</>
@@ -131,8 +156,76 @@ export default function DeliveryInsights(props: Props) {
     {failure ? <Alert status="warning">{m(failure)}</Alert> :
       loading ? <Spinner /> : report?.status === "LIMIT" ? <Alert status="warning">{t("limit")}</Alert> :
       report?.status === "GAP" ? <div className={history.panel}><HistoryProgress report={report} /></div> :
-      report?.status === "READY" ? <Dashboard report={report} {...props} target={target} risks={risks} reread={() => submit(period)} invalidate={invalidate} /> : null}
+      report?.status === "READY" ? <Dashboard report={report} {...props} target={target} risks={risks} reread={fromRegister ? returnToRegister : () => submit(period)} invalidate={invalidate} /> : null}
+    </>}
   </section>;
+}
+
+const allWork = { task: "", owner: "", overdue: false };
+const steps = ["CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"] as const;
+
+function ProjectRegister({ data, filters, filter, visit }: {
+  data: RiskRegister; filters: typeof allWork; filter(value: typeof allWork): void; visit(value: RiskTarget): void;
+}) {
+  const t = useTranslations("RiskRegister");
+  const i = useTranslations("RiskInbox");
+  const owners = [...new Set(data.items.flatMap(row => row.owner ? [row.owner] : []))].sort();
+  const owner = filters.owner;
+  const overdue = data.items.filter(row => row.urgency === "OVERDUE").length;
+  const markers = runMarkers(data.items.map(row => ({ pipeline: row.pipelineId, runId: row.risk.runIds[0]! })), row => row.pipeline);
+  const rows = data.items.filter(row => (!owner || row.owner === owner) && (!filters.task || row.task === filters.task) &&
+    (!filters.overdue || row.urgency === "OVERDUE")).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) ||
+      a.pipelineId.localeCompare(b.pipelineId) || a.risk.runIds[0]!.localeCompare(b.risk.runIds[0]!) ||
+      a.risk.kind.localeCompare(b.risk.kind) || (a.risk.stepVersion ?? 0) - (b.risk.stepVersion ?? 0));
+  return <section data-risk-register="" className={styles.register} aria-label={t("title")}>
+    <div className={styles.toolbar}>
+      <NativeSelect name="register-task" aria-label={t("stage")} value={filters.task}
+        onChange={e => filter({ ...filters, task: e.currentTarget.value })}>
+        <option value="">{t("all")}</option>
+        {steps.map(task => <option value={task} key={task}>{t(task)} · {data.items.filter(row => row.task === task).length}</option>)}
+      </NativeSelect>
+      <NativeSelect name="register-owner" aria-label={t("owner")} value={owner}
+        onChange={e => filter({ ...filters, owner: e.currentTarget.value })}>
+        <option value="">{t("owners")}</option>
+        {owner && !owners.includes(owner) && <option value={owner} disabled>{t("noOwnerMatch")}</option>}
+        {owners.map(id => <option key={id} value={id}>{id}</option>)}
+      </NativeSelect>
+      <Button size="small" variant="ghost" data-action="register-overdue" aria-pressed={filters.overdue}
+        onClick={() => filter({ ...filters, overdue: !filters.overdue })}>{i("overdueFilter", { count: overdue })}</Button>
+      {(filters.task || owner || filters.overdue) && <Button size="small" variant="ghost" data-action="register-reset"
+        onClick={() => filter(allWork)}>{t("reset")}</Button>}
+      <span role="status">{t("scope", { count: rows.length, total: data.items.length })} · <UtcTimestamp value={data.observedAt} precision="minute" /></span>
+    </div>
+    {data.priorIncomplete && <Alert role="alert" status="warning">{t("partial")}</Alert>}
+    {rows.length > 0 ? <div>
+      <div className={styles.workHead} aria-hidden><span>{t("risk")}</span><span>{t("stage")}</span>
+        <span>{t("owner")}</span><span>{t("deadline")}</span></div>
+      {rows.map(row => <RegisterRow key={[row.risk.kind, row.risk.runIds[0], row.risk.stepVersion].join("/")} row={row}
+        marker={markers.get(row.risk.runIds[0]!)} open={() => visit({ project: data.projectId, period: row.evidenceWindow ?? data.window, item: row })} />)}
+    </div> : !data.priorIncomplete && <p role="status">{t(data.items.length ? "noMatch" : "empty")}</p>}
+  </section>;
+}
+
+function RegisterRow({ row, marker, open }: { row: RegisterEntry; marker?: string; open(): void }) {
+  const t = useTranslations("RiskRegister");
+  const r = useTranslations("DeliveryRisks");
+  const i = useTranslations("RiskInbox");
+  const run = row.risk.runIds[0]!;
+  return <Button size="small" variant="ghost" className={styles.workRow} data-register-task={row.task} onClick={open}>
+    <span className={styles.workName}>
+      <span><strong>{r(row.risk.kind)}</strong>{row.evidenceWindow && <Badge status="neutral">{t("prior")}</Badge>}</span>
+      <bdi title={run}>{row.pipelineId} · {row.repositoryBindingId} · {marker ?? "…" + run.slice(-8)}
+        {row.risk.stepVersion ? " · v" + row.risk.stepVersion : ""}</bdi>
+    </span>
+    <span className={styles.workStage}><Badge status={row.task === "VERIFY" ? "success" : row.task === "CLAIM" ? "neutral" : "info"}>
+      {t(row.task)}</Badge><span>{r(row.risk.state)}</span></span>
+    <bdi className={styles.workOwner}>{row.owner ?? t("vacant")}</bdi>
+    <span className={styles.workTime}>
+      {row.urgency === "NORMAL" ? i("NORMAL") : <Badge status={row.urgency === "OVERDUE" ? "danger" : "warning"}>{i(row.urgency)}</Badge>}
+      <UtcTimestamp value={row.dueAt} precision="minute" />
+    </span>
+    <ChevronRight aria-hidden />
+  </Button>;
 }
 
 function span(us?: number) {

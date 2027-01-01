@@ -3206,7 +3206,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						p := pipelineList
 						p.Subject.ID = actor
 						return a, p, func(op iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
-							if actor == "user-revoked" && (op == iamv1.ActionDevOpsRiskHandle || op == iamv1.ActionDevOpsRiskReview) ||
+							if actor == "user-no-risk" && op == iamv1.ActionDevOpsRiskRead || actor == "user-revoked" && (op == iamv1.ActionDevOpsRiskHandle || op == iamv1.ActionDevOpsRiskReview) ||
 								actor == "user-hidden" && kind == iamv1.ResourcePipelineRun || actor == "user-reader" && op == iamv1.ActionDevOpsRiskHandle {
 								return port.Authorization{}, port.ErrActionDenied
 							}
@@ -3321,6 +3321,55 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 							t.Fatal("revision not personal", got, e)
 						}
 					})
+					// A risk reader with neither processing nor review permissions has
+					// a project view independent of any member's personal queue.
+					register := func(actor string, w domain.CheckWindow) (mainline.RiskRegister, error) {
+						a, p, permit := readerFor(actor)
+						return later.RiskRegister(ctx, a, p, projectID, w, permit)
+					}
+					remoteEnd := r.CreatedAt.UTC().Truncate(time.Second).Add(365 * 24 * time.Hour)
+					remote := domain.CheckWindow{From: remoteEnd.Add(-7 * 24 * time.Hour), Until: remoteEnd}
+					checkWork := func(task, owner string, version int) {
+						t.Helper()
+						for _, w := range []domain.CheckWindow{full.Window, remote} {
+							view, err := register("user-revoked", w)
+							if err != nil || view.PriorIncomplete || len(view.Items) != 1 || view.Viewer != "user-revoked" || view.Project != projectID || view.Window != w {
+								t.Fatal("register", view, err)
+							}
+							row := view.Items[0]
+							if row.Owner != owner || row.Version != version || row.Task != task || row.Risk.Episode() != signal.Episode() || row.Pipeline != r.PipelineID || row.Binding == "" || row.Urgency == "" {
+								t.Fatal("team work", row)
+							}
+							if w == full.Window {
+								if row.EvidenceWindow != nil || row.Digest != full.Digest {
+									t.Fatal("current source", row)
+								}
+							} else {
+								source := full.Window
+								if version == 0 {
+									source = remote.EarlierDelivery(r.CreatedAt)
+								}
+								if row.EvidenceWindow == nil || *row.EvidenceWindow != source {
+									t.Fatal("prior source", row)
+								}
+								a, p, permit := readerFor("user-revoked")
+								check, e := later.CheckHistory(ctx, a, p, []devopsv1.ResourceID{projectID}, source, permit)
+								if e != nil || check.Digest != row.Digest || check.Digest == "" {
+									t.Fatal("not the selected digest", e)
+								}
+							}
+						}
+					}
+					checkWork("CLAIM", "", 0)
+					if hidden, e := register("user-no-risk", remote); !errors.Is(e, domain.ErrPublicationDenied) || len(hidden.Items) != 0 {
+						t.Fatal("missing read permission", hidden, e)
+					}
+					if hidden, e := register("user-hidden", remote); e != nil || !hidden.PriorIncomplete || len(hidden.Items) != 0 {
+						t.Fatal("unreadable historical run", hidden, e)
+					}
+					if hidden, e := register("user-hidden", full.Window); !errors.Is(e, mainline.ErrStale) || len(hidden.Items) != 0 {
+						t.Fatal("partial current project", hidden, e)
+					}
 					id := notice(me, "", "CLAIM", false)
 					// No actor has touched the signal. Simulate callers whose current
 					// reporting window no longer includes the failed admission.
@@ -3436,6 +3485,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						}
 						return item
 					}
+					checkWork("HANDLE", me, 1)
 					duty := notice(me, "", "HANDLE", false)
 					origin := expectEarlier(me, "", "HANDLE", 1, false)
 					if origin.ID != duty || !origin.Since.Equal(v.ObservedAt) {
@@ -3510,6 +3560,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					notice(me, "", "", false)
 					notice(other, "", "REVIEW", false)
 					expectEarlier(other, "", "REVIEW", 2, false)
+					checkWork("REVIEW", me, 2)
 					if stale, e := earlier(me, duty); !errors.Is(e, mainline.ErrStale) || len(stale.Items) != 0 {
 						t.Fatal("old duty after submission", e)
 					}
@@ -3524,6 +3575,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					}
 					notice(me, "", "RETURNED", false)
 					expectEarlier(me, "", "RETURNED", 3, false)
+					checkWork("RETURNED", me, 3)
 					notice(other, "", "", false)
 					if v, e := follow("user-hidden", 0, "", ""); !errors.Is(e, mainline.ErrStale) || len(v.Events) != 0 {
 						t.Fatal("leaked hidden follow-up", e)
@@ -3533,6 +3585,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					}
 					notice(me, "", "CLAIM", false)
 					expectEarlier(me, "", "CLAIM", 4, false)
+					checkWork("CLAIM", "", 4)
 					if v, e := follow(other, 0, "", ""); e != nil || len(v.Events) != 4 || v.Events[1].Digest != s.Digest || v.Events[3].Actor != other {
 						t.Fatal("read back", v, e)
 					}

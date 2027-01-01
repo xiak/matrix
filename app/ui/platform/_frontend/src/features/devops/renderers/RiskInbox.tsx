@@ -7,18 +7,18 @@ import { Badge, Button, NativeSelect, RefreshButton } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { CheckWindow } from "../repositories/checkMetrics";
-import { admissionSecond, maxRiskProjects, riskInbox, riskSubscriptions, type RiskInbox, type RiskReminder, type SubscriptionEdit } from "../repositories/riskFollowUp";
+import { admissionSecond, maxRiskProjects, riskInbox, riskSubscriptions, type RegisterEntry, type RiskInbox, type RiskReminder, type SubscriptionEdit } from "../repositories/riskFollowUp";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { UtcTimestamp } from "./DirectoryTable";
 import { useProjectRead, type ProjectReadResult } from "./useProjectRead";
 import styles from "./DeliveryInsights.module.css";
 
-export type RiskTarget = { project: string; item: RiskReminder; period: CheckWindow };
+export type RiskTarget = { project: string; item: RiskReminder | RegisterEntry; period: CheckWindow };
 type Queue = ProjectReadResult<RiskInbox>;
 type Results = Map<number, Queue>;
 type Poll = { owner?: object; edit?: SubscriptionEdit; mark?: { number: number; id: string }; paused?: Results };
 
-function recentWeek() {
+export function recentWeek() {
   const day = 86400000;
   const end = (Math.floor(Date.now() / day) + 1) * day;
   const date = (n: number) => new Date(n).toISOString().replace(".000Z", "Z");

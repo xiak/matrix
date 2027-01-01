@@ -60,6 +60,24 @@ func (v *handler) riskFollowUp(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (v *handler) riskRegister(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	window, ok := checkWindow(r.URL.RawQuery)
+	if !ok || window.PipelineID != "" {
+		writeDelivery(w, r, nil, domain.ErrInvalidRisk)
+		return
+	}
+	v.serveRisk(w, r, true, func(a, pipelines port.Authorization, authorize mainline.ProjectAuthorization) (any, error) {
+		return v.config.Mainline.RiskRegister(r.Context(), a, pipelines, project, window, authorize)
+	})
+}
+
 type readRisk struct {
 	ID string `json:"reminderId"`
 }
