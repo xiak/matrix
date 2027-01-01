@@ -65,6 +65,38 @@ export async function personalWork(routes: DeliveryRoutes, tenant: string, crede
     if (body.items.length !== 8 || body.nextAfter !== after || entries.length >= directory.size) conflict();
   }
 }
+export const projectActions = {
+  RequirementRead: "devops.requirement.read",
+  RequirementEdit: "devops.requirement.edit",
+  RequirementReview: "devops.requirement.review",
+  RequirementAccept: "devops.requirement.accept",
+  IntegrationTest: "devops.integration.test",
+  ReleaseEdit: "devops.release.edit",
+  ReleaseActivate: "devops.release.activate",
+  ReleaseStart: "devops.release.start",
+  ReleaseReview: "devops.release.review",
+  ReleaseExecute: "devops.release.execute",
+  ReleaseRollback: "devops.release.rollback",
+  DistributionRead: "devops.distribution.read",
+  RiskRead: "devops.risk.read",
+  RiskHandle: "devops.risk.handle",
+  RiskReview: "devops.risk.review",
+} as const;
+export type ProjectAction = typeof projectActions[keyof typeof projectActions];
+type Workspace = { scope: { tenantId: string }; projectId: string; viewerId: string; actions: ProjectAction[] };
+
+export async function projectWorkspace(routes: DeliveryRoutes, tenant: string, credential: string, principal: string | undefined,
+  project: string, signal: AbortSignal) {
+  if (!tenant || !credential || !principal || !pipelineID.test(project)) conflict();
+  const { status, body } = await requestJSONResponse<Workspace>(routes.devops + "projects/" + project + "/workspace",
+    { headers: { Authorization: "Bearer " + credential }, signal });
+  const known = Object.values(projectActions);
+  if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project || body.viewerId !== principal ||
+    !Array.isArray(body.actions) || body.actions.length > known.length || body.actions.some(a => !known.includes(a)) ||
+    new Set(body.actions).size !== body.actions.length) conflict();
+  return new Set(body.actions);
+}
+
 export type Directory = { projects: ResourceChoice[]; connections: ResourceChoice[]; pipelines: ResourceChoice[] };
 type Page = { scope: { tenantId: string }; items: ResourceChoice[]; nextAfter?: string };
 

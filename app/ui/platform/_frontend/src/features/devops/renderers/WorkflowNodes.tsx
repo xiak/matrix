@@ -182,7 +182,8 @@ export function NodeLibrary({ destination, point, close, choose }: {
     <Dialog open title={t("newNode")} closeLabel={t("close")} onClose={close}>{content}</Dialog>;
 }
 
-export function NodeMarket({ project, tenant, routes, credential, onExpired, onBack, onModel }: {
+export function NodeMarket({ project, tenant, routes, credential, onExpired, onBack, onModel, backLabel }: {
+  backLabel?: string;
   project: ResourceChoice; tenant: string; routes: DeliveryRoutes; credential: string;
   onExpired(): void; onBack(): void; onModel(): void;
 }) {
@@ -197,7 +198,7 @@ export function NodeMarket({ project, tenant, routes, credential, onExpired, onB
   const item = result?.data?.find(row => row.kind === kind);
   return <section className={market.workspace} data-node-market={project.id}>
     <PageHeader title={t("market")} context={project.name} search={{ ...search, disabled: !result }}
-      back={{ label: t("backMarket"), onClick: onBack }}
+      back={{ label: backLabel ?? t("backMarket"), onClick: onBack }}
       refresh={{ action: "refresh-nodes", label: t("refresh"), refreshing: !result,
         onClick: () => { inspect(undefined); refresh(n => n + 1); } }}
       actions={<Button variant="secondary" data-action="go-modeling" onClick={onModel}>{t("go")}</Button>} />

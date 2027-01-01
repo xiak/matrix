@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, GitBranch, GitPullRequest, ListChecks, Workflow } from "lucide-react";
 import { Alert, Badge, Button, Checkbox, CreateButton, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
+import type { taskPage } from "./devOpsMenu";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { severities, type Severity, developmentTasks, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage } from "../repositories/developmentTasks";
@@ -14,6 +15,8 @@ import { useProjectRead } from "./useProjectRead";
 import styles from "./DevelopmentTasks.module.css";
 
 type Props = {
+  view?: ReturnType<typeof taskPage>;
+  onRun?(pipelineId: string, runId: string): void;
   testing?: boolean;
   requirement?: RequirementSummary;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; subjectId?: string;
@@ -34,8 +37,14 @@ export default function DevelopmentTasks(props: Props) {
   const c = useTranslations("Collection");
   const qa = useTranslations("TaskTesting");
   const { testing = false } = props;
-  const pageTitle = testing ? qa("title") : t("title");
-  const [queue, filterQueue] = useState("");
+  const desk = useTranslations("ProjectWorkspace");
+  const { view } = props;
+  const progress = view === "project-progress";
+  const instances = view === "workflow-runs";
+  const iterations = view === "iterations";
+  const pageTitle = view && view !== "task-management" && view !== "test-management" ? desk(`pages.${view}`) : testing ? qa("title") : t("title");
+  const [queue, filterQueue] = useState(view === "defects" ? "openOnly" : "");
+  const [owner, selectOwner] = useState("");
   const api = useMemo(() => developmentTasks(tenant, project.id, subjectId, credential, routes),
     [tenant, project.id, subjectId, credential, routes]);
   const [selection, open] = useState<string>();
@@ -169,8 +178,8 @@ export default function DevelopmentTasks(props: Props) {
   const stale = !!scheduled && !sameContent(link, scheduled.requirementVersion);
   const placement = stale ? undefined : page?.plan.iterations.find(i => i.id === scheduled?.iterationId);
   const valid = !stale && title.trim() && [...title.trim()].length <= 120;
-  const rows = page?.items.filter(row => !props.requirement ||
-    row.requirementId === props.requirement.id && sameContent(props.requirement, row.requirementVersion)) ?? [];
+  const rows = page?.items.filter(row => (view !== "my-tasks" || row.ownerId === page.ownerId) && (!instances || row.state === "IN_REVIEW") && (!props.requirement ||
+    row.requirementId === props.requirement.id && sameContent(props.requirement, row.requirementVersion))) ?? [];
   const defects = new Map<string, Task>();
   for (const row of rows) {
     const issue = row.defect;
@@ -181,6 +190,11 @@ export default function DevelopmentTasks(props: Props) {
   const byDefect = queue === "openOnly" || queue === "closedOnly";
   const filtered = byDefect ? currentDefects.filter(row => (row.defect?.status === "CLOSED") === (queue === "closedOnly"))
     : rows.filter(row => !queue || row.testStatus === queue);
+  const assigned = [...new Set(rows.map(row => row.ownerId))].sort();
+  const matchesOwner = (row: Task) => !progress || !owner || row.ownerId === owner;
+  const current = filtered.filter(row => matchesOwner(row) && (!filter || page && filter === (plannedIteration(page, row)?.id ?? "backlog")) &&
+    matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, row.sourceBranch, row.requirementId ?? "", row.workflowId,
+      row.mergeRequest ? "!" + row.mergeRequest : ""));
   const count = (state: Task["testStatus"]) => rows.filter(row => row.testStatus === state).length;
   return <section data-development-tasks={project.id} data-testing={testing || undefined} className={styles.page} aria-label={pageTitle}>
     <PageHeader title={creating ? t("new") : scheduling ? t("plan") : task?.title ?? pageTitle} context={props.requirement?.title ?? project.name} focus
@@ -191,8 +205,8 @@ export default function DevelopmentTasks(props: Props) {
         onClick: () => { fail(undefined); refresh(v => v + 1); } } : undefined}
       actions={!testing && !salesClosed && page && (!selection ?
         <>
-          {page.canPlan && <Button ref={anchor === "plan" ? origin : undefined} data-action="plan-iteration" variant="secondary" onClick={() => navigate("plan")}>{t("plan")}</Button>}
-          <CreateButton ref={anchor === "new" ? origin : undefined} data-action="create-task" label={t("new")} onClick={() => navigate("new")} /></> :
+          {!instances && page.canPlan && <Button ref={anchor === "plan" ? origin : undefined} data-action="plan-iteration" variant="secondary" onClick={() => navigate("plan")}>{t("plan")}</Button>}
+          {!instances && !iterations && !progress && <CreateButton ref={anchor === "new" ? origin : undefined} data-action="create-task" label={t("new")} onClick={() => navigate("new")} />}</> :
         creating ? <Button type="submit" form="new-development-task" disabled={!valid || busy} loading={busy}>{t("save")}</Button> :
         task && action && <Button data-action={action === "start" ? "start-development" : "submit-mr"} disabled={busy} loading={busy}
           onClick={() => void change(action === "start" ? { action: "START", id: task.id, expectedVersion: 1 } :
@@ -211,25 +225,34 @@ export default function DevelopmentTasks(props: Props) {
       <span data-test-summary>{qa("total", { pending: count("PENDING"), returned: count("RETURNED"), passed: count("PASSED") })}</span>
       {!!currentDefects.length && <span data-defect-summary>{qa("defectTotal", { open: currentDefects.length - closedCount, closed: closedCount })}</span>}
     </div>}
-    {!testing && page && !selection && page.plan.iterations.length > 0 && <div className={styles.filter}>
+    {page && !selection && iterations && <IterationSchedule page={page} rows={rows} filter={filter}
+      select={value => { filterBy(value); reset(); }} />}
+    {page && !selection && progress && <div className={styles.inline}>
+      <div className={styles.filter}><Select name="owner-filter" aria-label={t("owner")} value={owner}
+        options={[{ value: "", label: desk("allOwners") }, ...assigned.map(value => ({ value, label: value }))]}
+        onValueChange={value => { selectOwner(value); reset(); }} /></div>
+      <span data-progress-counts="">{desk("progress", { total: current.length, merged: current.filter(row => row.merge).length,
+        tested: current.filter(row => row.testStatus === "PASSED").length, returned: current.filter(row => row.testStatus === "RETURNED").length })}</span>
+      <span>{desk("visible")}</span>
+    </div>}
+    {!testing && !iterations && page && !selection && page.plan.iterations.length > 0 && <div className={styles.filter}>
       <Select name="iteration-filter" aria-label={t("iteration")} value={filter}
         options={[{ value: "", label: t("all") }, { value: "backlog", label: t("backlog") },
           ...page.plan.iterations.map(i => ({ value: i.id, label: i.title, description: i.startDate + " – " + i.endDate }))]}
         onValueChange={v => { filterBy(v); reset(); }} />
     </div>}
+    {page && !selection && instances && <p className={styles.inline}>{desk("verifyRun")}</p>}
     {!selection ? <DirectoryTable aria-label={pageTitle} columns={columns}
-      page={paginate(filtered.filter(row =>
-        (!filter || page && filter === (plannedIteration(page, row)?.id ?? "backlog")) &&
-        matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, row.sourceBranch, row.requirementId ?? "",
-        row.mergeRequest ? "!" + row.mergeRequest : "")))}
+      page={paginate(current)}
       loading={!result} error={warning}
-      empty={search.value.trim() || queue ? empty : { title: testing ? qa("empty") : t("empty"), icon: <ListChecks aria-hidden />,
+      empty={search.value.trim() || queue || filter || owner ? empty : { title: instances ? desk("noRuns") : testing ? qa("empty") : t("empty"), icon: <ListChecks aria-hidden />,
         description: testing ? qa("hint") : t("hint") }}>
       {row => <Table.Row key={row.id} data-development-task={row.id} className={styles.row}
         detailLabel={c("rowDetails", { name: row.title })}
-        onClick={event => { if (!(event.target as HTMLElement).closest("button")) navigate(row.id); }}>
+        onClick={event => { if (!(event.target as HTMLElement).closest("button, details")) navigate(row.id); }}>
         <td {...columns.cell("name")}><Table.PrimaryAction ref={anchor === row.id ? origin : undefined}
-          onClick={() => navigate(row.id)}>{row.title}</Table.PrimaryAction></td>
+          onClick={() => navigate(row.id)}>{row.title}</Table.PrimaryAction>
+          {instances && <Table.Identifier value={row.workflowId} />}</td>
         <td {...columns.cell("requirement")}>{row.requirementId ?? "—"}</td>
         <td {...columns.cell("iteration")}>{page && plannedIteration(page, row)?.title || t("backlog")}</td>
         <td {...columns.cell("assignee")}><bdi>{row.ownerId}</bdi></td>
@@ -260,12 +283,46 @@ export default function DevelopmentTasks(props: Props) {
           onValueChange={assign} /></FormField>
         <Context page={page} />
       </form>}
-      {task && page && <TaskDetails key={task.id} page={page} task={task}>
+      {task && page && <TaskDetails onRun={props.onRun} key={task.id} page={page} task={task}>
         {task.defect && <DefectDetails task={task} page={page} busy={busy} closed={salesClosed} change={change} visit={navigate} />}
         {task.tests && <TestReview key={task.tests.events.length} page={page}
           task={task} busy={busy} closed={salesClosed} change={change} />}
       </TaskDetails>}
     </>}
+  </section>;
+}
+
+function IterationSchedule({ page, rows, filter, select }: {
+  page: TaskPage; rows: Task[]; filter: string; select(value: string): void;
+}) {
+  const t = useTranslations("DevelopmentTasks");
+  const d = useTranslations("ProjectWorkspace");
+  const periods = [...page.plan.iterations].sort((a, b) => a.startDate.localeCompare(b.startDate) || a.id.localeCompare(b.id));
+  const start = periods[0] ? Date.parse(periods[0].startDate) : 0;
+  const day = 86400000;
+  const duration = Math.max(...periods.map(p => Date.parse(p.endDate))) + day - start;
+  const offset = (date: string) => (Date.parse(date) - start) * 1000 / duration;
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const id = plannedIteration(page, row)?.id ?? "backlog";
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return <section className={styles.schedule} aria-label={d("pages.iterations")}>
+    <div className={styles.inline}>
+      <Button size="small" variant="ghost" aria-pressed={!filter} onClick={() => select("")}>{t("all")}</Button>
+      <Button size="small" variant="ghost" aria-pressed={filter === "backlog"} onClick={() => select("backlog")}>
+        {t("backlog")} · {counts.get("backlog") ?? 0}</Button>
+      {d("visible")}
+    </div>
+    {!periods.length && <span>{d("noIterations")}</span>}
+    {periods.map(p => <button key={p.id} type="button" aria-pressed={filter === p.id} data-period={p.id}
+      onClick={() => select(p.id === filter ? "" : p.id)}>
+      <strong>{p.title}</strong><span>{p.startDate} – {p.endDate}</span>
+      <svg aria-hidden="true" viewBox="0 0 1000 12" preserveAspectRatio="none">
+        <rect x={offset(p.startDate)} width={offset(p.endDate) - offset(p.startDate) + day * 1000 / duration} height="12" rx="6" />
+      </svg>
+      <span>{d("iterationCount", { requirements: page.plan.requirements.filter(r => r.iterationId === p.id).length, tasks: counts.get(p.id) ?? 0 })}</span>
+    </button>)}
   </section>;
 }
 
@@ -301,7 +358,8 @@ function Context({ page }: { page: TaskPage }) {
   </div>;
 }
 
-export function TaskDetails({ task, page, children }: { task: Task; page: TaskPage; children: React.ReactNode }) {
+export function TaskDetails({ task, page, children, onRun }: { task: Task; page: TaskPage; children: React.ReactNode; onRun?: Props["onRun"] }) {
+  const desk = useTranslations("ProjectWorkspace");
   const t = useTranslations("DevelopmentTasks");
   return <div data-task-detail={task.id} className={styles.detail}>
     <div className={styles.inline}><Badge status={tone(task.merge ? "MERGED" : task.state)}>{t(task.merge ? "MERGED" : task.state)}</Badge>
@@ -334,6 +392,8 @@ export function TaskDetails({ task, page, children }: { task: Task; page: TaskPa
         <strong>{run.nodeId}</strong><bdi>{run.pipelineId}</bdi>
         <Badge status={tone(run.state)}>{t(run.state)}</Badge>
         {run.runId && <Table.Identifier value={run.runId} />}
+        {run.runId && onRun && <Button size="small" variant="ghost" data-task-log={run.nodeId}
+          onClick={() => onRun(run.pipelineId, run.runId!)}>{desk("openLog")}</Button>}
       </li>)}</ol>}
     </div>}
   </div>;

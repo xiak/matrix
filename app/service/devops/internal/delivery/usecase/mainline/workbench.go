@@ -14,6 +14,48 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
 
+// ProjectWorkspace reports only project-scoped decisions for the current user.
+// Object grants and command-specific constraints are always checked on use.
+type ProjectWorkspace struct {
+	Scope     devops.ResourceScope `json:"scope"`
+	ProjectID devops.ResourceID    `json:"projectId"`
+	ViewerID  string               `json:"viewerId"`
+	Actions   []iam.Action         `json:"actions"`
+}
+
+func (authorize ProjectAuthorization) Workspace(a port.Authorization, id devops.ResourceID) (ProjectWorkspace, error) {
+	if authorize == nil || a.List || a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, id) != nil {
+		return ProjectWorkspace{}, port.ErrPermissionDenied
+	}
+	page := ProjectWorkspace{Scope: devops.ResourceScope{TenantID: a.TenantID}, ProjectID: id, ViewerID: a.Subject.ID, Actions: []iam.Action{}}
+	for _, action := range []iam.Action{
+		iam.ActionDevOpsRequirementRead,
+		iam.ActionDevOpsRequirementEdit,
+		iam.ActionDevOpsRequirementReview,
+		iam.ActionDevOpsRequirementAccept,
+		iam.ActionDevOpsIntegrationTest,
+		iam.ActionDevOpsReleaseEdit,
+		iam.ActionDevOpsReleaseActivate,
+		iam.ActionDevOpsReleaseStart,
+		iam.ActionDevOpsReleaseReview,
+		iam.ActionDevOpsReleaseExecute,
+		iam.ActionDevOpsReleaseRollback,
+		iam.ActionDevOpsDistributionRead,
+		iam.ActionDevOpsRiskRead,
+		iam.ActionDevOpsRiskHandle,
+		iam.ActionDevOpsRiskReview,
+	} {
+		_, ok, err := authorize.inspect(a, action, iam.ResourceDevOpsProject, id)
+		if err != nil {
+			return ProjectWorkspace{}, err
+		}
+		if ok {
+			page.Actions = append(page.Actions, action)
+		}
+	}
+	return page, nil
+}
+
 // Workbench is one consistent read. It never grants permission to publish,
 // replay, deploy or roll back. Machine clients keep the smaller Timeline.
 type Workbench struct {

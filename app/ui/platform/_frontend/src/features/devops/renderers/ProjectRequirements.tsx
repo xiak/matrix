@@ -31,6 +31,7 @@ import styles from "./ProjectRequirements.module.css";
 const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
 
 type Props = {
+  calendar?: boolean; jiraAccess?: boolean;
   entry?: Selection & { release: string };
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; linked?: ChangeReference;
   subjectId?: string; salesClosed: boolean; backLabel?: string; onBack(): void; onExpired(): void;
@@ -78,13 +79,13 @@ export function TaskGateSummary({ gate, accepted, missingChanges, alongsideDeliv
   </section>;
 }
 
-export default function ProjectRequirements({ entry, routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
+export default function ProjectRequirements({ entry, calendar, jiraAccess, routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("Requirements");
   const [selection, open] = useState<Selection | "new" | undefined>(entry);
   const [jira, showJira] = useState(false);
   const [pages, browse] = useState<string[]>([]);
   const [position, remember] = useState<CursorPosition>();
-  const [view, update] = useState<ScheduleView>({});
+  const [view, update] = useState<ScheduleView>({ calendar });
   const [revision, reload] = useState(0);
   const [denied, deny] = useState(false);
   const header = useRef<HTMLElement>(null);
@@ -93,14 +94,20 @@ export default function ProjectRequirements({ entry, routes, tenant, credential,
   const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); remember(undefined); update({}); }, []);
   const source = { delivery, project: project.id, onExpired, onDenied, routes, credential, tenant };
   const after = pages.at(-1);
-  const read = useMemo(() => selection || denied || entry ? undefined :
-    (signal: AbortSignal) => client.list(after, linked, signal, view.release), [selection, denied, entry, client, after, linked, view.release]);
+  const read = useMemo(() => selection || denied || entry || jiraAccess ? undefined :
+    (signal: AbortSignal) => client.list(after, linked, signal, view.release), [selection, denied, entry, jiraAccess, client, after, linked, view.release]);
   const result = useProjectRead<RequirementPage>(read, onExpired, ({ error }) => {
     if (error === "denied") onDenied();
   }, 0, revision);
   useEffect(() => {
     if (!selection) header.current?.focus({ preventScroll: true });
   }, [selection, denied]);
+
+  if (jiraAccess) return <section ref={header} tabIndex={-1} className={styles.workspace} data-jira-project={project.id}>
+    <PageHeader title={t("jira.title")} context={project.name} back={{ label: backLabel ?? t("back"), onClick: onBack }} />
+    <JiraAccess embedded key={project.id} client={client} salesClosed={salesClosed} subject={subjectId}
+      expired={onExpired} close={onBack} />
+  </section>;
 
   return <section ref={header} tabIndex={-1} data-project-requirements={project.id}
     aria-label={t("title")} className={styles.workspace}>

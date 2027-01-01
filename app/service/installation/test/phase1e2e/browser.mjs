@@ -76,6 +76,11 @@ async function inspectDelivery(region, response, expected) {
   return timeline;
 }
 
+async function openSection(page, id) {
+  const section = page.locator('[data-section="' + id + '"] > button[aria-expanded]:visible');
+  if (await section.getAttribute("aria-expanded") === "false") await section.click();
+}
+
 async function inspectProjectReceipt(target, timeline) {
   const item = timeline.deliveries[0];
   const { runId, inputDigest } = item.candidate;
@@ -84,6 +89,7 @@ async function inspectProjectReceipt(target, timeline) {
   await target.locator('select[name="project"]').selectOption(timeline.projectId);
   // The receipt check runs at 360px, where product actions live in the drawer.
   await target.getByRole("button", { name: /打开产品导航|Open product navigation/ }).click();
+  await openSection(target, "workflows");
   await target.locator('[data-action="project-changes"]').click();
   const project = target.locator(`[data-project-changes="${timeline.projectId}"]`);
   await project.locator('[data-search-toggle="flow-search"]').click();
@@ -258,6 +264,7 @@ async function checkoutRequirement(action, candidates, phase) {
     await page.locator('input[name="requirement-reason"]').fill(reason);
     await page.locator('button[data-confirm="' + name + '"]').click();
   }, state, version);
+  await openSection(page, "requirements");
   await press("requirements");
   if (action === "SAVE") {
     await press("new-requirement");
@@ -464,6 +471,7 @@ async function inspectVerificationStream(target, project, runId) {
 // Check each frozen candidate in the same browser that observed the deployment.
 // Validate the actual saved bytes, not the success notification or a fresh export.
 async function inspectPublishedInventories(target, projectId, candidates) {
+  await openSection(target, "workflows");
   await target.locator('[data-action="project-changes"]').click();
   const project = target.locator(`[data-project-changes="${projectId}"]`);
   await project.locator('[data-search-toggle="flow-search"]').click();
@@ -592,6 +600,7 @@ async function jointRelease(action, phase) {
     await page.locator('[data-review-status="READY"]').waitFor();
     assert.equal(await page.locator("details[data-pipeline-id]").count(), task.flow.candidates.length);
   }
+  if (!task) await openSection(page, "workflows");
   const [response] = await Promise.all([observed("GET"), press(task ? "review-compose" : "compose")]);
   const states = { "compose-arm":"EMPTY", "compose-prepare":"ARMED", "compose-plan":"ARMED", "compose-start":"ARMED", "compose-approve":"WAITING_APPROVAL",
     "compose-release":"APPROVED", "compose-verify":"SUCCEEDED", "compose-accept":"SUCCEEDED" };
@@ -781,6 +790,7 @@ async function jointRelease(action, phase) {
     const [current] = await Promise.all([observed("GET"), (async () => {
       await press("back");
       await press("back");
+      await openSection(page, "workflows");
       await press("compose");
     })()]);
     const completed = await accept(current, "SUCCEEDED");
@@ -904,6 +914,7 @@ async function openDeliveryProduct(target) {
     await desk.locator('[data-work-release="phase1-project"]').waitFor();
     assert.equal(await desk.locator('[data-work-review="phase1-project"]').count(), 0);
   }
+  await openSection(target, "projects");
   await target.locator('button[data-action="projects"]').click();
   if (!["enroll", "create"].includes(process.env.MATRIX_CONSOLE_ACTION)) await enterDeliveryProject(target);
 }
@@ -1688,9 +1699,11 @@ try {
           await button(/恢复执行器|Resume executor/).waitFor();
           phase("workspace-views");
           const tabs = page.getByRole("navigation", { name: /DevOps 导航|DevOps navigation/ });
-          await tabs.getByRole("button", { name: /^发布环境$|^Environments$/ }).click();
+          await openSection(page, "environments");
+          await tabs.locator('[data-destination="environments"]').click();
           await page.getByText("phase1-deployment / web", { exact:true }).waitFor();
-          await tabs.getByRole("button", { name: /^流水线$|^Pipelines$/ }).click();
+          await openSection(page, "pipelines");
+          await tabs.locator('[data-destination="pipelines"]').click();
           await workspace.locator('button[data-pipeline-row="phase1-pipeline"]').getByText("phase1-pipeline", { exact: true }).click();
           await button(/恢复执行器|Resume executor/).waitFor();
           report.execution.workspaceViews = true;

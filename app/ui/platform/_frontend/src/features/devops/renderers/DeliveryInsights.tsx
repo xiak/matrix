@@ -20,6 +20,7 @@ import history from "./CheckMetrics.module.css";
 import styles from "./DeliveryInsights.module.css";
 
 type Props = {
+  entry?: "risks" | "register" | "overview";
   routes: DeliveryRoutes; tenant: string; credential: string; subjectId?: string; project: ResourceChoice;
   inbox?: ReturnType<typeof useRiskInbox>; target?: RiskTarget;
   backLabel: string; onBack(): void; onExpired(): void;
@@ -45,7 +46,7 @@ export default function DeliveryInsights(props: Props) {
   const m = useTranslations("CheckMetrics");
   const r = useTranslations("DeliveryRisks");
   const [target, focusRisk] = useState(props.target);
-  const [tab, switchTo] = useState<"overview" | "risks" | "register">(props.target ? "risks" : "overview");
+  const [tab, switchTo] = useState<"overview" | "risks" | "register">(props.target ? "risks" : props.entry ?? "overview");
   const risks = tab === "risks", register = tab === "register";
   const fromRegister = !!target && "evidenceDigest" in target.item;
   const team = useTranslations("RiskRegister");

@@ -144,6 +144,7 @@
 .stage:hover .node, .stage[aria-pressed="true"] .node { border-color: var(--xiak-color-accent-text); }
 .stage[aria-pressed="true"] .node { color: var(--xiak-color-accent-text); background: var(--xiak-color-bg-item-selected); }
 .reason, .inspect p, .restore p { margin: 0; color: var(--xiak-color-text-muted); }
+.project [data-artifact-run], .project [data-log-run], .project [data-pipeline-run] { overflow-wrap: anywhere; min-width: 0; }
 .reason { width: 100%; padding: .5rem .65rem; background: var(--xiak-color-bg-control); font-size: var(--xiak-font-size-small); }
 .inspect { border-top: var(--xiak-border-subtle); padding-top: .8rem; }
 .inspect, .restore { display: grid; width: 100%; gap: .625rem; grid-template-columns: minmax(0, 1fr); }

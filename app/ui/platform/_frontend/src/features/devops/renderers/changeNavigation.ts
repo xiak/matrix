@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import { pipelineID, stages, states, validCursor, validSearch, type ChangeFilters } from "../repositories/delivery";
 
+export function changePage(tab?: string) {
+  return (["project-changes", "pipeline-runs", "quality", "logs", "artifacts", "security"] as const).find(id => id === tab);
+}
 export type ChangeSelection = { pipelineId: string; runId: string; stage?: typeof stages[number] };
 export type ChangeLocation = {
   project: string; mode: "changes" | "pipeline"; filters: ChangeFilters;
@@ -49,7 +52,7 @@ function readEntry(owner: string | undefined, pages?: ReadonlySet<string>): Entr
   const value: Position | undefined = owner && saved?.owner === owner ? saved.position : undefined;
   if (value && tabOf(value) === tab && (!value.tab || pages.has(value.tab)) &&
       (!value.project || typeof value.project === "string" && pipelineID.test(value.project))) {
-    return { position: value, location: value.tab === "project-changes" ? location : undefined };
+    return { position: value, location: changePage(value.tab) && value.project === location?.project ? location : undefined };
   }
   return { position: { tab } };
 }
@@ -95,8 +98,8 @@ export function useChangeNavigation(owner: string | undefined, pages: ReadonlySe
     setEntry({ position, location });
   }, [owner, pages, workspace]);
   const visit = useCallback<Visit>((next, push = false) => {
-    write(next ? { project: next.project, tab: next.mode === "changes" ? "project-changes" : undefined,
+    write(next ? { project: next.project, tab: next.mode === "changes" ? changePage(entry.position.tab) ?? "project-changes" : undefined,
       home: entry.position.home } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
-  }, [entry.position.home, entry.position.project, write]);
+  }, [entry.position.home, entry.position.project, entry.position.tab, write]);
   return { ...entry, visit, write };
 }

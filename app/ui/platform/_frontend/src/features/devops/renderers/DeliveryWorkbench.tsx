@@ -400,7 +400,7 @@ function Rollback({ handoff, target, online, confirm }: {
 }
 
 // Log reads have their own permission and lifetime. Unmount on run or identity change.
-function RunLog({ flow, readLog, onExpired }: Pick<Props, "readLog" | "onExpired"> & { flow: ChangeFlow }) {
+export function RunLog({ flow, readLog, onExpired }: Pick<Props, "readLog" | "onExpired"> & { flow: ChangeFlow }) {
   const t = useTranslations("PipelineConsole");
   const [page, setPage] = useState<Awaited<ReturnType<typeof readLog.page>>>();
   const [following, follow] = useState(false);

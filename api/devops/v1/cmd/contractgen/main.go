@@ -286,6 +286,9 @@ func buildPaths() object {
 			"get":  deliveryOperation("listRiskSubscriptions", "Read my project risk subscriptions", "", "RiskSubscriptions"),
 			"post": deliveryOperation("changeRiskSubscriptions", "Subscribe to one project or retire one of my subscriptions", "RiskSubscriptionChange", "RiskSubscriptions"),
 		},
+		"/v1/projects/{projectId}/workspace": object{
+			"get": deliveryOperation("getProjectWorkspace", "Inspect the current user's project responsibilities", "", "ProjectWorkspace"),
+		},
 		"/v1/projects/{projectId}/risk-register": object{
 			"get": deliveryOperation("getRiskRegister", "List outstanding project risks and their current owners", "", "RiskRegister"),
 		},
@@ -1044,6 +1047,10 @@ func deliveryOperation(name, summary, input, output string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "413", "415", "500", "503")
 	responses["200"] = response("Authorized delivery state.", output, nil)
 	params := []any{openapi31.PathIDParameter("pipelineId")}
+	if output == "ProjectWorkspace" {
+		params = []any{openapi31.PathIDParameter("projectId")}
+		responses["404"] = openapi31.ProblemResponses("404")["404"]
+	}
 	if output == "RiskSubscriptions" {
 		params = []any{}
 	}
@@ -2187,6 +2194,7 @@ func deliverySchemas(s object) {
 	s["RiskSubscriptionChange"].(object)["oneOf"] = []any{object{"required": []string{"subscribe"}}, object{"required": []string{"unsubscribe"}}}
 	closed("RiskReceipt", object{"reminderId": digest})
 	closed("RiskReminder", object{"reminderId": digest, "task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY", "INTERVENE"), "since": stamp, "dueAt": stamp, "urgency": enum("NORMAL", "DUE_SOON", "OVERDUE"), "version": object{"type": "integer", "minimum": 0, "maximum": 127}, "read": object{"type": "boolean"}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk"), "evidenceWindow": ref("CheckWindow")}, "evidenceWindow")
+	closed("ProjectWorkspace", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "actions": object{"type": "array", "uniqueItems": true, "maxItems": 15, "items": enum("devops.requirement.read", "devops.requirement.edit", "devops.requirement.review", "devops.requirement.accept", "devops.integration.test", "devops.release.edit", "devops.release.activate", "devops.release.start", "devops.release.review", "devops.release.execute", "devops.release.rollback", "devops.distribution.read", "devops.risk.read", "devops.risk.handle", "devops.risk.review")}})
 	closed("RiskRegisterEntry", object{"task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"), "owner": id, "since": stamp, "dueAt": stamp, "urgency": enum("NORMAL", "DUE_SOON", "OVERDUE"), "version": object{"type": "integer", "minimum": 0, "maximum": 128}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk"), "evidenceWindow": ref("CheckWindow"), "evidenceDigest": digest}, "owner", "evidenceWindow")
 	closed("RiskRegister", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskRegisterEntry", 0, 1024), "priorIncomplete": b}, "priorIncomplete")
 	closed("RiskInbox", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskReminder", 0, 1024), "priorIncomplete": b}, "priorIncomplete")
