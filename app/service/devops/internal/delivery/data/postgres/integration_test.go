@@ -3316,6 +3316,38 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					}
 					notice(me, "", "HANDLE", false)
 					notice(other, "", "", false)
+					t.Run("only expiry renews a read duty and notifies a different reviewer", func(t *testing.T) {
+						original := later.Store
+						defer func() { later.Store = original }()
+						clock := func(offset time.Duration) {
+							later.Store = historyClock{ledger.Store, v.ObservedAt.Add(offset)}
+						}
+						before := notice(me, "", "HANDLE", false)
+						notice(me, before, "HANDLE", true)
+						clock(4*time.Hour - time.Microsecond)
+						if before != notice(me, "", "HANDLE", true) {
+							t.Fatal("warning lost read state")
+						}
+						notice(other, "", "", false)
+						clock(4 * time.Hour)
+						if _, e := inbox(me, before); !errors.Is(e, mainline.ErrStale) {
+							t.Fatal("old click silenced escalation", e)
+						}
+						lateID := notice(me, "", "HANDLE", false)
+						intervention := notice(other, "", "INTERVENE", false)
+						notice("user-reader", "", "INTERVENE", false)
+						if lateID == before || lateID == intervention {
+							t.Fatal("receipt collision")
+						}
+						notice(other, intervention, "INTERVENE", true)
+						notice(me, lateID, "HANDLE", true)
+						clock(5 * time.Hour)
+						notice(other, "", "INTERVENE", true)
+						notice(me, "", "HANDLE", true)
+						if got, e := follow(other, 0, "", ""); e != nil || got.Owner != me || len(got.Events) != 1 || len(got.Actions) != 1 || got.Actions[0] != "REASSIGN" {
+							t.Fatal("alert changed assignment", got, e)
+						}
+					})
 					if v, e := follow(other, 0, "CLAIM", "another"); !errors.Is(e, mainline.ErrStale) || len(v.Events) != 0 {
 						t.Fatal("overrode owner", e)
 					}

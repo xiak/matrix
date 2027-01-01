@@ -2933,7 +2933,15 @@ const claimGrant = { status: "ACTIVE", workloadId, bindingId };
 const receiptGrant = { ...claimGrant, bindingId: "wrb-" + "8".repeat(64) };
 const activeClaim = { ...claimPlan, ...claimGrant };
 const activeReceipt = { ...receiptPlan, ...receiptGrant };
-const openVerification = () => fireEvent.click(document.querySelector("[data-action=pool-verification]")!);
+async function openVerification() {
+  // The pool form is usable before its lazy delegation controls have mounted.
+  const button = await waitFor(() => {
+    const control = document.querySelector<HTMLButtonElement>("[data-action=pool-verification]");
+    expect(control).toBeTruthy();
+    return control!;
+  });
+  fireEvent.click(button);
+}
 const mrRow = (purpose: Purpose) => document.querySelector<HTMLElement>(`[data-pool-purpose=${purpose}]`)!;
 const mrButton = (purpose: Purpose, action: string, kind = "action") =>
   mrRow(purpose).querySelector<HTMLButtonElement>(`button[data-pool-${kind}=${action}]`)!;
@@ -2949,7 +2957,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     render(view("tenant", false, routes));
     const f = await managePool(shared, claimPlan, receiptPlan, claimGrant, activeClaim, receiptGrant, activeReceipt,
       { ...claimGrant, status: "REVOKED" }, claimPlan, { ...receiptGrant, status: "REVOKED" }, receiptPlan);
-    openVerification();
+    await openVerification();
     await waitGrant("claim", "UNBOUND");
     await waitGrant("receipt", "UNBOUND");
     const dialog = screen.getByRole("dialog");
@@ -3002,7 +3010,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
 it("permits MR revocation but never a new grant after sales close", async () => {
   render(view("tenant", true));
   const f = await managePool(shared, activeClaim, receiptPlan, { ...claimGrant, status: "REVOKED" }, claimPlan);
-  openVerification();
+  await openVerification();
   await waitGrant("receipt", "UNBOUND");
   expect(mrButton("receipt", "BIND").disabled).toBe(true);
   confirmGrant("claim", "REVOKE");
@@ -3015,7 +3023,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
   render(view());
   const f = await managePool(shared, claimPlan, receiptPlan, 503, receiptGrant, activeReceipt, claimPlan, activeReceipt,
     claimGrant, activeClaim, { ...claimGrant, status: "REVOKED" }, claimPlan, claimGrant, activeClaim);
-  openVerification();
+  await openVerification();
   await waitGrant("claim", "UNBOUND");
   confirmGrant("claim", "BIND");
   await within(mrRow("claim")).findByRole("alert");
@@ -3023,7 +3031,7 @@ it("keeps a lost claim intent independent of a receipt grant, across dismissal a
   confirmGrant("receipt", "BIND");
   await waitGrant("receipt", "ACTIVE");
   fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
-  openVerification();
+  await openVerification();
   await waitGrant("claim", "UNBOUND");
   expect(mrRow("claim").textContent).toContain("沿用原请求编号");
   confirmGrant("claim", "BIND");
@@ -3045,7 +3053,7 @@ it("rejects a different purpose, template, workload or binding and discards auth
     { ...claimPlan, observedAt }, { ...claimPlan, poolId: "elsewhere" }, { ...claimPlan, bindingId }];
   const f = await managePool(shared, invalid[0]!, activeReceipt, ...invalid.slice(1), claimPlan,
     claimGrant, { ...activeClaim, bindingId: "wrb-" + "f".repeat(64) }, activeClaim, 409, activeClaim, 403, 401);
-  openVerification();
+  await openVerification();
   for (const i of invalid.keys()) {
     if (i) fireEvent.click(mrButton("claim", "REFRESH"));
     await within(mrRow("claim")).findByRole("alert");
@@ -3078,7 +3086,7 @@ it("requires the same workload and separate MR bindings, including after a refre
   render(view());
   const f = await managePool(shared, activeClaim, { ...activeReceipt, workloadId: "pool-" + "a".repeat(64) },
     activeClaim, activeReceipt, { ...activeReceipt, bindingId });
-  openVerification();
+  await openVerification();
   const dialog = screen.getByRole("dialog");
   await within(dialog).findByRole("alert");
   expect(dialog.querySelector("[data-pool-status]")).toBeNull();
@@ -3095,7 +3103,7 @@ it("never treats an observer receipt or an unsupported receipt template as a ver
   render(view());
   const f = await managePool(shared, activeClaim, { ...receiptPlan, template: { ...receiptPlan.template, version: 16 } },
     receiptPlan, { ...verified, bindingId: receiptGrant.bindingId }, activeReceipt, 503);
-  openVerification();
+  await openVerification();
   await within(mrRow("receipt")).findByRole("alert");
   expect(mrButton("receipt", "BIND")).toBeNull();
   fireEvent.click(mrButton("receipt", "REFRESH"));
@@ -3117,7 +3125,7 @@ it("clears the visible MR grant and cancels outstanding reads on tenant change",
   const f = await managePool(shared, activeClaim);
   let finish!: (response: Response) => void;
   f.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
-  openVerification();
+  await openVerification();
   await waitGrant("claim", "ACTIVE");
   const signal = f.mock.calls[3]![1].signal;
   app.rerender(view("other"));
@@ -8434,7 +8442,8 @@ it("drops late evidence after changing runs and clears the list when project rea
 function inboxSample(): RiskInbox {
   return { scope: archive.scope, viewerId: "reviewer", projectId: "sales", window: week, observedAt: late(56), items: [
     { reminderId: digest, pipelineId: "orders", repositoryBindingId: archiveRow.repositoryBindingId, read: false,
-      task: "VERIFY", version: 2, risk: { kind: "DELIVERY_FAILURE", stepVersion: 5, runIds: [runId], state: "CLEARED" } }
+      task: "VERIFY", version: 2, since: late(1), dueAt: late(1).replace("T01:", "T02:"), urgency: "NORMAL",
+      risk: { kind: "DELIVERY_FAILURE", stepVersion: 5, runIds: [runId], state: "CLEARED" } }
   ] };
 }
 
@@ -8603,6 +8612,71 @@ it("keeps current tasks visible on a peer project failure and requires refresh a
   inboxAction("refresh-inbox");
   await waitFor(() => expect(insightSelectors("[data-risk-project=sales]")).toBeTruthy());
   expect(api.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
+it("checks the server's exact warning and overdue instants and only accepts an expired intervention", () => {
+  const sample = inboxSample();
+  const validate = (patch: Partial<RiskInbox["items"][number]>, observedAt = late(56)) =>
+    validateInbox({ ...sample, observedAt, items: [{ ...sample.items[0]!, ...patch }] }, "tenant", "reviewer", "sales", week);
+  const since = "2026-12-21T00:02:05.000056Z";
+  const before = { since, dueAt: late(56), urgency: "DUE_SOON" } as const;
+  expect(validate(before, late(55)).items).toHaveLength(1);
+  expect(validate(before, "2026-12-21T00:52:05.000056Z").items).toHaveLength(1);
+  expect(() => validate(before, "2026-12-21T00:52:05.000055Z")).toThrow();
+  expect(() => validate(before)).toThrow();
+  expect(validate({ ...before, urgency: "OVERDUE" }).items).toHaveLength(1);
+  expect(() => validate({ since: late(57), dueAt: late(57).replace("T01:", "T02:") })).toThrow();
+  expect(() => validate({ dueAt: "2026-02-31T00:00:00Z" })).toThrow();
+  expect(() => validate({ dueAt: late(2).replace("T01:", "T02:") })).toThrow();
+  const handoff = { task: "INTERVENE", since: "2026-12-20T21:02:05.000056Z", dueAt: late(56), urgency: "OVERDUE" } as const;
+  expect(validate(handoff).items).toHaveLength(1);
+  expect(() => validate({ ...handoff, urgency: "DUE_SOON" }, late(55))).toThrow();
+  expect(() => validate({ ...handoff, version: 0 })).toThrow();
+});
+
+it("puts overdue ahead of unread, keeps the project and combines the two filters", async () => {
+  const visit = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("risk-subscriptions")) return Response.json(subscriptionList(["sales", "tools"]));
+    if (url.includes("/sales/")) return alertResponse(url, "sales");
+    const body = await alertResponse(url, "tools", true).json();
+    return Response.json({ ...body, items: [{ ...body.items[0], since: "2026-12-20T21:02:05Z", dueAt: late(0),
+      urgency: "OVERDUE", task: "INTERVENE", version: 1 }] });
+  }));
+  render(<LocaleProvider><AlertDesk visit={visit} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-risk-inbox=ready]")).toBeTruthy());
+  const first = insightSelectors("[data-reminder]");
+  expect(first.getAttribute("data-urgency")).toBe("OVERDUE");
+  expect(first.getAttribute("data-risk-project")).toBe("tools");
+  expect(first.querySelector("time")?.dateTime).toBe(late(0));
+  inboxAction("overdue-risks");
+  expect(document.querySelectorAll("[data-reminder]")).toHaveLength(1);
+  inboxAction("unread-risks");
+  expect(insightSelectors("[data-reminder]")).toBeNull();
+  inboxAction("unread-risks");
+  inboxAction("visit-risk");
+  expect(visit).toHaveBeenCalledWith(expect.objectContaining({ project: "tools", item: expect.objectContaining({ task: "INTERVENE" }) }));
+  fireEvent.change(insightSelectors("[name=risk-project]"), { target: { value: "1" } });
+  expect(insightSelectors("[data-reminder]")).toBeNull();
+  inboxAction("overdue-risks");
+  expect(insightSelectors("[data-risk-project=sales]")).toBeTruthy();
+});
+
+it.each([false, true])("rechecks the owner and version before offering intervention (changed %s)", async changed => {
+  const { ready, view } = riskSnapshot();
+  const since = view.events[0]!.recordedAt;
+  const dueAt = new Date(Date.parse(since) + 4 * 3600000).toISOString().slice(0, 19) + since.slice(19);
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] }))
+    .mockResolvedValueOnce(Response.json({ ...view, observedAt: dueAt,
+      ...(!changed && { events: view.events.slice(0, 1), state: "OWNED", actions: ["REASSIGN"] }) }));
+  vi.stubGlobal("fetch", request);
+  render(<LocaleProvider><DeliveryInsights project={{ id: "sales", name: "sales" }} subjectId="reviewer"
+    target={{ project: "sales", item: { ...inboxSample().items[0]!, since, dueAt, version: 1, urgency: "OVERDUE", task: "INTERVENE" }, period: week }}
+    tenant="tenant" credential="browser" routes={installedRoutes} backLabel="Back" onBack={vi.fn()} onExpired={expire} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-risk-follow]")).toBeTruthy());
+  if (changed) expect(insightSelectors("[data-risk-action]")).toBeNull();
+  else expect(insightSelectors("[data-risk-action=REASSIGN]").hasAttribute("disabled")).toBe(true);
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("opens the exact cleared alert and reloads its authorized disposition from a personal task", async () => {

@@ -9,6 +9,7 @@ import type { DeliveryRoutes } from "../repositories/delivery";
 import type { CheckWindow } from "../repositories/checkMetrics";
 import { maxRiskProjects, riskInbox, riskSubscriptions, type RiskInbox, type RiskReminder, type SubscriptionEdit } from "../repositories/riskFollowUp";
 import type { ResourceChoice } from "../repositories/provisioning";
+import { UtcTimestamp } from "./DirectoryTable";
 import { useProjectRead, type ProjectReadResult } from "./useProjectRead";
 import styles from "./DeliveryInsights.module.css";
 
@@ -126,6 +127,7 @@ export function RiskAlerts({ inbox, current, visit }: {
   const [collapsed, fold] = useState(false);
   const [unreadOnly, filter] = useState(false);
   const [selection, choose] = useState(0);
+  const [overdueOnly, showOverdue] = useState(false);
   const { change, ready, busy, error, mark, refresh } = inbox;
   if (!inbox.available) return null;
   if (!ready) return error || current ? <div className={styles.subscribe} data-subscriptions={error ?? "loading"}>
@@ -145,9 +147,12 @@ export function RiskAlerts({ inbox, current, visit }: {
   const label = ({ project, number }: Inbox["groups"][number]) => !project ? t("hidden", { number }) :
     choices.some(g => g.project?.name === project.name && g.number !== number) ? project.name + " · " + project.id : project.name;
   const rows = groups.flatMap(g => g.queue?.data?.items.map(item => ({ ...g, item })) ?? [])
-    .sort((a, b) => Number(a.item.read) - Number(b.item.read) || priority[a.item.task] - priority[b.item.task]);
+    .sort((a, b) => urgency[a.item.urgency] - urgency[b.item.urgency] ||
+      Number(a.item.read) - Number(b.item.read) || Date.parse(a.item.dueAt) - Date.parse(b.item.dueAt) ||
+      priority[a.item.task] - priority[b.item.task]);
   const unread = rows.filter(row => !row.item.read).length;
-  const visible = unreadOnly ? rows.filter(row => !row.item.read) : rows;
+  const overdue = rows.filter(row => row.item.urgency === "OVERDUE").length;
+  const visible = rows.filter(({ item }) => (!unreadOnly || !item.read) && (!overdueOnly || item.urgency === "OVERDUE"));
   const failures = groups.filter(g => g.queue?.error).length;
   const loading = groups.some(g => !g.queue);
   const state = loading ? "loading" : failures ? groups.length > 1 ? "partial" : groups[0]!.queue?.error : "ready";
@@ -168,7 +173,9 @@ export function RiskAlerts({ inbox, current, visit }: {
         data-subscription-status={state}>{label(selected)}</bdi>}
       <span role="status">{loading ? t("loading") : selected?.queue?.error ? t(selected.queue.error) :
         failures ? t("partial", { count: failures, total: groups.length, unread }) : t("summary", { count: rows.length, unread })}</span>
-      {!!rows.length && !collapsed && <Button variant="ghost" size="small" data-action="unread-risks"
+      {!collapsed && (!!overdue || overdueOnly) && <Button variant="ghost" size="small" data-action="overdue-risks"
+        aria-pressed={overdueOnly} onClick={() => showOverdue(!overdueOnly)}>{t("overdueFilter", { count: overdue })}</Button>}
+      {(!!rows.length || unreadOnly) && !collapsed && <Button variant="ghost" size="small" data-action="unread-risks"
         aria-pressed={unreadOnly} onClick={() => filter(!unreadOnly)}>{t("unread")}</Button>}
       {selected && !collapsed && <Button size="small" variant="ghost" data-action="unwatch-risks"
         aria-label={t("stopFor", { project: label(selected) })} onClick={() => {
@@ -184,13 +191,18 @@ export function RiskAlerts({ inbox, current, visit }: {
           if (!project || !queue?.data) return null;
           const period = queue.data.window;
           const title = project.name + " · " + project.id;
-          return <div key={number + item.reminderId} data-reminder={item.task} data-read={String(item.read)} data-risk-project={project.id}>
+          return <div key={number + item.reminderId} data-reminder={item.task} data-urgency={item.urgency} data-read={String(item.read)} data-risk-project={project.id}>
             <Button variant="ghost" data-action="visit-risk" onClick={() => visit({ project: project.id, item, period })}>
               <Badge status={item.read ? "neutral" : item.task === "RETURNED" ? "danger" : "info"}>{t(item.task)}</Badge>
               {groups.length > 1 && <bdi title={title}>{label(group)}</bdi>}
               <span>{r(item.risk.kind)} · {r(item.risk.state)}</span>
               <bdi title={item.risk.runIds[0]}>{item.pipelineId} · {item.repositoryBindingId} · …{item.risk.runIds[0]!.slice(-8)}
                 {item.risk.stepVersion && " · v" + item.risk.stepVersion}</bdi>
+              <span className={styles.deadline}>
+                {item.urgency === "NORMAL" ? t("NORMAL") :
+                  <Badge status={item.urgency === "OVERDUE" ? "danger" : "warning"}>{t(item.urgency)}</Badge>}
+                <UtcTimestamp value={item.dueAt} precision="minute" />
+              </span>
               <ChevronRight aria-hidden />
             </Button>
             {item.read ? <span>{t("read")}</span> : <Button variant="ghost" size="small" data-action="read-risk"
@@ -199,14 +211,22 @@ export function RiskAlerts({ inbox, current, visit }: {
               onClick={() => mark(number, item.reminderId)}><Check aria-hidden />{t("mark")}</Button>}
           </div>;
         })}
-        {unreadOnly && !visible.length && rows.length > 0 && !loading && !failures && <span role="status">{t("caughtUp")}</span>}
+        {(unreadOnly || overdueOnly) && !visible.length && !loading && !failures &&
+          <span role="status">{t(overdueOnly ? unreadOnly ? "noUnreadOverdue" : "noOverdue" : "caughtUp")}</span>}
       </div>
-      <span className={styles.subscribe}>{t("interval")}</span>
+      <div className={styles.subscribe}><span>{t("interval")}</span>
+        <details className={styles.deadlinePolicy} data-risk-deadline-policy="">
+          <summary>{t("policy")}</summary>
+          <p>{t("windows")}</p>
+          <p>{t("expiry")}</p>
+        </details>
+      </div>
     </>}
   </section>;
 }
 
-const priority = { RETURNED: 0, HANDLE: 1, VERIFY: 2, REVIEW: 3, CLAIM: 4 };
+const urgency = { OVERDUE: 0, DUE_SOON: 1, NORMAL: 2 };
+const priority = { INTERVENE: 0, RETURNED: 0, HANDLE: 1, VERIFY: 2, REVIEW: 3, CLAIM: 4 };
 
 export function RiskNotice({ inbox }: { inbox: Inbox }) {
   const t = useTranslations("RiskInbox");
