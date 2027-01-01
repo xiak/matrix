@@ -11,6 +11,34 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
+// Select the head before filtering. A later verification or a newer window
+// must never resurrect a superseded assignment. Only read routing fields.
+func (t mainlineTx) OpenRiskOrigins(ctx context.Context, window domain.CheckWindow, limit int) ([]mainline.RiskOrigin, error) {
+	rows, err := t.tx.Query(ctx, `SELECT episode,version,document#>>'{risk,kind}',document->'window'
+ FROM (SELECT DISTINCT ON (episode) episode,version,action,document,recorded_at
+       FROM delivery.risk_follow_ups WHERE tenant_id=$1 AND project_id=$2
+       ORDER BY episode,version DESC) AS latest
+ WHERE action <> 'VERIFY' AND (document#>>'{window,from}')::timestamptz < $3
+ AND (document#>>'{window,until}')::timestamptz <= $4
+ ORDER BY recorded_at,episode LIMIT $5`, t.auth.TenantID, t.auth.Resource.ID, window.From, window.Until, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var origins []mainline.RiskOrigin
+	for rows.Next() {
+		var o mainline.RiskOrigin
+		if err := rows.Scan(&o.Episode, &o.Version, &o.Kind, &o.Window); err != nil {
+			return nil, err
+		}
+		if !o.Window.Valid() || o.Window.PipelineID != "" || !o.Window.From.Before(window.From) || o.Window.Until.After(window.Until) {
+			return nil, domain.ErrRiskConflict
+		}
+		origins = append(origins, o)
+	}
+	return origins, rows.Err()
+}
+
 func (t mainlineTx) RiskRecords(ctx context.Context, episodes []string) (map[string][]mainline.RiskRecord, error) {
 	rows, err := t.tx.Query(ctx, `SELECT episode, document, version, actor_id, action, key_digest, request_digest
  FROM delivery.risk_follow_ups WHERE tenant_id=$1 AND project_id=$2 AND episode=ANY($3) ORDER BY episode, version`,

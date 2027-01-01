@@ -154,6 +154,7 @@ export function RiskAlerts({ inbox, current, visit }: {
   const overdue = rows.filter(row => row.item.urgency === "OVERDUE").length;
   const visible = rows.filter(({ item }) => (!unreadOnly || !item.read) && (!overdueOnly || item.urgency === "OVERDUE"));
   const failures = groups.filter(g => g.queue?.error).length;
+  const incomplete = groups.some(g => g.queue?.data?.priorIncomplete);
   const loading = groups.some(g => !g.queue);
   const state = loading ? "loading" : failures ? groups.length > 1 ? "partial" : groups[0]!.queue?.error : "ready";
   return <section className={styles.inbox} data-risk-inbox={state} aria-label={t("title")}>
@@ -184,16 +185,18 @@ export function RiskAlerts({ inbox, current, visit }: {
         }}><BellOff aria-hidden />{t("stop")}</Button>}
       <RefreshButton data-action="refresh-inbox" label={t("refresh")} refreshing={busy} onClick={refresh} />
     </div>
+    {incomplete && <div className={styles.subscribe} role="status" data-risk-incomplete="">{t("priorIncomplete")}</div>}
     {!collapsed && <>
       <div className={styles.queue} data-scroll={visible.length > 4 || undefined}>
         {visible.map(group => {
           const { item, project, number, queue } = group;
           if (!project || !queue?.data) return null;
-          const period = queue.data.window;
+          const period = item.evidenceWindow ?? queue.data.window;
           const title = project.name + " · " + project.id;
-          return <div key={number + item.reminderId} data-reminder={item.task} data-urgency={item.urgency} data-read={String(item.read)} data-risk-project={project.id}>
+          return <div key={number + item.reminderId} data-reminder={item.task} data-prior={item.evidenceWindow && "true"} data-urgency={item.urgency} data-read={String(item.read)} data-risk-project={project.id}>
             <Button variant="ghost" data-action="visit-risk" onClick={() => visit({ project: project.id, item, period })}>
               <Badge status={item.read ? "neutral" : item.task === "RETURNED" ? "danger" : "info"}>{t(item.task)}</Badge>
+              {item.evidenceWindow && <Badge status="neutral">{t("prior")}</Badge>}
               {groups.length > 1 && <bdi title={title}>{label(group)}</bdi>}
               <span>{r(item.risk.kind)} · {r(item.risk.state)}</span>
               <bdi title={item.risk.runIds[0]}>{item.pipelineId} · {item.repositoryBindingId} · …{item.risk.runIds[0]!.slice(-8)}
@@ -211,7 +214,7 @@ export function RiskAlerts({ inbox, current, visit }: {
               onClick={() => mark(number, item.reminderId)}><Check aria-hidden />{t("mark")}</Button>}
           </div>;
         })}
-        {(unreadOnly || overdueOnly) && !visible.length && !loading && !failures &&
+        {(unreadOnly || overdueOnly) && !visible.length && !loading && !failures && !incomplete &&
           <span role="status">{t(overdueOnly ? unreadOnly ? "noUnreadOverdue" : "noOverdue" : "caughtUp")}</span>}
       </div>
       <div className={styles.subscribe}><span>{t("interval")}</span>
@@ -219,6 +222,7 @@ export function RiskAlerts({ inbox, current, visit }: {
           <summary>{t("policy")}</summary>
           <p>{t("windows")}</p>
           <p>{t("expiry")}</p>
+          <p>{t("priorHelp")}</p>
         </details>
       </div>
     </>}

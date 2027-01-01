@@ -3314,7 +3314,43 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					if _, e := inbox(me, id); !errors.Is(e, mainline.ErrStale) {
 						t.Fatal("accepted stale receipt", e)
 					}
-					notice(me, "", "HANDLE", false)
+					// Query a rolling window after the original checks have all aged out.
+					earlier := func(actor, readID string) (mainline.RiskInbox, error) {
+						a, p, permit := readerFor(actor)
+						from := full.Window.Until.Add(37 * 24 * time.Hour)
+						return later.RiskInbox(ctx, a, p, projectID, domain.CheckWindow{From: from, Until: from.Add(7 * 24 * time.Hour)}, readID, permit)
+					}
+					expectEarlier := func(actor, readID, task string, version int, read bool) mainline.RiskReminder {
+						t.Helper()
+						got, e := earlier(actor, readID)
+						if e != nil || got.PriorIncomplete || len(got.Items) != 1 {
+							t.Fatal("older open follow-up", got, e)
+						}
+						item := got.Items[0]
+						if item.EvidenceWindow == nil || *item.EvidenceWindow != full.Window || item.Risk.Episode() != signal.Episode() || item.Task != task || item.Version != version || item.Read != read {
+							t.Fatal("lost origin or personal state", item)
+						}
+						return item
+					}
+					duty := notice(me, "", "HANDLE", false)
+					origin := expectEarlier(me, "", "HANDLE", 1, false)
+					if origin.ID != duty || !origin.Since.Equal(v.ObservedAt) {
+						t.Fatal("window rollover restarted duty")
+					}
+					expectEarlier(me, duty, "HANDLE", 1, true)
+					notice(me, "", "HANDLE", true)
+					if otherView, e := earlier(other, ""); e != nil || len(otherView.Items) != 0 {
+						t.Fatal("foreign assignment", otherView, e)
+					}
+					if hidden, e := earlier("user-hidden", ""); e != nil || !hidden.PriorIncomplete || len(hidden.Items) != 0 {
+						t.Fatal("concealed origin", hidden, e)
+					}
+					if hidden, e := earlier("user-hidden", duty); !errors.Is(e, mainline.ErrStale) || len(hidden.Items) > 0 {
+						t.Fatal("concealed receipt", e)
+					}
+					if hidden, e := earlier("user-revoked", ""); !errors.Is(e, domain.ErrPublicationDenied) || len(hidden.Items) > 0 {
+						t.Fatal("revoked duties", e)
+					}
 					notice(other, "", "", false)
 					t.Run("only expiry renews a read duty and notifies a different reviewer", func(t *testing.T) {
 						original := later.Store
@@ -3322,7 +3358,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						clock := func(offset time.Duration) {
 							later.Store = historyClock{ledger.Store, v.ObservedAt.Add(offset)}
 						}
-						before := notice(me, "", "HANDLE", false)
+						before := notice(me, "", "HANDLE", true)
 						notice(me, before, "HANDLE", true)
 						clock(4*time.Hour - time.Microsecond)
 						if before != notice(me, "", "HANDLE", true) {
@@ -3339,6 +3375,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						if lateID == before || lateID == intervention {
 							t.Fatal("receipt collision")
 						}
+						expectEarlier(other, intervention, "INTERVENE", 1, true)
 						notice(other, intervention, "INTERVENE", true)
 						notice(me, lateID, "HANDLE", true)
 						clock(5 * time.Hour)
@@ -3368,6 +3405,10 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					}
 					notice(me, "", "", false)
 					notice(other, "", "REVIEW", false)
+					expectEarlier(other, "", "REVIEW", 2, false)
+					if stale, e := earlier(me, duty); !errors.Is(e, mainline.ErrStale) || len(stale.Items) != 0 {
+						t.Fatal("old duty after submission", e)
+					}
 					if _, e := follow(other, 2, "VERIFY", "c"); !errors.Is(e, domain.ErrPublicationDenied) {
 						t.Fatal("closed without recovery", e)
 					}
@@ -3378,6 +3419,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						t.Fatal("return", v, e)
 					}
 					notice(me, "", "RETURNED", false)
+					expectEarlier(me, "", "RETURNED", 3, false)
 					notice(other, "", "", false)
 					if v, e := follow("user-hidden", 0, "", ""); !errors.Is(e, mainline.ErrStale) || len(v.Events) != 0 {
 						t.Fatal("leaked hidden follow-up", e)
@@ -3386,6 +3428,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						t.Fatal("release stale assignment", e)
 					}
 					notice(me, "", "CLAIM", false)
+					expectEarlier(me, "", "CLAIM", 4, false)
 					if v, e := follow(other, 0, "", ""); e != nil || len(v.Events) != 4 || v.Events[1].Digest != s.Digest || v.Events[3].Actor != other {
 						t.Fatal("read back", v, e)
 					}

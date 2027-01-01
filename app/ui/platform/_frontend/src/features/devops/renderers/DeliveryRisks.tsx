@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { RefreshCw } from "lucide-react";
 import { Badge, Button, FormField, Spinner, TextArea } from "@ui/xiak";
 import { requestToken } from "@/infrastructure/http/jsonRequest";
-import { canIntervene, riskFollowUp, validRiskReason, type RiskAction, type RiskIntent } from "../repositories/riskFollowUp";
+import { currentDuty, riskFollowUp, validRiskReason, type RiskAction, type RiskIntent } from "../repositories/riskFollowUp";
 import { deliveryOutcome, type CheckHistory, type CheckSample, type DeliveryRisk, type HistoryItem } from "../repositories/checkMetrics";
 import { developmentTasks, taskForCheck } from "../repositories/developmentTasks";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -83,8 +83,9 @@ function FollowUp({ risk, session, selected }: { risk: DeliveryRisk; session: Pr
       onClick={() => start({ source: load, intent })}>{t("retry")}</Button>}
     <Button size="small" variant="secondary" onClick={reread}>{signalName("recheck")}</Button>
   </div>;
-  const intervention = selected && !intent && session.target?.item.task === "INTERVENE" ? session.target.item : undefined;
-  const actionable = !intervention || canIntervene(intervention, view);
+  const duty = selected && !intent ? session.target?.item : undefined;
+  const intervention = duty?.task === "INTERVENE" ? duty : undefined;
+  const actionable = !duty || (!intervention && !duty.evidenceWindow) || currentDuty(duty, view);
   return <section className={styles.follow} data-risk-follow={view.state} aria-label={t("open")}>
     <div className={styles.toolbar}>
       <strong>{t("open")}</strong>
@@ -93,9 +94,9 @@ function FollowUp({ risk, session, selected }: { risk: DeliveryRisk; session: Pr
       <Button size="small" variant="ghost" data-action="refresh-follow"
         onClick={() => { edit(""); start({ source: load }); }}><RefreshCw aria-hidden />{t("refresh")}</Button>
     </div>
-    {intervention && (actionable ? <p>{t("intervention")} <UtcTimestamp value={intervention.dueAt} /></p> :
+    {actionable ? intervention && <p>{t("intervention")} <UtcTimestamp value={intervention.dueAt} /></p> :
       <div className={styles.toolbar}><span role="status">{signalName("reminderChanged")}</span>
-        <Button variant="secondary" size="small" onClick={reread}>{signalName("recheck")}</Button></div>)}
+        <Button variant="secondary" size="small" onClick={reread}>{signalName("recheck")}</Button></div>}
     {intent && <span role="status">{t("saved", { version: intent.expectedVersion + 1 })}</span>}
     {view.events.length > 0 && <ol>{view.events.map(e => <li key={e.version} data-risk-event={e.action}>
       <div><strong>{t(`past.${e.action}`)}</strong><bdi>{e.actor}</bdi><UtcTimestamp value={e.recordedAt} />

@@ -9,6 +9,7 @@ import (
 )
 
 const MaxCheckSamples = 64
+const maxCheckSpan = 31 * 24 * time.Hour
 
 // A check belongs to exactly one adjacent admission window, even if the
 // last task completed later. Reporting never changes a run or its receipts.
@@ -21,7 +22,7 @@ type CheckWindow struct {
 func (w CheckWindow) Valid() bool {
 	return !w.From.IsZero() && w.From.Year() >= 1 && w.Until.Year() <= 9999 &&
 		w.From.Location() == time.UTC && w.Until.Location() == time.UTC &&
-		w.From.Nanosecond() == 0 && w.Until.Nanosecond() == 0 && w.Until.After(w.From) && w.Until.Sub(w.From) <= 31*24*time.Hour &&
+		w.From.Nanosecond() == 0 && w.Until.Nanosecond() == 0 && w.Until.After(w.From) && w.Until.Sub(w.From) <= maxCheckSpan &&
 		(w.PipelineID == "" || devops.ValidateID("pipelineId", string(w.PipelineID)) == nil)
 }
 

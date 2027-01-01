@@ -98,12 +98,13 @@ export function riskFollowUp(routes: DeliveryRoutes, credential: string, subject
 
 export type RiskReminder = {
   reminderId: string; task: "CLAIM" | "HANDLE" | "RETURNED" | "REVIEW" | "VERIFY" | "INTERVENE";
+  evidenceWindow?: CheckWindow;
   since: string; dueAt: string; urgency: "NORMAL" | "DUE_SOON" | "OVERDUE";
   version: number; read: boolean; pipelineId: string; repositoryBindingId: string; risk: DeliveryRisk;
 };
 export type RiskInbox = {
   scope: { tenantId: string }; viewerId: string; projectId: string; observedAt: string;
-  window: CheckWindow; items: RiskReminder[];
+  window: CheckWindow; items: RiskReminder[]; priorIncomplete?: boolean;
 };
 
 // Preserve sub-millisecond precision at both policy boundaries. UTC input
@@ -123,15 +124,29 @@ function validDeadline(item: RiskReminder, observedAt: string) {
   return item.urgency === urgency && (item.task !== "INTERVENE" || urgency === "OVERDUE");
 }
 
-export function canIntervene(item: RiskReminder, view: FollowUp) {
-  return item.task === "INTERVENE" && view.events.length === item.version && view.actions.includes("REASSIGN") &&
-    view.events.at(-1)?.recordedAt === item.since && validDeadline(item, view.observedAt);
+// Opening an older duty must still resolve to the same decision, actor and
+// evidence interval. A later reassignment requires a fresh selection.
+export function currentDuty(item: RiskReminder, view: FollowUp) {
+  const last = view.events.at(-1);
+  const action: Record<RiskReminder["task"], RiskAction> = {
+    HANDLE: "REPORT", RETURNED: "REPORT", CLAIM: "CLAIM", INTERVENE: "REASSIGN", REVIEW: "RETURN", VERIFY: "VERIFY"
+  };
+  if (!last || view.events.length !== item.version || !view.actions.includes(action[item.task]) ||
+    last.recordedAt !== item.since || !validDeadline(item, view.observedAt)) return false;
+  const source = item.evidenceWindow;
+  if (!source) return item.task === "INTERVENE";
+  const series = item.risk.kind === "SLOW_DELIVERY" || item.risk.kind === "CHECK_FAILURES";
+  return source.from === last.window.from && (series ? source.until >= last.window.until : source.until === last.window.until) &&
+    (item.task !== "RETURNED" || last.action === "RETURN") && (item.task !== "HANDLE" || last.action === "CLAIM");
 }
 
 export function validateInbox(body: RiskInbox, tenant: string, actor: string, project: string, period: CheckWindow, read?: string) {
   if (body.scope?.tenantId !== tenant || body.viewerId !== actor || body.projectId !== project || !isUTCInstant(body.observedAt) ||
     !validWindow(body.window) || body.window.pipelineId !== undefined || body.window.from !== period.from || body.window.until !== period.until ||
-    !Array.isArray(body.items) || body.items.length > 960) invalid();
+    body.priorIncomplete !== undefined && typeof body.priorIncomplete !== "boolean" ||
+    !Array.isArray(body.items) || body.items.length > 1024) invalid();
+  const earlier = new Set<string>();
+  let carried = 0;
   const seen = new Set<string>();
   const keys = new Set<string>();
   for (const item of body.items) {
@@ -149,12 +164,19 @@ export function validateInbox(body: RiskInbox, tenant: string, actor: string, pr
       !risk.runIds.every(id => typeof id === "string" && /^pipeline-run-[a-f0-9]{48}$/.test(id)) ||
       (single ? risk.runIds.length !== 1 || !Number.isInteger(risk.stepVersion) || risk.stepVersion! < 1 || risk.stepVersion! > 13
         : !["CHECK_FAILURES", "SLOW_DELIVERY"].includes(risk.kind) || risk.stepVersion !== undefined || risk.runIds.length < min)) invalid();
-    const key = [risk.kind, risk.runIds[0], risk.stepVersion].join("/");
+    const source = item.evidenceWindow;
+    if (source !== undefined) {
+      if (!source || !validWindow(source) || source.pipelineId !== undefined || source.from >= period.from ||
+        source.until > period.until || version === 0 || task === "CLAIM" && version < 2 || ++carried > 64) invalid();
+      earlier.add(source.from + "/" + source.until);
+      if (earlier.size > 8) invalid();
+    }
+    const key = [risk.kind, risk.runIds.slice(0, single ? 1 : min).join(","), risk.stepVersion].join("/");
     if (keys.has(key)) invalid();
     keys.add(key);
     seen.add(reminderId);
   }
-  if (read && !body.items.some(item => item.reminderId === read && item.read)) invalid();
+  if (body.items.length - carried > 960 || read && !body.items.some(item => item.reminderId === read && item.read)) invalid();
   return body;
 }
 

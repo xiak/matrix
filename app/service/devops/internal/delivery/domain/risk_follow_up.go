@@ -40,6 +40,34 @@ func (r DeliveryRisk) Episode() string {
 	return ContentDigest(raw)
 }
 
+// FollowUpWindow keeps the original left boundary. A delivery receipt follows
+// its run even when it arrives later. Consecutive checks and latency, however,
+// need subsequent runs to demonstrate recovery. Never drop their baseline.
+func FollowUpWindow(kind string, original, current CheckWindow) CheckWindow {
+	if kind == "CHECK_FAILURES" || kind == "SLOW_DELIVERY" {
+		original.Until = current.Until
+		if end := original.From.Add(maxCheckSpan); original.Until.After(end) {
+			original.Until = end
+		}
+	}
+	return original
+}
+
+// A rolling window can turn a suffix of one incident into a new pair of
+// failures. Do not offer a second initial claim for the same ordered trigger.
+func (r DeliveryRisk) CoversTrigger(other DeliveryRisk) bool {
+	n := other.triggerSize()
+	if r.Kind != other.Kind || r.StepVersion != other.StepVersion || n == 0 {
+		return false
+	}
+	for i := 0; i+n <= len(r.RunIDs); i++ {
+		if slices.Equal(r.RunIDs[i:i+n], other.RunIDs[:n]) {
+			return true
+		}
+	}
+	return false
+}
+
 type RiskCommand struct {
 	Expected *uint64 `json:"expectedVersion"`
 	Action   string  `json:"action"`
