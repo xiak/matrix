@@ -250,9 +250,27 @@
   padding: .375rem;
   gap: .25rem .625rem;
 }
+.deadlinePolicy summary { cursor: pointer; color: var(--xiak-color-accent-text); }
+.deadlinePolicy p { margin: .375rem 0 0; max-width: 62rem; line-height: 1.6; }
 .queue bdi { font-weight: 400; font-size: var(--xiak-font-size-small); overflow-wrap: anywhere; color: var(--xiak-color-text-muted); }
-.queue [data-action=visit-risk] > svg { margin-inline-start: auto; }
+.deadline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .125rem .375rem;
+  margin-inline-start: auto;
+  font-size: var(--xiak-font-size-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  color: var(--xiak-color-text-muted);
+}
+@container (max-width: 64rem) {
+  .deadline { flex-basis: 100%; margin-inline-start: 0; }
+}
 @container (max-width: 32rem) {
+  .subscribe [data-action=toggle-inbox] { order: -2; }
+  .subscribe [data-action=refresh-inbox] { order: -1; }
+  .subscribe [data-action=unwatch-risks] { margin-inline-start: auto; }
   .queue > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .125rem; }
   .queue [data-action=visit-risk] { padding-inline: 0; }
   .queue [data-action=visit-risk] > svg { display: none; }

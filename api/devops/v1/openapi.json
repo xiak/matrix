@@ -12717,6 +12717,9 @@
       "RiskReminder": {
         "additionalProperties": false,
         "properties": {
+          "dueAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
           },
@@ -12733,13 +12736,25 @@
           "risk": {
             "$ref": "#/components/schemas/DeliveryRisk"
           },
+          "since": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
           "task": {
             "enum": [
               "CLAIM",
               "HANDLE",
               "RETURNED",
               "REVIEW",
-              "VERIFY"
+              "VERIFY",
+              "INTERVENE"
+            ],
+            "type": "string"
+          },
+          "urgency": {
+            "enum": [
+              "NORMAL",
+              "DUE_SOON",
+              "OVERDUE"
             ],
             "type": "string"
           },
@@ -12750,12 +12765,15 @@
           }
         },
         "required": [
+          "dueAt",
           "pipelineId",
           "read",
           "reminderId",
           "repositoryBindingId",
           "risk",
+          "since",
           "task",
+          "urgency",
           "version"
         ],
         "type": "object"

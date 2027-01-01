@@ -46,6 +46,10 @@ type HistoryItem struct {
 	Delivery    *domain.DeliverySample `json:"delivery,omitempty"`
 }
 
+func (i HistoryItem) riskEvidence() domain.RiskEvidence {
+	return domain.RiskEvidence{ProjectID: i.ProjectID, Check: i.Check, CheckProcessedAt: i.ProcessedAt, Delivery: i.Delivery}
+}
+
 type HistoryPosition struct {
 	StartedAt time.Time         `json:"startedAt"`
 	RunID     devops.ResourceID `json:"runId"`
@@ -255,7 +259,7 @@ func (r *CheckHistory) reconcile(records []CheckRecord) error {
 		samples[i] = sample
 		item := HistoryItem{ProjectID: row.Run.ProjectID, EventID: h.EventID, Version: row.Run.Status.ResourceVersion, ReceivedAt: h.ReceivedAt.UTC(), ProcessedAt: h.ProcessedAt.UTC(), Check: sample, Delivery: deliveries[i]}
 		r.Items = append(r.Items, item)
-		evidence[i] = domain.RiskEvidence{ProjectID: item.ProjectID, Check: sample, Delivery: item.Delivery}
+		evidence[i] = item.riskEvidence()
 		fact := []any{item.ProjectID, item.EventID, item.Version, item.Check}
 		if d := item.Delivery; d != nil {
 			tracked = append(tracked, *d)

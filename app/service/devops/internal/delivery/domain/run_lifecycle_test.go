@@ -996,9 +996,18 @@ func lifecycleRun(t *testing.T) devopsv1.PipelineRun {
 func TestPersonalRiskResponsibilitiesAndReceiptIdentity(t *testing.T) {
 	risk := DeliveryRisk{Kind: "CHECK_FAILURES", State: riskActive, RunIDs: []devopsv1.ResourceID{"a", "b"}}
 	f := RiskFollowUp{State: "UNCLAIMED"}
+	at := domainTime()
+	samples := map[devopsv1.ResourceID]RiskEvidence{}
+	for _, id := range risk.RunIDs {
+		samples[id] = RiskEvidence{Check: CheckSample{RunID: id}, CheckProcessedAt: at}
+	}
 	expect := func(user string, h, v bool, want string) string {
 		t.Helper()
-		got, id := f.Reminder("tenant", "shop", user, risk, h, v)
+		duty, err := f.Reminder("tenant", "shop", user, risk, h, v, at, samples)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, id := duty.Task, duty.ID
 		if got != want || (want == "") != (id == "") {
 			t.Fatal(f.State, user, risk.State, got, want, id)
 		}
@@ -1008,15 +1017,15 @@ func TestPersonalRiskResponsibilitiesAndReceiptIdentity(t *testing.T) {
 	if expect("oncall", true, true, "CLAIM") != id || expect("second", true, false, "CLAIM") == id {
 		t.Fatal("wrong recipient")
 	}
-	_, tenant := f.Reminder("other", "shop", "oncall", risk, true, false)
-	_, project := f.Reminder("tenant", "other", "oncall", risk, true, false)
-	if id == tenant || id == project {
+	tenant, _ := f.Reminder("other", "shop", "oncall", risk, true, false, at, samples)
+	project, _ := f.Reminder("tenant", "other", "oncall", risk, true, false, at, samples)
+	if id == tenant.ID || id == project.ID {
 		t.Fatal("receipt crossed scope")
 	}
 	expect("observer", false, true, "")
 	risk.State = riskCleared
 	expect("oncall", true, false, "")
-	f = RiskFollowUp{State: "OWNED", Owner: "oncall", Events: []RiskEvent{{Action: "CLAIM"}}}
+	f = RiskFollowUp{State: "OWNED", Owner: "oncall", Events: []RiskEvent{{RecordedAt: at, Action: "CLAIM"}}}
 	expect("reviewer", true, true, "")
 	expect("oncall", false, true, "")
 	expect("oncall", true, false, "HANDLE")
@@ -1029,17 +1038,81 @@ func TestPersonalRiskResponsibilitiesAndReceiptIdentity(t *testing.T) {
 		t.Fatal("missing recovery notification")
 	}
 	f.State = "OWNED"
-	f.Events = append(f.Events, RiskEvent{Action: "RETURN"})
+	f.Events = append(f.Events, RiskEvent{RecordedAt: at, Action: "RETURN"})
 	first := expect("oncall", true, false, "RETURNED")
 	risk.RunIDs = append(risk.RunIDs, "c", "d")
 	second := expect("oncall", true, false, "RETURNED")
-	f.Events = append(f.Events, RiskEvent{Action: "REPORT"}, RiskEvent{Action: "RETURN"})
+	f.Events = append(f.Events, RiskEvent{RecordedAt: at, Action: "REPORT"}, RiskEvent{RecordedAt: at, Action: "RETURN"})
 	if second == first || expect("oncall", true, false, "RETURNED") == second {
 		t.Fatal("silenced new evidence or return")
 	}
 	f.State = "VERIFIED"
 	expect("oncall", true, true, "")
 	expect("reviewer", true, true, "")
+}
+
+func TestRiskDutyClocksAndEscalation(t *testing.T) {
+	start := domainTime()
+	ids := []devopsv1.ResourceID{"a", "b", "c", "d", "e", "recovery"}
+	samples := map[devopsv1.ResourceID]RiskEvidence{}
+	for i, id := range ids {
+		at := start.Add(time.Duration(i) * time.Minute)
+		samples[id] = RiskEvidence{Check: CheckSample{RunID: id}, CheckProcessedAt: at, Delivery: &DeliverySample{Steps: []DeliveryStep{{Version: 1, Phase: Deployed, ReceivedAt: at, ProcessedAt: at}}}}
+	}
+	f := RiskFollowUp{State: "UNCLAIMED"}
+	r := DeliveryRisk{Kind: "SLOW_DELIVERY", State: riskActive, RunIDs: ids}
+	// The last baseline receipt arrived after the two deviations.
+	rx := start.Add(6 * time.Minute)
+	samples["b"].Delivery.Steps[0].ProcessedAt = rx
+	samples["recovery"].Delivery.Steps[0].ProcessedAt = start.Add(7 * time.Minute)
+	check := func(actor, task, urgency string, at, since time.Time, budget time.Duration) string {
+		t.Helper()
+		duty, e := f.Reminder("tenant", "shop", actor, r, true, true, at, samples)
+		if e != nil || duty.Task != task || duty.Urgency != urgency || (task != "" && (duty.ID == "" || !duty.Since.Equal(since) || !duty.DueAt.Equal(since.Add(budget)))) {
+			t.Fatal(actor, duty, task, urgency, e)
+		}
+		return duty.ID
+	}
+	const claim = 30 * time.Minute
+	deadline := rx.Add(claim)
+	id := check("me", "CLAIM", "NORMAL", deadline.Add(-10*time.Minute-time.Nanosecond), rx, claim)
+	if id != check("me", "CLAIM", "DUE_SOON", deadline.Add(-10*time.Minute), rx, claim) || id != check("me", "CLAIM", "DUE_SOON", deadline.Add(-time.Nanosecond), rx, claim) {
+		t.Fatal("premature second reminder")
+	}
+	expired := check("me", "CLAIM", "OVERDUE", deadline, rx, claim)
+	if expired == id || expired != check("me", "CLAIM", "OVERDUE", deadline.Add(time.Hour), rx, claim) {
+		t.Fatal("overdue receipt must change exactly once")
+	}
+	delete(samples, "c")
+	if _, err := f.Reminder("tenant", "shop", "me", r, true, false, deadline, samples); !errors.Is(err, ErrRiskConflict) {
+		t.Fatal("incomplete trigger", err)
+	}
+	r = DeliveryRisk{Kind: "DELIVERY_FAILURE", State: riskActive, StepVersion: 1, RunIDs: ids[:1]}
+	samples["a"].Delivery.Steps[0].Phase = DeployFailed
+	samples["a"].Delivery.Steps[0].ProcessedAt = rx
+	check("me", "CLAIM", "NORMAL", rx, rx, claim)
+	r.Kind = "STALLED"
+	samples["a"].Delivery.Steps[0].Phase = Building
+	check("me", "CLAIM", "NORMAL", deadline, start.Add(deliverySilence), claim)
+	samples["a"].Delivery.Steps[0].ProcessedAt = deadline
+	check("me", "CLAIM", "NORMAL", deadline, deadline, claim)
+	f = RiskFollowUp{State: "OWNED", Owner: "me", Events: []RiskEvent{{Action: "CLAIM", RecordedAt: deadline}}}
+	end := deadline.Add(4 * time.Hour)
+	check("peer", "", "", end.Add(-time.Nanosecond), deadline, 0)
+	check("me", "HANDLE", "OVERDUE", end, deadline, 4*time.Hour)
+	check("peer", "INTERVENE", "OVERDUE", end, deadline, 4*time.Hour)
+	if got, err := f.Reminder("tenant", "shop", "peer", r, true, false, end, samples); err != nil || got.Task != "" {
+		t.Fatal("non-reviewer escalated", got, err)
+	}
+	f.State = "SUBMITTED"
+	f.Events = append(f.Events, RiskEvent{Action: "REPORT", RecordedAt: end})
+	check("peer", "REVIEW", "NORMAL", end, end, time.Hour)
+	r.State = riskCleared
+	check("peer", "VERIFY", "OVERDUE", end.Add(time.Hour), end, time.Hour)
+	f.State = "OWNED"
+	f.Events = append(f.Events, RiskEvent{Action: "RETURN", RecordedAt: end})
+	check("me", "RETURNED", "NORMAL", end, end, 4*time.Hour)
+	check("peer", "INTERVENE", "OVERDUE", end.Add(4*time.Hour), end, 4*time.Hour)
 }
 
 func TestRiskSubscriptionsKeepStablePersonalSlots(t *testing.T) {

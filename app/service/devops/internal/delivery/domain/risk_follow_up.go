@@ -11,7 +11,7 @@ import (
 
 // An episode keeps its identity as recovery evidence arrives. The initial
 // latency baseline is part of the trigger. A later failure has its own key.
-func (r DeliveryRisk) Episode() string {
+func (r DeliveryRisk) triggerSize() int {
 	n := 1
 	switch r.Kind {
 	case "CHECK_FAILURES":
@@ -20,12 +20,20 @@ func (r DeliveryRisk) Episode() string {
 		n = 5
 	case "STALLED", "DELIVERY_FAILURE":
 		if r.StepVersion == 0 || len(r.RunIDs) != 1 {
-			return ""
+			return 0
 		}
 	default:
-		return ""
+		return 0
 	}
 	if len(r.RunIDs) < n || n > 1 && r.StepVersion != 0 {
+		return 0
+	}
+	return n
+}
+
+func (r DeliveryRisk) Episode() string {
+	n := r.triggerSize()
+	if n == 0 {
 		return ""
 	}
 	raw, _ := json.Marshal([]any{"matrix.delivery-risk.v1", r.Kind, r.RunIDs[:n], r.StepVersion})
@@ -146,31 +154,118 @@ func (f RiskFollowUp) canObserve(r DeliveryRisk, at time.Time) bool {
 		(prev.Risk.State != riskCleared || r.State == riskCleared && n == len(r.RunIDs))
 }
 
-// Reminder is the next personal responsibility, independent of the read
-// receipt. Reassignment is an exceptional reviewer action, not a task for
-// every reviewer. A read receipt cannot silence a later return or regression.
-func (f RiskFollowUp) Reminder(tenant, project, actor string, risk DeliveryRisk, handle, review bool) (string, string) {
+// RiskDuty is a personal read model derived from the current, authorized
+// episode. Crossing a deadline changes no team decision.
+type RiskDuty struct {
+	ID      string    `json:"reminderId"`
+	Task    string    `json:"task"`
+	Since   time.Time `json:"since"`
+	DueAt   time.Time `json:"dueAt"`
+	Urgency string    `json:"urgency"`
+}
+
+// Start the first claim clock only when every triggering receipt is
+// available. Later evidence in the same episode cannot postpone it.
+func (r DeliveryRisk) firstAvailable(samples map[devops.ResourceID]RiskEvidence) (time.Time, error) {
+	var start time.Time
+	for _, id := range r.RunIDs[:r.triggerSize()] {
+		s, ok := samples[id]
+		if !ok || s.Check.RunID != id || s.CheckProcessedAt.IsZero() {
+			return time.Time{}, ErrRiskConflict
+		}
+		if s.CheckProcessedAt.After(start) {
+			start = s.CheckProcessedAt
+		}
+		if r.Kind == "CHECK_FAILURES" {
+			continue
+		}
+		if s.Delivery == nil {
+			return time.Time{}, ErrRiskConflict
+		}
+		found := false
+		for _, step := range s.Delivery.Steps {
+			if step.ProcessedAt.IsZero() || step.ProcessedAt.Before(step.ReceivedAt) {
+				return time.Time{}, ErrRiskConflict
+			}
+			if step.ProcessedAt.After(start) {
+				start = step.ProcessedAt
+			}
+			if r.Kind == "SLOW_DELIVERY" {
+				if step.Phase != Deployed {
+					continue
+				}
+			} else {
+				if step.Version != r.StepVersion {
+					continue
+				}
+				if r.Kind == "STALLED" {
+					if threshold := step.ReceivedAt.Add(deliverySilence); threshold.After(start) {
+						start = threshold
+					}
+				}
+			}
+			found = true
+			break
+		}
+		if !found {
+			return time.Time{}, ErrRiskConflict
+		}
+	}
+	return start, nil
+}
+
+// Reminder evaluates the current duty at the server observation time.
+// Reviewers can intervene in overdue ownership, but only the existing
+// REASSIGN command with fresh evidence and a reason can release the owner.
+func (f RiskFollowUp) Reminder(tenant, project, actor string, risk DeliveryRisk, handle, review bool, at time.Time, samples map[devops.ResourceID]RiskEvidence) (RiskDuty, error) {
 	actions := f.Actions(actor, risk, handle, review)
 	var task string
+	var budget time.Duration
 	switch {
 	case slices.Contains(actions, "REPORT"):
-		task = "HANDLE"
+		task, budget = "HANDLE", 4*time.Hour
 		if len(f.Events) > 0 && f.Events[len(f.Events)-1].Action == "RETURN" {
 			task = "RETURNED"
 		}
+	case slices.Contains(actions, "REASSIGN"):
+		task, budget = "INTERVENE", 4*time.Hour
 	case slices.Contains(actions, "VERIFY"):
-		task = "VERIFY"
+		task, budget = "VERIFY", time.Hour
 	case slices.Contains(actions, "RETURN"):
-		task = "REVIEW"
+		task, budget = "REVIEW", time.Hour
 	case risk.State != riskCleared && slices.Contains(actions, "CLAIM"):
-		task = "CLAIM"
+		task, budget = "CLAIM", 30*time.Minute
 	default:
-		return "", ""
+		return RiskDuty{}, nil
 	}
-	// Include the ordered samples of this episode only. A new observation
-	// matters even when the series returns to its earlier ACTIVE state.
-	raw, _ := json.Marshal([]any{"matrix.risk-reminder.v1", tenant, project, actor, task, len(f.Events), risk})
-	return task, ContentDigest(raw)
+
+	var start time.Time
+	if len(f.Events) > 0 {
+		start = f.Events[len(f.Events)-1].RecordedAt
+	} else if task == "CLAIM" && risk.triggerSize() > 0 {
+		var err error
+		start, err = risk.firstAvailable(samples)
+		if err != nil {
+			return RiskDuty{}, err
+		}
+	}
+	if start.IsZero() || start.After(at) {
+		return RiskDuty{}, ErrRiskConflict
+	}
+	due := start.Add(budget)
+	urgency := "NORMAL"
+	// Keep a read receipt through the warning period. At expiry the same
+	// evidence has a distinct identity, stable over all later polls.
+	namespace := "matrix.risk-reminder.v1"
+	if !at.Before(due) {
+		urgency, namespace = "OVERDUE", "matrix.risk-reminder.overdue.v1"
+	} else if task == "INTERVENE" {
+		return RiskDuty{}, nil
+	} else if due.Sub(at) <= 10*time.Minute {
+		urgency = "DUE_SOON"
+	}
+	raw, _ := json.Marshal([]any{namespace, tenant, project, actor, task, len(f.Events), risk})
+	return RiskDuty{ID: ContentDigest(raw), Task: task, Since: start.UTC(), DueAt: due.UTC(), Urgency: urgency}, nil
 }
 
 // A slot is identified by the revision that added it. A stale cancellation

@@ -244,8 +244,7 @@ func (l Ledger) FollowRisk(ctx context.Context, a, pipelines port.Authorization,
 }
 
 type RiskReminder struct {
-	ID       string              `json:"reminderId"`
-	Task     string              `json:"task"`
+	domain.RiskDuty
 	Version  int                 `json:"version"`
 	Read     bool                `json:"read"`
 	Pipeline devops.ResourceID   `json:"pipelineId"`
@@ -291,9 +290,9 @@ func (l Ledger) RiskInbox(ctx context.Context, a, pipelines port.Authorization, 
 		if e != nil {
 			return e
 		}
-		samples := make(map[devops.ResourceID]domain.CheckSample)
+		samples := make(map[devops.ResourceID]domain.RiskEvidence)
 		for _, item := range access.history.Items {
-			samples[item.Check.RunID] = item.Check
+			samples[item.Check.RunID] = item.riskEvidence()
 		}
 		var ids []string
 		for i, risk := range risks {
@@ -306,13 +305,16 @@ func (l Ledger) RiskInbox(ctx context.Context, a, pipelines port.Authorization, 
 			if e != nil {
 				return e
 			}
-			task, id := f.Reminder(string(a.TenantID), string(project), a.Subject.ID, risk, access.canHandle, access.canReview)
-			if task == "" {
+			duty, err := f.Reminder(string(a.TenantID), string(project), a.Subject.ID, risk, access.canHandle, access.canReview, at, samples)
+			if err != nil {
+				return err
+			}
+			if duty.Task == "" {
 				continue
 			}
-			sample := samples[risk.RunIDs[0]]
-			ids = append(ids, id)
-			out.Items = append(out.Items, RiskReminder{ID: id, Task: task, Version: len(events), Pipeline: sample.PipelineID, Binding: sample.BindingID, Risk: risk})
+			sample := samples[risk.RunIDs[0]].Check
+			ids = append(ids, duty.ID)
+			out.Items = append(out.Items, RiskReminder{RiskDuty: duty, Version: len(events), Pipeline: sample.PipelineID, Binding: sample.BindingID, Risk: risk})
 		}
 		if readID != "" {
 			if !slices.Contains(ids, readID) {

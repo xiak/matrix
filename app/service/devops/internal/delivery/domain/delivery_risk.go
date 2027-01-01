@@ -11,9 +11,10 @@ import (
 // RiskEvidence belongs to a single authorized, reconciled history snapshot.
 // The caller supplies neither a mutable workflow state nor the current deployment.
 type RiskEvidence struct {
-	ProjectID devops.ResourceID
-	Check     CheckSample
-	Delivery  *DeliverySample
+	CheckProcessedAt time.Time
+	ProjectID        devops.ResourceID
+	Check            CheckSample
+	Delivery         *DeliverySample
 }
 
 type DeliveryRiskReview struct {

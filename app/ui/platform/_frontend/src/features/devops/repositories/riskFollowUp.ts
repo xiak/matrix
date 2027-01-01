@@ -97,7 +97,8 @@ export function riskFollowUp(routes: DeliveryRoutes, credential: string, subject
 }
 
 export type RiskReminder = {
-  reminderId: string; task: "CLAIM" | "HANDLE" | "RETURNED" | "REVIEW" | "VERIFY";
+  reminderId: string; task: "CLAIM" | "HANDLE" | "RETURNED" | "REVIEW" | "VERIFY" | "INTERVENE";
+  since: string; dueAt: string; urgency: "NORMAL" | "DUE_SOON" | "OVERDUE";
   version: number; read: boolean; pipelineId: string; repositoryBindingId: string; risk: DeliveryRisk;
 };
 export type RiskInbox = {
@@ -105,18 +106,42 @@ export type RiskInbox = {
   window: CheckWindow; items: RiskReminder[];
 };
 
+// Preserve sub-millisecond precision at both policy boundaries. UTC input
+// is validated before comparing the fixed-width fractional seconds.
+function instant(value: string) {
+  if (!isUTCInstant(value) || value.length > 30) invalid();
+  return value.slice(0, 19) + "." + value.slice(20, -1).padEnd(9, "0");
+}
+
+function validDeadline(item: RiskReminder, observedAt: string) {
+  const since = instant(item.since), due = instant(item.dueAt), observed = instant(observedAt);
+  const minutes = item.task === "CLAIM" ? 30 : item.task === "VERIFY" || item.task === "REVIEW" ? 60 : 240;
+  if (since > observed || since.slice(19) !== due.slice(19) ||
+    Date.parse(item.dueAt) - Date.parse(item.since) !== minutes * 60000) return false;
+  const warning = new Date(Date.parse(item.dueAt) - 600000).toISOString().slice(0, 19) + due.slice(19);
+  const urgency = observed >= due ? "OVERDUE" : observed >= warning ? "DUE_SOON" : "NORMAL";
+  return item.urgency === urgency && (item.task !== "INTERVENE" || urgency === "OVERDUE");
+}
+
+export function canIntervene(item: RiskReminder, view: FollowUp) {
+  return item.task === "INTERVENE" && view.events.length === item.version && view.actions.includes("REASSIGN") &&
+    view.events.at(-1)?.recordedAt === item.since && validDeadline(item, view.observedAt);
+}
+
 export function validateInbox(body: RiskInbox, tenant: string, actor: string, project: string, period: CheckWindow, read?: string) {
   if (body.scope?.tenantId !== tenant || body.viewerId !== actor || body.projectId !== project || !isUTCInstant(body.observedAt) ||
     !validWindow(body.window) || body.window.pipelineId !== undefined || body.window.from !== period.from || body.window.until !== period.until ||
     !Array.isArray(body.items) || body.items.length > 960) invalid();
   const seen = new Set<string>();
   const keys = new Set<string>();
-  for (const { reminderId, pipelineId, repositoryBindingId, risk, task, version, read } of body.items) {
+  for (const item of body.items) {
+    const { reminderId, pipelineId, repositoryBindingId, risk, task, version, read } = item;
     const single = risk.kind === "STALLED" || risk.kind === "DELIVERY_FAILURE";
     const min = risk.kind === "SLOW_DELIVERY" ? 5 : 2;
     if (typeof reminderId !== "string" || !/^sha256:[a-f0-9]{64}$/.test(reminderId) || seen.has(reminderId) ||
       typeof read !== "boolean" || ![pipelineId, repositoryBindingId].every(id => typeof id === "string" && pipelineID.test(id)) ||
-      !Number.isInteger(version) || version < 0 || version >= 128 || !["CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"].includes(task) ||
+      !Number.isInteger(version) || version < 0 || version >= 128 || !["CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY", "INTERVENE"].includes(task) ||
+      !validDeadline(item, body.observedAt) ||
       (task !== "CLAIM" && version === 0) || (task === "REVIEW" || task === "VERIFY") && version < 2 || task === "RETURNED" && version < 3 ||
       !["ACTIVE", "VERIFYING", "CLEARED"].includes(risk.state) || (task === "CLAIM" || task === "REVIEW") && risk.state === "CLEARED" ||
       task === "VERIFY" && risk.state !== "CLEARED" || risk.kind === "STALLED" && risk.state === "VERIFYING" ||

@@ -2180,7 +2180,7 @@ func deliverySchemas(s object) {
 	closed("RiskSubscriptionChange", object{"expectedRevision": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1}, "subscribe": id, "unsubscribe": subscriptionNumber}, "subscribe", "unsubscribe")
 	s["RiskSubscriptionChange"].(object)["oneOf"] = []any{object{"required": []string{"subscribe"}}, object{"required": []string{"unsubscribe"}}}
 	closed("RiskReceipt", object{"reminderId": digest})
-	closed("RiskReminder", object{"reminderId": digest, "task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"), "version": object{"type": "integer", "minimum": 0, "maximum": 127}, "read": object{"type": "boolean"}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk")})
+	closed("RiskReminder", object{"reminderId": digest, "task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY", "INTERVENE"), "since": stamp, "dueAt": stamp, "urgency": enum("NORMAL", "DUE_SOON", "OVERDUE"), "version": object{"type": "integer", "minimum": 0, "maximum": 127}, "read": object{"type": "boolean"}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk")})
 	closed("RiskInbox", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskReminder", 0, 960)})
 	closed("RiskCommand", object{"expectedVersion": object{"type": "integer", "minimum": 0, "maximum": 127}, "action": riskAction, "reason": riskReason})
 	closed("RiskEvent", object{"version": riskVersion, "actor": id, "action": riskAction, "reason": riskReason, "recordedAt": stamp, "window": ref("CheckWindow"), "risk": ref("DeliveryRisk"), "evidenceDigest": digest})
