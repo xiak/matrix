@@ -3221,6 +3221,78 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						return ""
 					}
 					const me, other = "user-one", "user-two"
+					t.Run("personal subscriptions authorize each project independently", func(t *testing.T) {
+						var zero, one, two uint64 = 0, 1, 2
+						target := projectID
+						add := domain.RiskSubscriptionChange{Expected: &zero, Subscribe: &target}
+						stop := domain.RiskSubscriptionChange{Expected: &one, Unsubscribe: &one}
+						list := func(actor string, c *domain.RiskSubscriptionChange, key string, hidden bool) (mainline.RiskSubscriptionList, error) {
+							a, p, permit := readerFor(actor)
+							if hidden {
+								permit = func(iamv1.Action, iamv1.ResourceKind, devopsv1.ResourceID) (port.Authorization, error) {
+									return port.Authorization{}, port.ErrActionDenied
+								}
+							}
+							return later.RiskSubscriptions(ctx, a, p, c, key, permit)
+						}
+						for _, actor := range []string{"user-revoked", me} {
+							if _, e := list(actor, &add, "attempt", actor == me); !errors.Is(e, domain.ErrPublicationDenied) {
+								t.Fatal("unapproved", e)
+							}
+						}
+						for range 2 {
+							got, e := list(me, &add, "add", false)
+							if e != nil || got.Revision != 1 || got.Viewer != me || len(got.Items) != 1 || got.Items[0].Project != target {
+								t.Fatal(got, e)
+							}
+						}
+						if got, e := list(other, nil, "", false); e != nil || got.Revision != 0 || len(got.Items) != 0 {
+							t.Fatal("foreign viewer", got, e)
+						}
+						foreign, _, permit := readerFor(me)
+						foreign.TenantID = "tenant-two"
+						if got, e := later.RiskSubscriptions(ctx, foreign, port.Authorization{}, nil, "", permit); e != nil || got.Revision != 0 || len(got.Items) != 0 {
+							t.Fatal("cross-tenant subscription", got, e)
+						}
+						start, outcomes := make(chan struct{}), make(chan error, 2)
+						for _, key := range []string{"first-console", "second-console"} {
+							go func() {
+								<-start
+								_, e := list("concurrent-user", &add, key, false)
+								outcomes <- e
+							}()
+						}
+						close(start)
+						won, stale := <-outcomes, <-outcomes
+						if won != nil {
+							won, stale = stale, won
+						}
+						if won != nil || !errors.Is(stale, mainline.ErrStale) {
+							t.Fatal("expected a single committed change", won, stale)
+						}
+						if got, e := list(me, nil, "", true); e != nil || len(got.Items) != 1 || got.Items[0].Number != 1 || got.Items[0].Project != "" {
+							t.Fatal("hidden project leaked", got, e)
+						}
+						if _, e := list(me, &stop, "add", false); !errors.Is(e, domain.ErrRiskConflict) {
+							t.Fatal("key reuse", e)
+						}
+						if _, e := list(me, &add, "concurrent", false); !errors.Is(e, mainline.ErrStale) {
+							t.Fatal("stale edit", e)
+						}
+						if got, e := list(me, &stop, "stop", true); e != nil || got.Revision != 2 || len(got.Items) != 0 {
+							t.Fatal("cannot retire while hidden", got, e)
+						}
+						if _, e := list(me, &add, "add", false); !errors.Is(e, mainline.ErrStale) {
+							t.Fatal("replayed old subscription", e)
+						}
+						add.Expected = &two
+						if got, e := list(me, &add, "again", false); e != nil || got.Revision != 3 || got.Items[0].Number != 3 {
+							t.Fatal(got, e)
+						}
+						if got, e := list(other, &add, "again", false); !errors.Is(e, mainline.ErrStale) || len(got.Items) != 0 {
+							t.Fatal("revision not personal", got, e)
+						}
+					})
 					id := notice(me, "", "CLAIM", false)
 					notice(me, id, "CLAIM", true)
 					notice(me, id, "CLAIM", true)

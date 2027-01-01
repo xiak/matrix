@@ -75,7 +75,7 @@ BEGIN
       FROM (
         VALUES
             ('delivery_executors'), ('executor_assignments'),
-            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('team_task_revisions'), ('workflow_definitions'), ('workflow_instances'), ('workflow_node_events'), ('development_tasks'), ('development_plans'), ('development_merges'), ('development_tests'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('workflow_verifications'), ('risk_follow_ups'), ('risk_read_receipts'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
+            ('executor_capacity'), ('executor_registrations'), ('executor_pools'), ('rollback_requests'), ('release_flow_versions'), ('team_task_revisions'), ('workflow_definitions'), ('workflow_instances'), ('workflow_node_events'), ('development_tasks'), ('development_plans'), ('development_merges'), ('development_tests'), ('release_template_revisions'), ('release_permission_policies'), ('plan_policy_revisions'), ('requirement_revisions'), ('workflow_verifications'), ('risk_follow_ups'), ('risk_subscription_revisions'), ('risk_read_receipts'), ('release_duty_decisions'), ('source_baselines'), ('joint_checks'), ('integration_decisions'), ('software_release_revisions'), ('hosting_observations'),
             ('projects'), ('source_connections'), ('repository_bindings'),
             ('repository_binding_revisions'), ('pipelines'),
             ('pipeline_revisions'), ('source_events'), ('pipeline_runs'),
@@ -222,6 +222,10 @@ BEGIN
       OR has_function_privilege('matrix_devops_api','delivery.advance_joint_check(text,text,text,bigint,text,jsonb,text)','EXECUTE')
       OR has_function_privilege('matrix_devops_api','delivery.joint_inputs(delivery.joint_checks)','EXECUTE')
       OR NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='delivery.joint_checks'::regclass AND tgname='joint_admission' AND tgenabled='O')
+      OR has_table_privilege('matrix_devops_worker','delivery.risk_subscription_revisions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.risk_subscription_revisions','SELECT')
+      OR NOT has_table_privilege('matrix_devops_api','delivery.risk_subscription_revisions','INSERT')
+      OR has_table_privilege('matrix_devops_api','delivery.risk_subscription_revisions','UPDATE,DELETE,TRUNCATE')
       OR has_table_privilege('matrix_devops_worker','delivery.risk_read_receipts','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
       OR NOT has_table_privilege('matrix_devops_api','delivery.risk_read_receipts','SELECT')
       OR NOT has_table_privilege('matrix_devops_api','delivery.risk_read_receipts','INSERT')

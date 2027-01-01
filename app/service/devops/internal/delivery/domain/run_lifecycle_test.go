@@ -1041,3 +1041,47 @@ func TestPersonalRiskResponsibilitiesAndReceiptIdentity(t *testing.T) {
 	expect("oncall", true, true, "")
 	expect("reviewer", true, true, "")
 }
+
+func TestRiskSubscriptionsKeepStablePersonalSlots(t *testing.T) {
+	s := RiskSubscriptions{Items: []RiskSubscription{}}
+	add := func(id devopsv1.ResourceID) RiskSubscriptionChange {
+		v := s.Revision
+		return RiskSubscriptionChange{Expected: &v, Subscribe: &id}
+	}
+	var err error
+	for _, id := range []devopsv1.ResourceID{"shop", "billing", "api", "orders", "ui", "inventory", "gateway", "cart"} {
+		before := s
+		s, err = s.Change(add(id))
+		if err != nil || !s.Valid() || s.Revision != before.Revision+1 || len(s.Items) != len(before.Items)+1 {
+			t.Fatal(s, err)
+		}
+	}
+	if _, err = s.Change(add("ninth")); !errors.Is(err, ErrRiskConflict) {
+		t.Fatal("over capacity", err)
+	}
+	v, slot := s.Revision, uint64(2)
+	cancel := RiskSubscriptionChange{Expected: &v, Unsubscribe: &slot}
+	s, err = s.Change(cancel)
+	if err != nil || len(s.Items) != 7 || s.Items[1].Number != 3 {
+		t.Fatal(s, err)
+	}
+	if _, err = s.Change(add("shop")); !errors.Is(err, ErrRiskConflict) {
+		t.Fatal("duplicate", err)
+	}
+	s, err = s.Change(add("billing"))
+	if err != nil || s.Items[7].Number != 10 {
+		t.Fatal(s, err)
+	}
+	if _, err = s.Change(cancel); !errors.Is(err, ErrRiskConflict) {
+		t.Fatal("stale write", err)
+	}
+	v = s.Revision
+	if _, err = s.Change(cancel); !errors.Is(err, ErrRiskConflict) {
+		t.Fatal("retired slot", err)
+	}
+	for _, bad := range []RiskSubscriptionChange{{}, add("/"), {Expected: &v}, {Expected: &v, Subscribe: add("other").Subscribe, Unsubscribe: &slot}} {
+		if _, err = s.Change(bad); !errors.Is(err, ErrInvalidRisk) {
+			t.Fatal("malformed", err)
+		}
+	}
+}

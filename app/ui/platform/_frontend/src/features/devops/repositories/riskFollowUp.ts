@@ -147,3 +147,47 @@ export async function riskInbox(routes: DeliveryRoutes, credential: string, tena
   if (status !== 200) invalid();
   return validateInbox(body, tenant, actor, project, period, read);
 }
+
+export type RiskSubscription = { number: number; projectId?: string };
+export type RiskSubscriptions = {
+  scope: { tenantId: string }; viewerId: string; revision: number; items: RiskSubscription[];
+};
+export type SubscriptionEdit = { previous: RiskSubscriptions; key: string; change: { subscribe: string } | { unsubscribe: number } };
+export const maxRiskProjects = 8;
+
+export function validateSubscriptions(value: RiskSubscriptions, tenant: string, viewer: string, edit?: SubscriptionEdit) {
+  if (value.scope?.tenantId !== tenant || value.viewerId !== viewer || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
+    !Array.isArray(value.items) || value.items.length > maxRiskProjects) invalid();
+  const ids = new Set<string>();
+  let last = 0;
+  for (const { number, projectId } of value.items) {
+    if (!Number.isSafeInteger(number) || number <= last || number > value.revision) invalid();
+    last = number;
+    if (projectId === undefined) continue;
+    if (typeof projectId !== "string" || !pipelineID.test(projectId) || ids.has(projectId)) invalid();
+    ids.add(projectId);
+  }
+  if (edit) {
+    const { previous, change } = edit;
+    if (value.revision !== previous.revision + 1) invalid();
+    const expected = "subscribe" in change ? [...previous.items, { number: value.revision, projectId: change.subscribe }]
+      : previous.items.filter(item => item.number !== change.unsubscribe);
+    if (expected.length !== value.items.length || expected.some((item, i) => {
+      const actual = value.items[i]!;
+      return item.number !== actual.number || item.projectId !== undefined && actual.projectId !== undefined &&
+        item.projectId !== actual.projectId;
+    }) || "subscribe" in change && value.items.at(-1)?.projectId !== change.subscribe) invalid();
+  }
+  return value;
+}
+
+export async function riskSubscriptions(routes: DeliveryRoutes, credential: string, tenant: string, viewer: string,
+  signal: AbortSignal, edit?: SubscriptionEdit) {
+  const headers = { Authorization: "Bearer " + credential };
+  const { status, body } = await requestJSONResponse<RiskSubscriptions>(routes.devops + "risk-subscriptions", !edit ? { signal, headers } : {
+    signal, method: "POST", headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": edit.key },
+    body: JSON.stringify({ expectedRevision: edit.previous.revision, ...edit.change })
+  });
+  if (status !== 200) invalid();
+  return validateSubscriptions(body, tenant, viewer, edit);
+}

@@ -12760,6 +12760,88 @@
         ],
         "type": "object"
       },
+      "RiskSubscription": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
+      },
+      "RiskSubscriptionChange": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "subscribe"
+            ]
+          },
+          {
+            "required": [
+              "unsubscribe"
+            ]
+          }
+        ],
+        "properties": {
+          "expectedRevision": {
+            "maximum": 9007199254740990,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subscribe": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "unsubscribe": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "RiskSubscriptions": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RiskSubscription"
+            },
+            "maxItems": 8,
+            "minItems": 0,
+            "type": "array"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "viewerId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "items",
+          "revision",
+          "scope",
+          "viewerId"
+        ],
+        "type": "object"
+      },
       "RiskView": {
         "additionalProperties": false,
         "properties": {
@@ -24762,6 +24844,112 @@
           }
         },
         "summary": "Schedule a repository binding recheck"
+      }
+    },
+    "/v1/risk-subscriptions": {
+      "get": {
+        "description": "Personal to this tenant and user. Project IDs are omitted after losing project visibility. Subscribe requires project, pipeline collection and risk read with handling or review duties. Unsubscribe by original subscription number. POST uses one Idempotency-Key per intent and the last revision. A stale change or ninth subscription returns 409. Task evidence and permissions are checked independently by the risk inbox.",
+        "operationId": "listRiskSubscriptions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiskSubscriptions"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read my project risk subscriptions"
+      },
+      "post": {
+        "description": "Personal to this tenant and user. Project IDs are omitted after losing project visibility. Subscribe requires project, pipeline collection and risk read with handling or review duties. Unsubscribe by original subscription number. POST uses one Idempotency-Key per intent and the last revision. A stale change or ninth subscription returns 409. Task evidence and permissions are checked independently by the risk inbox.",
+        "operationId": "changeRiskSubscriptions",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RiskSubscriptionChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiskSubscriptions"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Subscribe to one project or retire one of my subscriptions"
       }
     },
     "/v1/runs/{runId}": {

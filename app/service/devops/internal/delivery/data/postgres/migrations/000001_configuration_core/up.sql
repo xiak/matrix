@@ -2096,6 +2096,22 @@ CREATE TABLE IF NOT EXISTS delivery.risk_follow_ups (
 ALTER TABLE delivery.risk_follow_ups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.risk_follow_ups FORCE ROW LEVEL SECURITY;
 
+CREATE TABLE IF NOT EXISTS delivery.risk_subscription_revisions (
+    tenant_id text COLLATE "C" NOT NULL,
+    viewer_id text COLLATE "C" NOT NULL CHECK (viewer_id <> ''),
+    revision bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+    items jsonb NOT NULL CHECK (jsonb_typeof(items) = 'array' AND jsonb_array_length(items) <= 8),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text COLLATE "C" NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    decision_id text NOT NULL CHECK (decision_id <> ''),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id, viewer_id, revision),
+    UNIQUE (tenant_id, viewer_id, key_digest)
+);
+ALTER TABLE delivery.risk_subscription_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.risk_subscription_revisions FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.risk_read_receipts (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -3454,7 +3470,7 @@ BEGIN
         'repository_lookups', 'gitlab_grants', 'jira_grants', 'jira_grant_log',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'development_tasks', 'development_plans', 'development_merges', 'development_tests', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'risk_follow_ups', 'risk_read_receipts', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'development_tasks', 'development_plans', 'development_merges', 'development_tests', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'risk_follow_ups', 'risk_subscription_revisions', 'risk_read_receipts', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -11762,7 +11778,7 @@ GRANT SELECT ON delivery.workflow_verifications TO matrix_devops_api;
 GRANT SELECT ON delivery.repository_checks TO matrix_devops_api;
 GRANT SELECT, INSERT (tenant_id,project_id,release_name,digest,attempt,actor_id,request_id,decision_ids,key_digest,input_digest,execution_id,plan)
     ON delivery.joint_checks TO matrix_devops_api;
-GRANT SELECT, INSERT ON delivery.risk_follow_ups, delivery.risk_read_receipts, delivery.release_duty_decisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.risk_follow_ups, delivery.risk_subscription_revisions, delivery.risk_read_receipts, delivery.release_duty_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.source_baselines TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.integration_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;

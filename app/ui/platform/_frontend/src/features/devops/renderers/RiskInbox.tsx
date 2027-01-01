@@ -1,85 +1,119 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Bell, BellOff, Check, ChevronDown, ChevronRight } from "lucide-react";
-import { Badge, Button, RefreshButton } from "@ui/xiak";
+import { Badge, Button, NativeSelect, RefreshButton } from "@ui/xiak";
+import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { CheckWindow } from "../repositories/checkMetrics";
-import { riskInbox, type RiskReminder } from "../repositories/riskFollowUp";
+import { maxRiskProjects, riskInbox, riskSubscriptions, type RiskInbox, type RiskReminder, type SubscriptionEdit } from "../repositories/riskFollowUp";
 import type { ResourceChoice } from "../repositories/provisioning";
-import { useProjectRead } from "./useProjectRead";
+import { useProjectRead, type ProjectReadResult } from "./useProjectRead";
 import styles from "./DeliveryInsights.module.css";
 
 export type RiskTarget = { project: string; item: RiskReminder; period: CheckWindow };
+type Queue = ProjectReadResult<RiskInbox>;
+type Results = Map<number, Queue>;
+type Poll = { owner?: object; edit?: SubscriptionEdit; mark?: { number: number; id: string }; paused?: Results };
 
-function preference(key: string) {
-  try { return key ? window.localStorage.getItem(key) : null; } catch { return null; }
+function recentWeek() {
+  const day = 86400000;
+  const end = (Math.floor(Date.now() / day) + 1) * day;
+  const date = (n: number) => new Date(n).toISOString().replace(".000Z", "Z");
+  return { from: date(end - 7 * day), until: date(end) };
 }
 
-// Only the chosen project id is a browser preference. Neither permissions,
-// personal reminders nor read receipts are restored from local storage.
 export function useRiskInbox(routes: DeliveryRoutes, tenant: string, subject: string | undefined,
   credential: string, projects: ResourceChoice[] | undefined, onExpired: () => void) {
-  const key = subject ? JSON.stringify(["matrix.devops.risk", routes.devops, tenant, subject]) : "";
-  const [selected, select] = useState(() => preference(key));
-  const [temporary, warn] = useState(false);
   const [visible, show] = useState(() => typeof document !== "undefined" && !document.hidden);
-  const [poll, request] = useState<{ read?: string }>({});
+  const [poll, request] = useState<Poll>({});
   const refresh = useCallback(() => request({}), []);
-  const project = projects?.find(p => p.id === selected);
-  const id = project?.id;
-  const load = useMemo(() => {
-    if (!id || !subject || !visible) return;
-    return async (signal: AbortSignal) => {
-      const day = 86400000;
-      const end = (Math.floor(Date.now() / day) + 1) * day;
-      const date = (n: number) => new Date(n).toISOString().replace(".000Z", "Z");
-      const period = { from: date(end - 7 * day), until: date(end) };
-      return riskInbox(routes, credential, tenant, subject, id, period, signal, poll.read);
-    };
-  }, [id, subject, visible, routes, credential, tenant, poll]);
+  const directory = projects && JSON.stringify(projects.map(p => p.id));
+  const owner = useMemo(() => directory && subject && visible ? { routes, tenant, subject, credential,
+    visibleIds: new Set<string>(JSON.parse(directory)) } : undefined, [routes, tenant, subject, credential, directory, visible]);
+  const attempt = poll.owner === owner ? poll : undefined;
+  const load = useMemo(() => owner && ((signal: AbortSignal) =>
+    riskSubscriptions(owner.routes, owner.credential, owner.tenant, owner.subject, signal, poll.owner === owner ? poll.edit : undefined)), [owner, poll]);
   const response = useProjectRead(load, onExpired);
+  const list = response?.data;
+  const [batch, replace] = useState<{ list: typeof list; results: Results }>();
+  const results = batch?.list === list ? batch?.results : undefined;
+  const expire = useEffectEvent(onExpired);
+
+  // Limit simultaneous history replays. Each project publishes independently.
+  // Never keep one viewer's rows while the subscription list is being rechecked.
+  useEffect(() => {
+    if (!owner || !list || !list.items.length) return;
+    const { routes, credential, tenant, subject, visibleIds } = owner;
+    const controller = new AbortController();
+    const week = recentWeek();
+    const pending = [...list.items];
+    const completed: Results = new Map();
+    async function processNext() {
+      while (!controller.signal.aborted && pending.length) {
+        const { number, projectId } = pending.shift()!;
+        let result: Queue;
+        const paused = attempt?.paused?.get(number);
+        if (!projectId || !visibleIds.has(projectId)) result = { error: "missing" };
+        else if (paused) result = paused;
+        else {
+          const read = attempt?.mark?.number === number ? attempt.mark.id : undefined;
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+          try {
+            const data = await riskInbox(routes, credential, tenant, subject,
+              projectId, week, signal, read);
+            result = signal.aborted ? { error: "unavailable" } : { data };
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            const status = error instanceof HttpProblem ? error.status : 0;
+            if (status === 401) {
+              controller.abort();
+              replace(undefined);
+              expire();
+              return;
+            }
+            result = { error: status === 403 ? "denied" : status === 404 ? "missing" : status === 409 ? "changed" : "unavailable" };
+          }
+        }
+        if (controller.signal.aborted) return;
+        completed.set(number, result);
+        replace({ list, results: new Map(completed) });
+      }
+    }
+    const timer = setTimeout(() => { void processNext(); void processNext(); });
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [owner, list, attempt]);
   useEffect(() => {
     function visibility() {
       show(!document.hidden);
       refresh();
     }
-    function sync(e: StorageEvent) {
-      if (!e.key || e.key === key) {
-        select(preference(key));
-        warn(false);
-        refresh();
-      }
-    }
     document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("storage", sync);
-    return () => {
-      document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("storage", sync);
-    };
-  }, [key, refresh]);
+    return () => document.removeEventListener("visibilitychange", visibility);
+  }, [refresh]);
+  const busy = !response || !!list && (results?.size ?? 0) < list.items.length;
   useEffect(() => {
-    if (!response || response.error === "denied" || response.error === "missing") return;
-    const timer = setTimeout(refresh, 120000);
+    if (!owner || busy || response?.error === "denied" || response?.error === "missing") return;
+    const paused = new Map([...results ?? []].filter(([, q]) => q.error === "denied" || q.error === "missing"));
+    const timer = setTimeout(() => request({ owner, paused }), 120000);
     return () => clearTimeout(timer);
-  }, [response, refresh]);
-  function watch(next: string | null) {
-    if (!key || next && !projects?.some(p => p.id === next)) return;
-    try {
-      if (next) window.localStorage.setItem(key, next);
-      else window.localStorage.removeItem(key);
-      warn(false);
-    } catch { warn(true); }
-    select(next);
-    refresh();
+  }, [owner, busy, response, results]);
+
+  function change(intent: SubscriptionEdit["change"]) {
+    if (!owner || !list || "subscribe" in intent && !owner.visibleIds.has(intent.subscribe)) return;
+    request({ owner, edit: { previous: list, change: intent, key: requestToken("console-") } });
   }
-  const data = response?.data;
-  function mark(read: string) {
-    if (data?.items.some(x => x.reminderId === read && !x.read)) request({ read });
+  function mark(number: number, id: string) {
+    if (owner && results?.get(number)?.data?.items.some(x => x.reminderId === id && !x.read)) {
+      request({ owner, mark: { number, id } });
+    }
   }
-  return { available: !!key, watch, temporary, project, data, error: response?.error, refresh, mark,
-    unread: data?.items.filter(x => !x.read).length ?? 0 };
+  const groups = list?.items.map(({ number, projectId }) => ({
+    number, project: projects?.find(p => p.id === projectId), queue: results?.get(number)
+  })) ?? [];
+  const unread = groups.reduce((count, { queue }) => count + (queue?.data?.items.filter(x => !x.read).length ?? 0), 0);
+  return { available: !!owner, groups, change, ready: !!list, error: response?.error, editing: !!attempt?.edit, busy, refresh, mark, unread };
 }
 
 type Inbox = ReturnType<typeof useRiskInbox>;
@@ -91,49 +125,84 @@ export function RiskAlerts({ inbox, current, visit }: {
   const r = useTranslations("DeliveryRisks");
   const [collapsed, fold] = useState(false);
   const [unreadOnly, filter] = useState(false);
-  const { project, unread, data, error, watch, refresh, mark } = inbox;
+  const [selection, choose] = useState(0);
+  const { change, ready, busy, error, mark, refresh } = inbox;
   if (!inbox.available) return null;
-  if (current && current !== project?.id) return <div className={styles.subscribe}>
-    <Button size="small" variant="secondary" data-action="watch-risks" onClick={() => watch(current)}>
-      <Bell aria-hidden />{t(project ? "switch" : "watch")}
-    </Button>
-    <span>{project && t("watching", { project: project.name })} {t("scope")}</span>
+  if (!ready) return error || current ? <div className={styles.subscribe} data-subscriptions={error ?? "loading"}>
+    <span role="status">{!error ? t("loading") : error === "changed" ? t("conflict") :
+      error === "denied" ? t("denied") : t("subscriptionFailure")}</span>
+    {error && <RefreshButton data-action="refresh-inbox" label={t("refresh")} onClick={refresh} />}
+  </div> : null;
+  const choices = inbox.groups.filter(g => !current || current === g.project?.id);
+  if (current && !choices.length) return <div className={styles.subscribe}>
+    <Button size="small" variant="secondary" data-action="watch-risks" disabled={inbox.groups.length >= maxRiskProjects}
+      onClick={() => change({ subscribe: current })}><Bell aria-hidden />{t("watch")}</Button>
+    <span>{inbox.groups.length >= maxRiskProjects ? t("limit") : t("scope")}</span>
   </div>;
-  if (!project) return null;
-  const rows = data?.items.filter(row => !unreadOnly || !row.read).sort((a, b) =>
-    Number(a.read) - Number(b.read) || priority[a.task] - priority[b.task]);
-  return <section className={styles.inbox} data-risk-inbox={error ?? (data ? "ready" : "loading")} aria-label={t("title")}>
+  if (!choices.length) return null;
+  const selected = choices.length === 1 ? choices[0] : choices.find(g => g.number === selection);
+  const groups = selected ? [selected] : choices;
+  const label = ({ project, number }: Inbox["groups"][number]) => !project ? t("hidden", { number }) :
+    choices.some(g => g.project?.name === project.name && g.number !== number) ? project.name + " · " + project.id : project.name;
+  const rows = groups.flatMap(g => g.queue?.data?.items.map(item => ({ ...g, item })) ?? [])
+    .sort((a, b) => Number(a.item.read) - Number(b.item.read) || priority[a.item.task] - priority[b.item.task]);
+  const unread = rows.filter(row => !row.item.read).length;
+  const visible = unreadOnly ? rows.filter(row => !row.item.read) : rows;
+  const failures = groups.filter(g => g.queue?.error).length;
+  const loading = groups.some(g => !g.queue);
+  const state = loading ? "loading" : failures ? groups.length > 1 ? "partial" : groups[0]!.queue?.error : "ready";
+  return <section className={styles.inbox} data-risk-inbox={state} aria-label={t("title")}>
     <div className={styles.subscribe}>
       <Button size="small" variant="ghost" data-action="toggle-inbox" aria-expanded={!collapsed} onClick={() => fold(!collapsed)}>
         {collapsed ? <ChevronRight aria-hidden /> : <ChevronDown aria-hidden />}{t("title")}
-      </Button><bdi>{project.name}</bdi>
-      <span role="status">{error ? t(error) : data ? t("summary", { count: data.items.length, unread }) : t("loading")}</span>
-      <RefreshButton data-action="refresh-inbox" label={t("refresh")} refreshing={!data && !error} onClick={refresh} />
-    </div>
-    {!collapsed && <div className={styles.subscribe}>
-      <Button size="small" variant="ghost" data-action="unwatch-risks" onClick={() => watch(null)}>
-        <BellOff aria-hidden />{t("stop")}
       </Button>
-      {data && data.items.length > 0 && <Button variant="ghost" size="small" data-action="unread-risks"
+      {choices.length > 1 ? <NativeSelect name="risk-project" aria-label={t("filter")} value={selected?.number ?? 0}
+        onChange={e => choose(Number(e.currentTarget.value))}>
+        <option value={0}>{t("all", { count: choices.length })}</option>
+        {choices.map(group => <option key={group.number} value={group.number} data-subscription={group.number}
+          data-subscription-status={group.queue?.error ?? (group.queue ? "ready" : "loading")}>
+          {label(group)} · {group.queue?.error ? t(group.queue.error) : group.queue?.data ?
+            t("pending", { unread: group.queue.data.items.filter(i => !i.read).length }) : t("loading")}
+        </option>)}
+      </NativeSelect> : selected && <bdi data-subscription={selected.number}
+        data-subscription-status={state}>{label(selected)}</bdi>}
+      <span role="status">{loading ? t("loading") : selected?.queue?.error ? t(selected.queue.error) :
+        failures ? t("partial", { count: failures, total: groups.length, unread }) : t("summary", { count: rows.length, unread })}</span>
+      {!!rows.length && !collapsed && <Button variant="ghost" size="small" data-action="unread-risks"
         aria-pressed={unreadOnly} onClick={() => filter(!unreadOnly)}>{t("unread")}</Button>}
-      <span>{t("interval")} {inbox.temporary && t("temporary")}</span>
-    </div>}
-    {!collapsed && rows && data && <div className={styles.queue} data-scroll={rows.length > 4 || undefined}>
-      {rows.map(item => <div key={item.reminderId} data-reminder={item.task} data-read={String(item.read)}>
-        <Button variant="ghost" data-action="visit-risk" onClick={() => visit({ project: project.id, item, period: data.window })}>
-          <Badge status={item.read ? "neutral" : item.task === "RETURNED" ? "danger" : "info"}>{t(item.task)}</Badge>
-          <span>{r(item.risk.kind)} · {r(item.risk.state)}</span>
-          <bdi title={item.risk.runIds[0]}>{item.pipelineId} · {item.repositoryBindingId} · …{item.risk.runIds[0]!.slice(-8)}
-            {item.risk.stepVersion && " · v" + item.risk.stepVersion}</bdi>
-          <ChevronRight aria-hidden />
-        </Button>
-        {item.read ? <span>{t("read")}</span> : <Button variant="ghost" size="small" data-action="read-risk"
-          aria-label={t("markFor", { name: item.pipelineId + " · " + r(item.risk.kind), run: item.risk.runIds[0]! + (item.risk.stepVersion ? " · v" + item.risk.stepVersion : "") })} onClick={() => mark(item.reminderId)}>
-          <Check aria-hidden />{t("mark")}
-        </Button>}
-      </div>)}
-      {unreadOnly && !rows.length && <span role="status">{t("caughtUp")}</span>}
-    </div>}
+      {selected && !collapsed && <Button size="small" variant="ghost" data-action="unwatch-risks"
+        aria-label={t("stopFor", { project: label(selected) })} onClick={() => {
+          choose(0);
+          change({ unsubscribe: selected.number });
+        }}><BellOff aria-hidden />{t("stop")}</Button>}
+      <RefreshButton data-action="refresh-inbox" label={t("refresh")} refreshing={busy} onClick={refresh} />
+    </div>
+    {!collapsed && <>
+      <div className={styles.queue} data-scroll={visible.length > 4 || undefined}>
+        {visible.map(group => {
+          const { item, project, number, queue } = group;
+          if (!project || !queue?.data) return null;
+          const period = queue.data.window;
+          const title = project.name + " · " + project.id;
+          return <div key={number + item.reminderId} data-reminder={item.task} data-read={String(item.read)} data-risk-project={project.id}>
+            <Button variant="ghost" data-action="visit-risk" onClick={() => visit({ project: project.id, item, period })}>
+              <Badge status={item.read ? "neutral" : item.task === "RETURNED" ? "danger" : "info"}>{t(item.task)}</Badge>
+              {groups.length > 1 && <bdi title={title}>{label(group)}</bdi>}
+              <span>{r(item.risk.kind)} · {r(item.risk.state)}</span>
+              <bdi title={item.risk.runIds[0]}>{item.pipelineId} · {item.repositoryBindingId} · …{item.risk.runIds[0]!.slice(-8)}
+                {item.risk.stepVersion && " · v" + item.risk.stepVersion}</bdi>
+              <ChevronRight aria-hidden />
+            </Button>
+            {item.read ? <span>{t("read")}</span> : <Button variant="ghost" size="small" data-action="read-risk"
+              aria-label={t("markFor", { name: title + " · " + item.pipelineId + " · " + r(item.risk.kind),
+                run: item.risk.runIds[0]! + (item.risk.stepVersion ? " · v" + item.risk.stepVersion : "") })}
+              onClick={() => mark(number, item.reminderId)}><Check aria-hidden />{t("mark")}</Button>}
+          </div>;
+        })}
+        {unreadOnly && !visible.length && rows.length > 0 && !loading && !failures && <span role="status">{t("caughtUp")}</span>}
+      </div>
+      <span className={styles.subscribe}>{t("interval")}</span>
+    </>}
   </section>;
 }
 
