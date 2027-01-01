@@ -275,7 +275,30 @@ type RiskOrigin struct {
 
 const maxPriorWindows = 8
 
+// Look up the oldest earlier admission within the reporting bound. Never
+// truncate to a prefix: that could manufacture a trigger or hide recovery.
+// These keys only locate the window. CheckHistory authorizes the actual rows.
+func claimWindow(ctx context.Context, tx Transaction, h CheckHistory) (domain.CheckWindow, bool, error) {
+	before := h.Window.EarlierChecks()
+	if !before.Valid() {
+		return domain.CheckWindow{}, false, nil
+	}
+	remaining := domain.MaxCheckSamples - len(h.Items)
+	keys, err := tx.CheckIndex(ctx, CheckSelection{Window: before, TerminalProjects: h.Projects}, CheckKey{}, remaining+1)
+	if err != nil || len(keys) == 0 {
+		return domain.CheckWindow{}, false, err
+	}
+	if len(keys) > remaining {
+		return domain.CheckWindow{}, true, nil
+	}
+	// Keep unused days available for later evidence after a first claim.
+	oldest := keys[len(keys)-1].StartedAt.UTC().Truncate(time.Second)
+	return domain.CheckWindow{From: oldest, Until: h.Window.Until}, false, nil
+}
+
 type priorRisks struct {
+	handle     bool
+	discovery  domain.CheckWindow
 	heads      []RiskOrigin
 	histories  []CheckHistory
 	incomplete bool
@@ -287,6 +310,10 @@ func (l Ledger) priorRisks(ctx context.Context, a, pipelines port.Authorization,
 	err := l.Store.WithinMainline(ctx, access.grant, func(tx Transaction, _ time.Time) error {
 		var e error
 		prior.heads, e = tx.OpenRiskOrigins(ctx, w, domain.MaxCheckSamples+1)
+		if e == nil && access.canHandle {
+			prior.handle = true
+			prior.discovery, prior.incomplete, e = claimWindow(ctx, tx, access.history)
+		}
 		return e
 	})
 	if err != nil {
@@ -312,6 +339,11 @@ func (l Ledger) priorRisks(ctx context.Context, a, pipelines port.Authorization,
 			continue
 		}
 		seen[window] = true
+	}
+	if prior.discovery.Valid() {
+		seen[prior.discovery] = true
+	}
+	for window := range seen {
 		h, err := l.CheckHistory(ctx, a, pipelines, access.history.Projects, window, authorize)
 		if err != nil {
 			return prior, err
@@ -325,9 +357,14 @@ func (l Ledger) priorRisks(ctx context.Context, a, pipelines port.Authorization,
 	return prior, nil
 }
 
-// Reconcile the exact episode and all run permissions in its source window.
-// Never import unrelated unclaimed risks from a historical report.
-func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h CheckHistory, risks []domain.DeliveryRisk, samples map[devops.ResourceID]domain.RiskEvidence) ([]domain.DeliveryRisk, map[string]domain.CheckWindow, bool, error) {
+type riskSource struct {
+	window  domain.CheckWindow
+	initial bool
+}
+
+// Only the shared lookback window can introduce a first claim. The older
+// recorded windows remain restricted to their exact decisions.
+func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h CheckHistory, risks []domain.DeliveryRisk, samples map[devops.ResourceID]domain.RiskEvidence) ([]domain.DeliveryRisk, map[string]riskSource, bool, error) {
 	heads, err := tx.OpenRiskOrigins(ctx, h.Window, domain.MaxCheckSamples+1)
 	if err != nil {
 		return nil, nil, false, err
@@ -335,10 +372,21 @@ func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h
 	if !slices.Equal(heads, p.heads) {
 		return nil, nil, false, ErrStale
 	}
+	if p.handle {
+		source, limited, err := claimWindow(ctx, tx, h)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if limited || source != p.discovery {
+			p.incomplete = true
+			p.discovery = domain.CheckWindow{}
+		}
+	}
 	active := make(map[string]bool)
 	for _, r := range risks {
 		active[r.Episode()] = true
 	}
+	var candidates []domain.DeliveryRisk
 	earlier := make(map[domain.CheckWindow]map[string]domain.DeliveryRisk)
 	for _, history := range p.histories {
 		rows, e := history.completeRisks(ctx, tx, at)
@@ -348,6 +396,9 @@ func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h
 		if e != nil {
 			return nil, nil, false, e
 		}
+		if history.Window == p.discovery {
+			candidates = rows
+		}
 		earlier[history.Window] = make(map[string]domain.DeliveryRisk)
 		for _, r := range rows {
 			earlier[history.Window][r.Episode()] = r
@@ -356,7 +407,7 @@ func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h
 			samples[item.Check.RunID] = item.riskEvidence()
 		}
 	}
-	carried := make(map[string]domain.CheckWindow)
+	carried := make(map[string]riskSource)
 	for i, o := range heads {
 		if i >= domain.MaxCheckSamples {
 			break
@@ -371,7 +422,18 @@ func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h
 			continue
 		}
 		risks = append(risks, r)
-		carried[o.Episode] = window
+		carried[o.Episode] = riskSource{window: window}
+		active[o.Episode] = true
+	}
+	if p.discovery.Valid() && earlier[p.discovery] == nil {
+		p.incomplete = true
+	}
+	for _, r := range candidates {
+		id := r.Episode()
+		if !active[id] && r.OpenedBefore(h.Window.From, samples) {
+			risks = append(risks, r)
+			carried[id] = riskSource{window: p.discovery, initial: true}
+		}
 	}
 	return risks, carried, p.incomplete, nil
 }
@@ -433,11 +495,17 @@ func (l Ledger) RiskInbox(ctx context.Context, a, pipelines port.Authorization, 
 		for i, risk := range risks {
 			log := records[episodes[i]]
 			var source *domain.CheckWindow
-			if window, ok := carried[episodes[i]]; ok {
-				if len(log) == 0 {
+			if origin, ok := carried[episodes[i]]; ok {
+				if origin.initial {
+					if len(log) != 0 || slices.ContainsFunc(risks, func(other domain.DeliveryRisk) bool {
+						return len(records[other.Episode()]) != 0 && (other.CoversTrigger(risk) || risk.CoversTrigger(other))
+					}) {
+						continue
+					}
+				} else if len(log) == 0 {
 					return ErrStale
 				}
-				source = &window
+				source = &origin.window
 			} else if len(log) == 0 && slices.ContainsFunc(risks[current:], func(older domain.DeliveryRisk) bool { return older.CoversTrigger(risk) }) {
 				continue
 			}

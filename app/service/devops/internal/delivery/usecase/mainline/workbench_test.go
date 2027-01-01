@@ -552,6 +552,45 @@ func (r *changeArchive) HistoricalEnrollment(context.Context, devops.PipelineRun
 	return r.enrollment, nil
 }
 
+type backlogChecks struct {
+	Transaction
+	index []CheckKey
+}
+
+func (b backlogChecks) CheckIndex(_ context.Context, _ CheckSelection, _ CheckKey, limit int) ([]CheckKey, error) {
+	return b.index[:min(limit, len(b.index))], nil
+}
+
+func (b backlogChecks) OpenRiskOrigins(context.Context, domain.CheckWindow, int) ([]RiskOrigin, error) {
+	return nil, nil
+}
+
+func TestFirstClaimRequiresCompleteHistoryAndStableCoverage(t *testing.T) {
+	end := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
+	h := CheckHistory{Projects: []devops.ResourceID{"shop"}, Window: domain.CheckWindow{From: end.Add(-7 * 24 * time.Hour), Until: end},
+		Items: make([]HistoryItem, domain.MaxCheckSamples-1)}
+	admitted := end.Add(-9*24*time.Hour + 250*time.Millisecond)
+	tx := backlogChecks{index: []CheckKey{{StartedAt: admitted}}}
+	source, limited, err := claimWindow(t.Context(), tx, h)
+	if err != nil || limited || !source.Valid() || source.From != admitted.Truncate(time.Second) || source.Until != end {
+		t.Fatal("lost the first admission or later recovery", source, limited, err)
+	}
+	// A recheck that no longer covers all earlier triggers must keep the
+	// current queue, mark it incomplete and never offer a partial first claim.
+	current := []domain.DeliveryRisk{{Kind: "STALLED", State: "ACTIVE", StepVersion: 1, RunIDs: []devops.ResourceID{"latest"}}}
+	for _, index := range [][]CheckKey{nil, {{StartedAt: admitted.Add(-time.Hour)}}, {{StartedAt: admitted}, {StartedAt: admitted.Add(-time.Hour)}}} {
+		tx.index = index
+		p := priorRisks{handle: true, discovery: source}
+		items, earlier, incomplete, e := p.collect(t.Context(), tx, end, h, current, nil)
+		if e != nil || !incomplete || len(earlier) != 0 || len(items) != 1 || items[0].Episode() != current[0].Episode() {
+			t.Fatal("incorrect coverage after the index changed", items, earlier, incomplete, e)
+		}
+	}
+	if source, limited, e := claimWindow(t.Context(), tx, h); e != nil || !limited || source.Valid() {
+		t.Fatal("accepted a truncated prior window", source, e)
+	}
+}
+
 type publicationHistory struct {
 	Transaction
 	keys     []PublicationKey

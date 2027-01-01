@@ -3294,6 +3294,73 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						}
 					})
 					id := notice(me, "", "CLAIM", false)
+					// No actor has touched the signal. Simulate callers whose current
+					// reporting window no longer includes the failed admission.
+					roll := func(actor, read string, days int) (mainline.RiskInbox, error) {
+						a, p, grant := readerFor(actor)
+						end := r.CreatedAt.UTC().Truncate(time.Second).Add(time.Duration(days) * 24 * time.Hour)
+						return later.RiskInbox(ctx, a, p, projectID, domain.CheckWindow{From: end.Add(-7 * 24 * time.Hour), Until: end}, read, grant)
+					}
+					one := func(res mainline.RiskInbox) mainline.RiskReminder {
+						t.Helper()
+						var item mainline.RiskReminder
+						for _, x := range res.Items {
+							if x.Risk.Episode() != signal.Episode() {
+								if x.Read {
+									t.Fatal("receipt applied to unrelated risk")
+								}
+								continue
+							}
+							if item.ID != "" {
+								t.Fatal("duplicate after rollover")
+							}
+							item = x
+						}
+						if item.ID == "" {
+							t.Fatal("missing exact risk", res)
+						}
+						return item
+					}
+					for _, days := range []int{9, 31} {
+						res, e := roll(me, "", days)
+						if e != nil || res.PriorIncomplete {
+							t.Fatal("missed unclaimed trigger", days, res, e)
+						}
+						x := one(res)
+						if x.ID != id || x.Version != 0 || x.Task != "CLAIM" || x.Read || x.EvidenceWindow == nil ||
+							x.EvidenceWindow.Until != res.Window.Until || x.EvidenceWindow.From.After(r.CreatedAt) ||
+							!x.DueAt.Equal(x.Since.Add(30*time.Minute)) {
+							t.Fatal("first claim clock or evidence changed", x)
+						}
+						a, p, grant := readerFor(me)
+						h, e := later.CheckHistory(ctx, a, p, []devopsv1.ResourceID{projectID}, *x.EvidenceWindow, grant)
+						if e != nil || h.Risks == nil || h.Status != "READY" {
+							t.Fatal("cannot reopen source", e)
+						}
+						found := false
+						for _, candidate := range h.Risks.Items {
+							if candidate.Episode() == signal.Episode() {
+								found = true
+							}
+						}
+						if !found {
+							t.Fatal("lost original episode on reopening")
+						}
+					}
+					if res, e := roll(me, "", 32); e != nil || res.PriorIncomplete || len(res.Items) != 0 {
+						t.Fatal("unrecorded signal outside discovery range", res, e)
+					}
+					for _, actor := range []string{"user-reader", "user-hidden"} {
+						if res, e := roll(actor, "", 9); e != nil || len(res.Items) != 0 || res.PriorIncomplete != (actor == "user-hidden") {
+							t.Fatal("revealed historical claim", actor, res, e)
+						}
+						if _, e := roll(actor, id, 9); !errors.Is(e, mainline.ErrStale) {
+							t.Fatal("invisible source accepted a receipt", actor, e)
+						}
+					}
+					if res, e := roll(me, id, 9); e != nil || !one(res).Read {
+						t.Fatal("failed to acknowledge the original claim", res, e)
+					}
 					notice(me, id, "CLAIM", true)
 					notice(me, id, "CLAIM", true)
 					notice(me, "", "CLAIM", true)
@@ -3313,6 +3380,12 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					}
 					if _, e := inbox(me, id); !errors.Is(e, mainline.ErrStale) {
 						t.Fatal("accepted stale receipt", e)
+					}
+					if res, e := roll(me, id, 9); !errors.Is(e, mainline.ErrStale) || len(res.Items) != 0 {
+						t.Fatal("claim was already taken", res, e)
+					}
+					if res, e := roll(me, "", 9); e != nil || res.PriorIncomplete || one(res).Task != "HANDLE" || one(res).Version != 1 {
+						t.Fatal("duplicate after first assignment", res, e)
 					}
 					// Query a rolling window after the original checks have all aged out.
 					earlier := func(actor, readID string) (mainline.RiskInbox, error) {

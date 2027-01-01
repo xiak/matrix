@@ -131,9 +131,11 @@ export function currentDuty(item: RiskReminder, view: FollowUp) {
   const action: Record<RiskReminder["task"], RiskAction> = {
     HANDLE: "REPORT", RETURNED: "REPORT", CLAIM: "CLAIM", INTERVENE: "REASSIGN", REVIEW: "RETURN", VERIFY: "VERIFY"
   };
-  if (!last || view.events.length !== item.version || !view.actions.includes(action[item.task]) ||
-    last.recordedAt !== item.since || !validDeadline(item, view.observedAt)) return false;
+  if (view.events.length !== item.version || !view.actions.includes(action[item.task]) ||
+    !validDeadline(item, view.observedAt)) return false;
   const source = item.evidenceWindow;
+  if (!last) return !!source && item.task === "CLAIM" && view.state === "UNCLAIMED" && view.risk.state !== "CLEARED";
+  if (last.recordedAt !== item.since) return false;
   if (!source) return item.task === "INTERVENE";
   const series = item.risk.kind === "SLOW_DELIVERY" || item.risk.kind === "CHECK_FAILURES";
   return source.from === last.window.from && (series ? source.until >= last.window.until : source.until === last.window.until) &&
@@ -146,6 +148,7 @@ export function validateInbox(body: RiskInbox, tenant: string, actor: string, pr
     body.priorIncomplete !== undefined && typeof body.priorIncomplete !== "boolean" ||
     !Array.isArray(body.items) || body.items.length > 1024) invalid();
   const earlier = new Set<string>();
+  let discoveryStart: string | undefined;
   let carried = 0;
   const seen = new Set<string>();
   const keys = new Set<string>();
@@ -167,9 +170,16 @@ export function validateInbox(body: RiskInbox, tenant: string, actor: string, pr
     const source = item.evidenceWindow;
     if (source !== undefined) {
       if (!source || !validWindow(source) || source.pipelineId !== undefined || source.from >= period.from ||
-        source.until > period.until || version === 0 || task === "CLAIM" && version < 2 || ++carried > 64) invalid();
-      earlier.add(source.from + "/" + source.until);
-      if (earlier.size > 8) invalid();
+        source.until > period.until) invalid();
+      if (version === 0) {
+        // A first claim must include newer recovery evidence up to this cutoff.
+        if (source.until !== period.until || (discoveryStart && discoveryStart !== source.from)) invalid();
+        discoveryStart = source.from;
+      } else {
+        if (task === "CLAIM" && version < 2 || ++carried > 64) invalid();
+        earlier.add(source.from + "/" + source.until);
+        if (earlier.size > 8) invalid();
+      }
     }
     const key = [risk.kind, risk.runIds.slice(0, single ? 1 : min).join(","), risk.stepVersion].join("/");
     if (keys.has(key)) invalid();

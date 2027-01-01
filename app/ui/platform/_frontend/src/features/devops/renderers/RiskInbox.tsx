@@ -192,11 +192,12 @@ export function RiskAlerts({ inbox, current, visit }: {
           const { item, project, number, queue } = group;
           if (!project || !queue?.data) return null;
           const period = item.evidenceWindow ?? queue.data.window;
+          const priorClaim = !!item.evidenceWindow && item.version === 0;
           const title = project.name + " · " + project.id;
-          return <div key={number + item.reminderId} data-reminder={item.task} data-prior={item.evidenceWindow && "true"} data-urgency={item.urgency} data-read={String(item.read)} data-risk-project={project.id}>
+          return <div key={number + item.reminderId} data-reminder={item.task} data-prior-claim={priorClaim || undefined} data-prior={item.evidenceWindow && "true"} data-urgency={item.urgency} data-read={String(item.read)} data-risk-project={project.id}>
             <Button variant="ghost" data-action="visit-risk" onClick={() => visit({ project: project.id, item, period })}>
-              <Badge status={item.read ? "neutral" : item.task === "RETURNED" ? "danger" : "info"}>{t(item.task)}</Badge>
-              {item.evidenceWindow && <Badge status="neutral">{t("prior")}</Badge>}
+              <Badge status={item.read ? "neutral" : item.task === "RETURNED" ? "danger" : "info"}>{t(priorClaim ? "priorClaim" : item.task)}</Badge>
+              {item.evidenceWindow && !priorClaim && <Badge status="neutral">{t("prior")}</Badge>}
               {groups.length > 1 && <bdi title={title}>{label(group)}</bdi>}
               <span>{r(item.risk.kind)} · {r(item.risk.state)}</span>
               <bdi title={item.risk.runIds[0]}>{item.pipelineId} · {item.repositoryBindingId} · …{item.risk.runIds[0]!.slice(-8)}

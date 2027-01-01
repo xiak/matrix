@@ -1134,6 +1134,27 @@ func TestRiskContinuityRetainsTheTriggerAndAdmitsLaterRecovery(t *testing.T) {
 	start := time.Date(2026, 12, 1, 1, 2, 3, 0, time.UTC)
 	prior := CheckWindow{From: start, Until: start.Add(7 * 24 * time.Hour)}
 	next := CheckWindow{From: prior.Until, Until: start.Add(14 * 24 * time.Hour)}
+	left := next.EarlierChecks()
+	if !left.Valid() || left.From != next.Until.Add(-31*24*time.Hour) || left.Until != next.From || (CheckWindow{From: left.From, Until: next.Until}).EarlierChecks().Valid() {
+		t.Fatal("first-claim discovery must respect the same report horizon", left)
+	}
+	trigger := DeliveryRisk{Kind: "CHECK_FAILURES", State: "ACTIVE", RunIDs: []devopsv1.ResourceID{"a", "b", "c"}}
+	samples := map[devopsv1.ResourceID]RiskEvidence{
+		"a": {Check: CheckSample{RunID: "a", StartedAt: next.From.Add(-time.Millisecond)}},
+		"b": {Check: CheckSample{RunID: "b", StartedAt: next.From}},
+	}
+	if !trigger.OpenedBefore(next.From, samples) || trigger.OpenedBefore(next.From.Add(-time.Millisecond), samples) {
+		t.Fatal("lost cross-boundary trigger")
+	}
+	trigger.State = "CLEARED"
+	if trigger.OpenedBefore(next.From, samples) {
+		t.Fatal("recovered before first claim")
+	}
+	trigger.State = "VERIFYING"
+	delete(samples, "b")
+	if trigger.OpenedBefore(next.From, samples) {
+		t.Fatal("incomplete trigger")
+	}
 	for _, kind := range []string{"DELIVERY_FAILURE", "STALLED"} {
 		if FollowUpWindow(kind, prior, next) != prior {
 			t.Fatal("single-run observations follow the original check")

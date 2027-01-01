@@ -8679,7 +8679,7 @@ it.each([false, true])("rechecks the owner and version before offering intervent
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it("rejects invented prior windows, unrecorded carryovers and malformed coverage", () => {
+it("rejects invented prior windows, mismatched discovery cutoffs and malformed coverage", () => {
   const inbox = inboxSample(), item = inbox.items[0]!;
   const source = { from: "2026-12-08T00:00:01Z", until: week.until };
   const valid = (body: RiskInbox) => validateInbox(body, "tenant", "reviewer", "sales", week);
@@ -8689,8 +8689,57 @@ it("rejects invented prior windows, unrecorded carryovers and malformed coverage
     expect(() => valid({ ...inbox, items: [{ ...item, evidenceWindow }] })).toThrow();
   }
   expect(() => valid({ ...inbox, priorIncomplete: "no" } as unknown as RiskInbox)).toThrow();
-  expect(() => valid({ ...inbox, items: [{ ...item, evidenceWindow: source, task: "CLAIM", version: 0,
-    risk: { ...item.risk, state: "ACTIVE" }, dueAt: late(1).replace("T01:02", "T01:32") }] })).toThrow();
+  const first: RiskInbox["items"][number] = { ...item, evidenceWindow: source, task: "CLAIM", version: 0,
+    risk: { ...item.risk, state: "ACTIVE" }, dueAt: late(1).replace("T01:02", "T01:32") };
+  expect(valid({ ...inbox, items: [first] }).items[0]).toEqual(first);
+  const other = { ...first, reminderId: sourceDigest, risk: { ...first.risk, stepVersion: 6 } };
+  expect(valid({ ...inbox, items: [first, other] }).items).toHaveLength(2);
+  expect(() => valid({ ...inbox, items: [first, { ...other, evidenceWindow: { ...source, from: "2026-12-08T00:00:00Z" } }] })).toThrow();
+  for (const invalid of [{ version: 1 }, { task: "HANDLE" as const }, { risk: item.risk },
+    { evidenceWindow: { ...source, until: week.from } }]) {
+    expect(() => valid({ ...inbox, items: [{ ...first, ...invalid }] })).toThrow();
+  }
+});
+
+it("distinguishes earlier first claims from recorded work and opens their complete interval", async () => {
+  const visit = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("risk-subscriptions")) return Response.json(subscriptionList(["sales"]));
+    const data = await alertResponse(url, "sales").json();
+    const from = new Date(Date.parse(data.window.from) - 86400000).toISOString().replace(".000Z", "Z");
+    const item = data.items[0];
+    return Response.json({ ...data, items: [{ ...item, task: "CLAIM", version: 0,
+      dueAt: late(1).replace("T01:02", "T01:32"), risk: { ...item.risk, state: "ACTIVE" },
+      evidenceWindow: { from, until: data.window.until } }] });
+  }));
+  render(<LocaleProvider><AlertDesk visit={visit} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-prior-claim=true][data-reminder=CLAIM]")).toBeTruthy());
+  inboxAction("visit-risk");
+  const value = visit.mock.calls[0]![0] as RiskTarget;
+  expect(value.period).toEqual(value.item.evidenceWindow);
+  expect(Date.parse(value.period.until) - Date.parse(value.period.from)).toBe(8 * 86400000);
+});
+
+it.each([false, true])("refreshes ownership before allowing a historical first claim (already taken %s)", async taken => {
+  const ready = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED"],
+    { published: 1, deployFailed: 1, timeToPublish: band(2) });
+  const { view } = riskSnapshot();
+  const risk = ready.risks.items[0]!;
+  const response = { ...view, risk, state: taken ? "OWNED" : "UNCLAIMED", owner: taken ? "operator" : undefined,
+    events: taken ? [{ ...view.events[0], risk }] : [], actions: taken ? ["REASSIGN"] : ["CLAIM"] };
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] }))
+    .mockResolvedValueOnce(Response.json(response));
+  vi.stubGlobal("fetch", request);
+  const item = inboxSample().items[0]!;
+  render(<LocaleProvider><DeliveryInsights project={{ id: "sales", name: "sales" }} subjectId="reviewer"
+    target={{ project: "sales", item: { ...item, task: "CLAIM", version: 0, evidenceWindow: week,
+      dueAt: late(1).replace("T01:02", "T01:32"), risk: { ...item.risk, state: "ACTIVE" } }, period: week }}
+    tenant="tenant" credential="browser" routes={installedRoutes} backLabel="Back" onBack={vi.fn()} onExpired={expire} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-risk-follow]")).toBeTruthy());
+  expect(insightSelectors("[data-risk-follow]").getAttribute("data-risk-follow")).toEqual(response.state);
+  expect(!!insightSelectors("[data-risk-action=CLAIM]")).toBe(!taken);
+  expect(insightSelectors("[data-risk-action=REASSIGN]")).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("opens a prior risk from its source interval and never reports incomplete coverage as caught up", async () => {
