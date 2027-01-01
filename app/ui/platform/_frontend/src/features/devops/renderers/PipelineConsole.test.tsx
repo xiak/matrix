@@ -8701,6 +8701,29 @@ it("rejects invented prior windows, mismatched discovery cutoffs and malformed c
   }
 });
 
+it("limits older first claims to exact delivery admissions outside the shared lookback", () => {
+  const inbox = inboxSample(), item = inbox.items[0]!;
+  const evidenceWindow = { from: "2026-11-19T23:59:59Z", until: "2026-11-20T00:00:00Z" };
+  const older: RiskInbox["items"][number] = { ...item, task: "CLAIM", version: 0, evidenceWindow,
+    risk: { ...item.risk, state: "ACTIVE" }, dueAt: late(1).replace("T01:02", "T01:32") };
+  const valid = (...items: RiskInbox["items"]) => validateInbox({ ...inbox, items }, "tenant", "reviewer", "sales", week);
+  expect(valid(older).items[0]).toEqual(older);
+  const stall = { ...older, reminderId: sourceDigest, risk: { ...older.risk, kind: "STALLED" as const, stepVersion: 8 } };
+  expect(valid(older, stall).items).toHaveLength(2);
+  expect(() => valid(older, { ...stall, pipelineId: "another" })).toThrow();
+  expect(() => valid(older, { ...stall, evidenceWindow: { from: "2026-11-19T23:59:58Z", until: evidenceWindow.from } })).toThrow();
+  for (const window of [{ ...evidenceWindow, from: "2026-11-19T23:59:58Z" },
+    { from: "2026-11-20T00:00:00Z", until: "2026-11-20T00:00:01Z" }]) {
+    expect(() => valid({ ...older, evidenceWindow: window })).toThrow();
+  }
+  expect(() => valid({ ...older, risk: { kind: "CHECK_FAILURES", state: "ACTIVE", runIds: [runId, runId.slice(0, -1) + "2"] } })).toThrow();
+  const admissions = Array.from({ length: 9 }, (_, i) => ({ ...older, reminderId: "sha256:" + String(i).repeat(64),
+    risk: { ...older.risk, runIds: [runId.slice(0, -1) + i] },
+    evidenceWindow: { from: "2026-11-18T00:00:0" + i + "Z", until: "2026-11-18T00:00:0" + (i + 1) + "Z" } }));
+  expect(valid(...admissions.slice(0, 8)).items).toHaveLength(8);
+  expect(() => valid(...admissions)).toThrow();
+});
+
 it("distinguishes earlier first claims from recorded work and opens their complete interval", async () => {
   const visit = vi.fn();
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -8721,22 +8744,25 @@ it("distinguishes earlier first claims from recorded work and opens their comple
 });
 
 it.each([false, true])("refreshes ownership before allowing a historical first claim (already taken %s)", async taken => {
+  const source = { from: observedAt, until: "2026-12-20T01:02:04Z" };
   const ready = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED"],
     { published: 1, deployFailed: 1, timeToPublish: band(2) });
   const { view } = riskSnapshot();
   const risk = ready.risks.items[0]!;
   const response = { ...view, risk, state: taken ? "OWNED" : "UNCLAIMED", owner: taken ? "operator" : undefined,
     events: taken ? [{ ...view.events[0], risk }] : [], actions: taken ? ["REASSIGN"] : ["CLAIM"] };
-  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] }))
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...ready, window: source, projectIds: ["sales"] }))
     .mockResolvedValueOnce(Response.json(response));
   vi.stubGlobal("fetch", request);
   const item = inboxSample().items[0]!;
   render(<LocaleProvider><DeliveryInsights project={{ id: "sales", name: "sales" }} subjectId="reviewer"
-    target={{ project: "sales", item: { ...item, task: "CLAIM", version: 0, evidenceWindow: week,
-      dueAt: late(1).replace("T01:02", "T01:32"), risk: { ...item.risk, state: "ACTIVE" } }, period: week }}
+    target={{ project: "sales", item: { ...item, task: "CLAIM", version: 0, evidenceWindow: source,
+      dueAt: late(1).replace("T01:02", "T01:32"), risk: { ...item.risk, state: "ACTIVE" } }, period: source }}
     tenant="tenant" credential="browser" routes={installedRoutes} backLabel="Back" onBack={vi.fn()} onExpired={expire} /></LocaleProvider>);
   await waitFor(() => expect(insightSelectors("[data-risk-follow]")).toBeTruthy());
   expect(insightSelectors("[data-risk-follow]").getAttribute("data-risk-follow")).toEqual(response.state);
+  expect(insightSelectors("[data-prior-window]").textContent).toContain("01:02:03");
+  expect(insightSelectors("[data-prior-window]").textContent).not.toContain("01:02:04");
   expect(!!insightSelectors("[data-risk-action=CLAIM]")).toBe(!taken);
   expect(insightSelectors("[data-risk-action=REASSIGN]")).toBeNull();
   expect(request).toHaveBeenCalledTimes(2);

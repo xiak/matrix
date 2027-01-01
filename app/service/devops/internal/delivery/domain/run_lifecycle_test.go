@@ -1190,6 +1190,35 @@ func TestRiskContinuityRetainsTheTriggerAndAdmitsLaterRecovery(t *testing.T) {
 	}
 }
 
+func TestHistoricalDeliveryUsesTheOriginalAdmissionAndOnlyItsOpenSignal(t *testing.T) {
+	end := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
+	w := CheckWindow{From: end.Add(-7 * 24 * time.Hour), Until: end}
+	boundary := end.Add(-31 * 24 * time.Hour)
+	if w.EarlierDelivery(boundary).Valid() || w.EarlierDelivery(time.Time{}).Valid() {
+		t.Fatal("overlapping admission cohorts")
+	}
+	span := w.EarlierDelivery(boundary.Add(-time.Nanosecond))
+	if !span.Valid() || span.From != boundary.Add(-time.Second) || span.Until != boundary {
+		t.Fatal("lost the last fractional second", span)
+	}
+	for _, kind := range []string{"STALLED", "DELIVERY_FAILURE"} {
+		r := DeliveryRisk{Kind: kind, State: riskActive, RunIDs: []devopsv1.ResourceID{"old"}, StepVersion: 2}
+		if !r.OpenOnRun("old") || r.OpenOnRun("sibling") {
+			t.Fatal("incorrect run", kind)
+		}
+		r.State = riskCleared
+		if r.OpenOnRun("old") {
+			t.Fatal("revived a resolved delivery", kind)
+		}
+	}
+	for _, kind := range []string{"CHECK_FAILURES", "SLOW_DELIVERY"} {
+		r := DeliveryRisk{Kind: kind, State: riskActive, RunIDs: []devopsv1.ResourceID{"old", "b", "c", "d", "e"}}
+		if r.OpenOnRun("old") {
+			t.Fatal("inferred trend from a single admission", kind)
+		}
+	}
+}
+
 func TestRiskSubscriptionsKeepStablePersonalSlots(t *testing.T) {
 	s := RiskSubscriptions{Items: []RiskSubscription{}}
 	add := func(id devopsv1.ResourceID) RiskSubscriptionChange {

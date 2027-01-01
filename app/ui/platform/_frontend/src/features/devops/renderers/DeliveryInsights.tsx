@@ -9,6 +9,7 @@ import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { RiskAlerts, RiskNotice, type RiskTarget, type useRiskInbox } from "./RiskInbox";
 import { DeliveryRisks } from "./DeliveryRisks";
+import { admissionSecond } from "../repositories/riskFollowUp";
 import { CheckEntry, HistoryProgress } from "./CheckMetrics";
 import { ChangeTimingDialog, duration } from "./ChangeTiming";
 import { runMarkers } from "./DeliveryWorkbench";
@@ -113,7 +114,9 @@ export default function DeliveryInsights(props: Props) {
         </Button>)}
       </div>
       {period === "prior" ? <span data-prior-window="">
-        {r("priorWindow")} <UtcTimestamp value={utc(draft.from)} /> – <UtcTimestamp value={utc(draft.until)} />
+        {target && admissionSecond(target.item)
+          ? <>{r("admission")} <UtcTimestamp value={utc(draft.from)} /> · {r("laterReceipts")}</>
+          : <>{r("priorWindow")} <UtcTimestamp value={utc(draft.from)} /> – <UtcTimestamp value={utc(draft.until)} /></>}
       </span> : period > 0 && <span>{draft.from.slice(0, 10)} – {date(Date.parse(utc(draft.until)) - dayMs)} UTC</span>}
       {report && <span>{m("asOf")} <UtcTimestamp value={report.observedAt} /></span>}
     </div>

@@ -1386,9 +1386,10 @@
     "watch": "Enable reminders",
     "interval": "Last 7 UTC days and earlier risks · Checked every 2 minutes while visible",
     "priorClaim": "Earlier · Unclaimed",
+    "deliveryClaim": "Older run · Unclaimed",
     "prior": "Carried over",
     "priorIncomplete": "Some earlier records could not be checked. Only confirmed tasks are shown. Refresh to retry.",
-    "priorHelp": "Initial claims cover unresolved risks from the last 31 days. Existing follow-ups keep their original deadlines across weeks. Check and latency trends cover up to 31 days from the original window start.",
+    "priorHelp": "Initial claims cover the last 31 days. Older deployment failures, rollback failures and stalled receipts stay with the run until resolved. Deadlines carry over. Check and latency trends cover up to 31 days from the original window start.",
     "scope": "Watch up to 8 projects in My work. Subscriptions follow your account within this tenant.",
     "stopFor": "Stop reminders for {project}",
     "limit": "You already watch 8 projects. Stop reminders for a project in My work first.",
@@ -1418,6 +1419,8 @@
   },
   "DeliveryRisks": {
     "priorWindow": "Earlier risk · Evidence window",
+    "admission": "Original run admitted",
+    "laterReceipts": "Includes later delivery receipts",
     "reminderChanged": "Evidence changed. Refresh your inbox to open a current reminder.",
     "follow": {
       "open": "Follow-up",

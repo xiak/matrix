@@ -3152,6 +3152,34 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				len(initial.Items) != 1 || initial.Items[0].Delivery == nil || initial.Items[0].Delivery.ArtifactID != "" || initial.Items[0].Delivery.MergeCommit != candidate.Commit {
 				t.Fatalf("expected original pair and build only: %+v", initial)
 			}
+			assertUnsettled := func(want bool) {
+				t.Helper()
+				if err := repository.WithinMainline(ctx, editor, func(tx mainline.Transaction, _ time.Time) error {
+					keys, err := tx.UnsettledDeliveries(ctx, r.CreatedAt.Add(90*24*time.Hour), domain.MaxCheckSamples+1)
+					if err != nil {
+						return err
+					}
+					found := false
+					for _, k := range keys {
+						if k.ProjectID != projectID {
+							return errors.New("cross-project admission")
+						}
+						if k.RunID == r.ID {
+							if found || k.PipelineID != r.PipelineID || !k.StartedAt.Equal(r.CreatedAt) {
+								return errors.New("ambiguous admission")
+							}
+							found = true
+						}
+					}
+					if found != want {
+						return fmt.Errorf("eligibility for %s = %t", stage.Phase, found)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertUnsettled(true)
 			t.Run("risk review ages authorized receipts without changing the ledger", func(t *testing.T) {
 				later := ledger
 				later.Store = historyClock{ledger.Store, initial.Items[0].Delivery.Steps[0].ReceivedAt.Add(30 * time.Minute)}
@@ -3321,14 +3349,15 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						}
 						return item
 					}
-					for _, days := range []int{9, 31} {
+					for _, days := range []int{9, 31, 32, 365} {
 						res, e := roll(me, "", days)
 						if e != nil || res.PriorIncomplete {
 							t.Fatal("missed unclaimed trigger", days, res, e)
 						}
 						x := one(res)
 						if x.ID != id || x.Version != 0 || x.Task != "CLAIM" || x.Read || x.EvidenceWindow == nil ||
-							x.EvidenceWindow.Until != res.Window.Until || x.EvidenceWindow.From.After(r.CreatedAt) ||
+							days <= 31 && x.EvidenceWindow.Until != res.Window.Until ||
+							days > 31 && *x.EvidenceWindow != res.Window.EarlierDelivery(r.CreatedAt) || x.EvidenceWindow.From.After(r.CreatedAt) ||
 							!x.DueAt.Equal(x.Since.Add(30*time.Minute)) {
 							t.Fatal("first claim clock or evidence changed", x)
 						}
@@ -3347,19 +3376,21 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 							t.Fatal("lost original episode on reopening")
 						}
 					}
-					if res, e := roll(me, "", 32); e != nil || res.PriorIncomplete || len(res.Items) != 0 {
-						t.Fatal("unrecorded signal outside discovery range", res, e)
-					}
-					for _, actor := range []string{"user-reader", "user-hidden"} {
-						if res, e := roll(actor, "", 9); e != nil || len(res.Items) != 0 || res.PriorIncomplete != (actor == "user-hidden") {
-							t.Fatal("revealed historical claim", actor, res, e)
+					for _, days := range []int{9, 365} {
+						for _, actor := range []string{"user-reader", "user-hidden"} {
+							if res, e := roll(actor, "", days); e != nil || len(res.Items) != 0 || res.PriorIncomplete != (actor == "user-hidden") {
+								t.Fatal("revealed historical claim", actor, res, e)
+							}
+							if _, e := roll(actor, id, days); !errors.Is(e, mainline.ErrStale) {
+								t.Fatal("invisible source accepted a receipt", actor, e)
+							}
 						}
-						if _, e := roll(actor, id, 9); !errors.Is(e, mainline.ErrStale) {
-							t.Fatal("invisible source accepted a receipt", actor, e)
-						}
 					}
-					if res, e := roll(me, id, 9); e != nil || !one(res).Read {
+					if res, e := roll(me, id, 365); e != nil || !one(res).Read {
 						t.Fatal("failed to acknowledge the original claim", res, e)
+					}
+					if res, e := roll(me, "", 9); e != nil || !one(res).Read {
+						t.Fatal("read receipt lost across admission boundary", e)
 					}
 					notice(me, id, "CLAIM", true)
 					notice(me, id, "CLAIM", true)
@@ -3381,7 +3412,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					if _, e := inbox(me, id); !errors.Is(e, mainline.ErrStale) {
 						t.Fatal("accepted stale receipt", e)
 					}
-					if res, e := roll(me, id, 9); !errors.Is(e, mainline.ErrStale) || len(res.Items) != 0 {
+					if res, e := roll(me, id, 365); !errors.Is(e, mainline.ErrStale) || len(res.Items) != 0 {
 						t.Fatal("claim was already taken", res, e)
 					}
 					if res, e := roll(me, "", 9); e != nil || res.PriorIncomplete || one(res).Task != "HANDLE" || one(res).Version != 1 {
@@ -3521,6 +3552,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				}
 			})
 			advance(false)
+			assertUnsettled(false)
 			assertGap(2, 0)
 			consume()
 			published := history(reader)
@@ -3538,6 +3570,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				}
 			})
 			advance(true)
+			assertUnsettled(false)
 			assertGap(2, 0)
 			consume()
 			t.Run("authorized stage observations reconcile gaps independently of check completion", func(t *testing.T) {
@@ -3845,6 +3878,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if e != nil || stage.Phase != phase {
 					t.Fatalf("signed %s: %v", phase, e)
 				}
+				assertUnsettled(phase == domain.RollingBack)
 			}
 			restored, e := ledger.Workbench(ctx, view, r.PipelineID)
 			if e != nil || restored.Rollback == nil || *restored.Rollback != request || len(restored.Deliveries) == 0 ||
