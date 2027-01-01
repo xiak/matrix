@@ -53,6 +53,33 @@ func FollowUpWindow(kind string, original, current CheckWindow) CheckWindow {
 	return original
 }
 
+// Look for a first claim only where the trigger and any subsequent
+// recovery still fit in a single authorized report ending at this cutoff.
+func (w CheckWindow) EarlierChecks() CheckWindow {
+	prior := CheckWindow{From: w.Until.Add(-maxCheckSpan), Until: w.From}
+	if !prior.Valid() {
+		return CheckWindow{}
+	}
+	return prior
+}
+
+// Later observations can resolve an old signal. A new failure after a
+// recovery belongs to its own trigger, even in the same pipeline.
+func (r DeliveryRisk) OpenedBefore(boundary time.Time, samples map[devops.ResourceID]RiskEvidence) bool {
+	if r.State != riskActive && r.State != riskVerifying {
+		return false
+	}
+	earlier := false
+	for _, id := range r.RunIDs[:r.triggerSize()] {
+		s, ok := samples[id]
+		if !ok || s.Check.RunID != id || s.Check.StartedAt.IsZero() {
+			return false
+		}
+		earlier = earlier || s.Check.StartedAt.Before(boundary)
+	}
+	return earlier
+}
+
 // A rolling window can turn a suffix of one incident into a new pair of
 // failures. Do not offer a second initial claim for the same ordered trigger.
 func (r DeliveryRisk) CoversTrigger(other DeliveryRisk) bool {

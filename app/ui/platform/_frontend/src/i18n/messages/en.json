@@ -1384,10 +1384,11 @@
     "all": "All projects ({count})",
     "pending": "{unread} unread",
     "watch": "Enable reminders",
-    "interval": "Last 7 UTC days and open follow-ups · Checked every 2 minutes while visible",
+    "interval": "Last 7 UTC days and earlier risks · Checked every 2 minutes while visible",
+    "priorClaim": "Earlier · Unclaimed",
     "prior": "Carried over",
     "priorIncomplete": "Some earlier records could not be checked. Only confirmed tasks are shown. Refresh to retry.",
-    "priorHelp": "Earlier risks appear only after follow-up has started. Open a task to check its evidence. Deadlines do not restart. Check and latency trends cover up to 31 days from the original window start.",
+    "priorHelp": "Initial claims cover unresolved risks from the last 31 days. Existing follow-ups keep their original deadlines across weeks. Check and latency trends cover up to 31 days from the original window start.",
     "scope": "Watch up to 8 projects in My work. Subscriptions follow your account within this tenant.",
     "stopFor": "Stop reminders for {project}",
     "limit": "You already watch 8 projects. Stop reminders for a project in My work first.",
@@ -1416,7 +1417,7 @@
     "VERIFY": "Verify recovery"
   },
   "DeliveryRisks": {
-    "priorWindow": "Carried over · Evidence window",
+    "priorWindow": "Earlier risk · Evidence window",
     "reminderChanged": "Evidence changed. Refresh your inbox to open a current reminder.",
     "follow": {
       "open": "Follow-up",

@@ -23594,7 +23594,7 @@
     },
     "/v1/projects/{projectId}/risk-inbox": {
       "get": {
-        "description": "Requires the same complete single-project history and risk read access as follow-up. Tasks depend on current handle and independent review rights. POST uses the reminderId itself as the Idempotency-Key. A read receipt affects the current viewer and exact task evidence only. Only unresolved recorded episodes can be carried from an earlier window. evidenceWindow identifies the exact authorized interval to reopen. priorIncomplete flags an incomplete historical recheck without identifying unavailable sources. An incomplete primary window or obsolete reminder returns 409.",
+        "description": "Requires the same complete single-project history and risk read access as follow-up. Tasks depend on current handle and independent review rights. POST uses the reminderId itself as the Idempotency-Key. A read receipt affects the current viewer and exact task evidence only. Handlers can also claim unresolved earlier triggers within 31 days of until, including the current interval. Such reminders have version zero and one shared evidenceWindow ending at until. Recorded unresolved episodes follow their original evidence independently. evidenceWindow identifies the exact authorized interval to reopen. priorIncomplete flags an incomplete historical recheck without identifying unavailable sources. An incomplete primary window or obsolete reminder returns 409.",
         "operationId": "getRiskInbox",
         "parameters": [
           {
