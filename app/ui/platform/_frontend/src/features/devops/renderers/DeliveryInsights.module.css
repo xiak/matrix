@@ -239,6 +239,7 @@
 }
 .queue > div + div { border-block-start: var(--xiak-border-subtle); }
 .queue [data-action=visit-risk] {
+  position: relative;
   display: flex;
   flex: 1 1 0;
   flex-wrap: wrap;
@@ -248,7 +249,12 @@
   text-align: start;
   white-space: normal;
   padding: .375rem;
+  padding-inline-end: calc(.75rem + var(--xiak-control-icon-size));
   gap: .25rem .625rem;
+}
+.queue [data-action=visit-risk] > svg {
+  position: absolute;
+  inset-inline-end: .375rem;
 }
 .deadlinePolicy summary { cursor: pointer; color: var(--xiak-color-accent-text); }
 .deadlinePolicy p { margin: .375rem 0 0; max-width: 62rem; line-height: 1.6; }
@@ -264,7 +270,8 @@
   font-weight: 400;
   color: var(--xiak-color-text-muted);
 }
-@container (max-width: 64rem) {
+.deadline time span { white-space: nowrap; }
+@container (max-width: 50rem) {
   .deadline { flex-basis: 100%; margin-inline-start: 0; }
 }
 @container (max-width: 32rem) {
@@ -275,4 +282,9 @@
   .queue [data-action=visit-risk] { padding-inline: 0; }
   .queue [data-action=visit-risk] > svg { display: none; }
   .queue [data-action=read-risk] { padding-inline: .1875rem; }
+}
+@container (max-width: 22rem) {
+  .queue > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .queue > div > :last-child { justify-self: end; }
+  .queue [data-action=visit-risk] { padding-block-end: 0; }
 }
