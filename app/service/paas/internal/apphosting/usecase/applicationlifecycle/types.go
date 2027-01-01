@@ -6,6 +6,7 @@ import (
 	"time"
 
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
+	"github.com/xiak/matrix/app/service/paas/internal/apphosting/domain"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/port"
 	"github.com/xiak/matrix/app/service/paas/internal/audit"
 )
@@ -162,6 +163,7 @@ type Transaction interface {
 		paasv1.ResourceID,
 		int,
 	) ([]paasv1.Deployment, paasv1.ResourceID, error)
+	LoadDeploymentWatch(context.Context, paasv1.ResourceID) (domain.DeploymentWatch, error)
 	LoadDeploymentRuntime(
 		context.Context,
 		paasv1.ResourceID,

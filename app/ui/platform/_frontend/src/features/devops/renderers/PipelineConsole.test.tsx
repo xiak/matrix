@@ -14,6 +14,8 @@ import { repositoryBindingsClient, type RepositoryBinding } from "../repositorie
 import { taskCatalog } from "../repositories/taskCatalog";
 import { checkPlan } from "../repositories/planCheck";
 import { hostingObserver } from "../repositories/hostingObserver";
+import DeploymentWatch from "./DeploymentWatch";
+import { watchClient } from "../repositories/deploymentWatch";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import PipelineConsole from "./PipelineConsole";
 import ProjectCreation from "./ProjectCreation";
@@ -753,6 +755,108 @@ const paired = {
   artifacts: [artifact],
   flows: [replay, { ...flow, stages: stages(...Array(5).fill("SUCCEEDED")), history: deployingHistory }]
 };
+
+const rollbackReceipt = { ...rolling, observedResourceVersion: 6, operationId: "restore-23", applicationRevisionId: "revision-1" };
+const restored = {
+  ...paired, rollbackRequest: { runId, version: 5, artifactId: artifact.id, deploymentId: "prod", generation: 2, previousRevisionId: "revision-1" },
+  deliveries: [{ ...paired.deliveries[0], phase: "ROLLED_BACK", version: 7, handoff: rollbackReceipt }],
+  flows: [replay, { ...flow, stages: stages(...Array(6).fill("SUCCEEDED")),
+    history: [...deployingHistory, receipt("ROLLING_BACK", 6, rolling), receipt("ROLLED_BACK", 7, rollbackReceipt)] }]
+};
+const alertAt = "2026-12-20T01:02:04Z";
+const sampleAt = "2026-12-20T01:02:08Z";
+const alert = { id: digest, generation: 2, severity: "CRITICAL", reason: "PROBE", openedAt: alertAt, lastSeenAt: alertAt };
+const watch = { state: "ALERT", operationId: "deploy-23", checkedAt: sampleAt, sampledAt: alertAt,
+  validUntil: "2026-12-20T01:03:05Z", alert };
+const fault = {
+  tenantId: "tenant", ...slot.profile.target, resourceVersion: 5, generation: 2, observedGeneration: 2,
+  revisionId: "revision-2", observedRevisionId: "revision-2", placementPolicyId: "placement", phase: "READY",
+  desiredState: "RUNNING", health: "UNHEALTHY", observedAt, runtimeVerified: true, digest,
+  components: [{ name: "web", replicas: 2, artifactDigest: digest, configurationRevisionIds: [] }], watch
+};
+const stable = { ...fault, resourceVersion: 6, generation: 3, observedGeneration: 3, health: "HEALTHY",
+  revisionId: "revision-1", observedRevisionId: "revision-1", watch: { ...watch, operationId: "restore-23",
+    state: "STABLE", previousHealthyAt: "2026-12-20T01:02:06Z", sampledAt: sampleAt, alert: { ...alert, recoveredAt: sampleAt } } };
+const watchApi = () => watchClient(installedRoutes, "tenant", "browser", "sales", "orders");
+const observedWatch = () => watchApi().read(new AbortController().signal);
+
+it("requires two distinct post-rollback passes for the signed revision and drops recovery when access is lost", async () => {
+  const reads = vi.fn().mockResolvedValueOnce(Response.json(restored))
+    .mockResolvedValueOnce(Response.json({ ...stable, watch: { ...stable.watch, previousHealthyAt: observedAt } }))
+    .mockResolvedValueOnce(Response.json(restored)).mockResolvedValueOnce(Response.json(stable))
+    .mockResolvedValueOnce(Response.json(restored)).mockResolvedValueOnce(Response.json({}, { status: 403 }));
+  vi.stubGlobal("fetch", reads);
+  const { container } = render(<LocaleProvider><DeploymentWatch tenant="tenant" credential="browser" routes={installedRoutes}
+    project={{ id: "sales", name: "Sales" }} pipelines={[{ id: "orders", name: "Orders" }]} salesClosed={false}
+    backLabel="Back" onBack={vi.fn()} onExpired={vi.fn()} /></LocaleProvider>);
+  const status = () => container.querySelector("[data-watch-state]")?.getAttribute("data-watch-state");
+  const refresh = () => fireEvent.click(container.querySelector('[data-action="refresh-watch"]')!);
+  await waitFor(() => expect(status()).toBe("VERIFYING"));
+  expect(container.querySelector("[data-watch-passes]")?.textContent).toBe("1 / 2");
+  refresh();
+  await waitFor(() => expect(status()).toBe("RECOVERED"));
+  expect(container.querySelector("[data-watch-passes]")?.textContent).toBe("2 / 2");
+  refresh();
+  expect(status()).toBeUndefined();
+  await waitFor(() => expect(reads).toHaveBeenCalledTimes(6));
+  expect(container.textContent).not.toContain("restore-23");
+});
+
+it("refuses stale confirmation after a replacement incident even if it concerns the very same deployment", async () => {
+  const reads = vi.fn().mockResolvedValueOnce(Response.json(paired)).mockResolvedValueOnce(Response.json(fault))
+    .mockResolvedValueOnce(Response.json(paired)).mockResolvedValueOnce(Response.json({
+      ...fault, watch: { ...watch, alert: { ...alert, id: "sha256:" + "e".repeat(64) } }
+    }));
+  vi.stubGlobal("fetch", reads);
+  const row = await observedWatch();
+  expect(row?.state).toBe("ALERT");
+  expect(row?.rollback).toBeTruthy();
+  await expect(watchApi().rollback(row!.rollback!, new AbortController().signal)).rejects.toMatchObject({ status: 409 });
+  expect(reads.mock.calls.every(([, init]) => init.method !== "POST")).toBe(true);
+});
+
+it("requests rollback of only the authorized alert target and keeps an accepted request pending", async () => {
+  const command = { runId, version: 5, artifactId: artifact.id, deploymentId: "prod", generation: 2, previousRevisionId: "revision-1" };
+  const reads = vi.fn().mockResolvedValueOnce(Response.json(paired)).mockResolvedValueOnce(Response.json(fault))
+    .mockResolvedValueOnce(Response.json(paired)).mockResolvedValueOnce(Response.json(fault))
+    .mockResolvedValueOnce(Response.json(command)).mockResolvedValueOnce(Response.json({ ...paired, rollbackRequest: command }))
+    .mockResolvedValueOnce(Response.json(fault));
+  vi.stubGlobal("fetch", reads);
+  const { container } = render(<LocaleProvider><DeploymentWatch tenant="tenant" credential="browser" routes={installedRoutes}
+    project={{ id: "sales", name: "Sales" }} pipelines={[{ id: "orders", name: "Orders" }]} salesClosed={false}
+    backLabel="Back" onBack={vi.fn()} onExpired={vi.fn()} /></LocaleProvider>);
+  await waitFor(() => expect(container.querySelector('[data-action="watch-rollback"]')).toBeTruthy());
+  fireEvent.click(container.querySelector('[data-action="watch-rollback"]')!);
+  expect(reads).toHaveBeenCalledTimes(2);
+  fireEvent.click(document.querySelector('[data-confirm="watch-rollback"]')!);
+  await waitFor(() => expect(container.querySelector('[data-watch-state="QUEUED"]')).toBeTruthy());
+  const posts = reads.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(posts[0]![0]).toBe(installedRoutes.devops + "pipelines/orders/delivery/rollback");
+  expect(JSON.parse(posts[0]![1].body)).toEqual(command);
+  expect(posts[0]![1].headers["Idempotency-Key"]).toBeTruthy();
+  expect(container.querySelector('[data-action="watch-rollback"]')).toBeNull();
+});
+
+it.each([
+  { ...fault, resourceVersion: 7 }, { ...fault, revisionId: "replacement" },
+  { ...fault, watch: { ...watch, operationId: "deploy-24" } },
+  { ...fault, components: [{ ...fault.components[0], artifactDigest: "sha256:" + "f".repeat(64) }] }
+])("blocks deployment rollback when the observed target has drifted %#", async changed => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(paired)).mockResolvedValueOnce(Response.json(changed)));
+  const row = await observedWatch();
+  expect(row?.state).toBe("DRIFT");
+  expect(row?.rollback).toBeUndefined();
+});
+
+it.each([
+  { previousHealthyAt: sampleAt }, { validUntil: sampleAt }, { alert }, { alert: { ...alert, generation: 4 } },
+  { alert: { ...alert, recoveredAt: observedAt } }, { checkedAt: "not-a-date" }
+])("rejects incoherent recovery evidence %#", async changed => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(restored))
+    .mockResolvedValueOnce(Response.json({ ...stable, watch: { ...stable.watch, ...changed } })));
+  await expect(observedWatch()).rejects.toThrow("INVALID_DEPLOYMENT_WATCH");
+});
 
 it("keeps the selected immutable run and filters across refresh and isolates a replay of the same commit", async () => {
   const requests = vi.fn().mockResolvedValueOnce(Response.json(paired)).mockResolvedValueOnce(Response.json(paired));

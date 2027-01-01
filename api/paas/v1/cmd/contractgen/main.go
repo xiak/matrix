@@ -952,7 +952,7 @@ func structContracts() map[string]reflect.Type {
 		paasv1.DeploymentResourceInstance{}, paasv1.DeploymentResourceObservation{}, paasv1.DeploymentResourceValue{}, paasv1.DeploymentResourceSnapshot{},
 		paasv1.DeliveryPermitTemplate{}, paasv1.DeliveryPermitCommand{}, paasv1.DeliveryPermit{}, paasv1.DeliveryPermitScope{},
 		paasv1.DeliveryObserverTemplate{}, paasv1.DeliveryObserverCommand{}, paasv1.DeliveryObserver{}, paasv1.DeliveryObservation{},
-		paasv1.DeploymentReleaseImpact{}, paasv1.ReleaseImpactComponent{},
+		paasv1.DeploymentReleaseImpact{}, paasv1.ReleaseImpactComponent{}, paasv1.DeploymentWatch{}, paasv1.DeploymentAlert{},
 		paasv1.DeploymentRuntimeValue{}, paasv1.DeploymentRuntimeSnapshot{},
 		paasv1.TerminalSize{}, paasv1.CreateTerminalSessionRequest{}, paasv1.TerminalSession{},
 		paasv1.DeploymentGeneration{}, paasv1.SubjectRef{}, paasv1.RoleSessionReference{}, paasv1.ResourceRef{}, paasv1.FieldViolation{}, paasv1.Readiness{},
@@ -1298,6 +1298,12 @@ func applySemanticOverlays(schemas map[string]any) {
 	refineDeliveryObserver(schemas)
 	refineDeliveryPermit(schemas)
 	impact := object(schemas["DeploymentReleaseImpact"])["properties"].(schema)
+	watch := object(schemas["DeploymentWatch"])["properties"].(schema)
+	watch["state"] = schema{"type": "string", "enum": []string{"UNKNOWN", "ALERT", "VERIFYING", "STABLE"}}
+	alert := object(schemas["DeploymentAlert"])["properties"].(schema)
+	alert["severity"] = schema{"type": "string", "enum": []string{"WARNING", "CRITICAL"}}
+	alert["reason"] = schema{"type": "string", "enum": []string{"PROBE", "INSTANCE", "PRESSURE", "DEPLOYMENT"}}
+	alert["id"] = schema{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
 	impact["runtimeVerified"] = schema{
 		"type": "boolean", "description": "Fresh, complete running replica evidence for the observed deployment generation and application revision. Health is evaluated separately.",
 	}

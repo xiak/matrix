@@ -9,6 +9,7 @@ type DeploymentImpact = {
   revisionId: string; placementPolicyId: string; phase: typeof deploymentPhases[number]; desiredState: "RUNNING" | "STOPPED";
   health: "HEALTHY" | "UNHEALTHY" | "UNKNOWN"; observedAt: string; observedGeneration: number; observedRevisionId?: string;
   runtimeVerified?: boolean;
+  watch?: unknown;
   components: { name: string; replicas: number; artifactDigest: string; configurationRevisionIds: string[] }[];
   digest: string;
 };

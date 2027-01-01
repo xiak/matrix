@@ -1724,6 +1724,54 @@
         ],
         "type": "object"
       },
+      "DeploymentAlert": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "lastSeenAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "openedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "reason": {
+            "enum": [
+              "PROBE",
+              "INSTANCE",
+              "PRESSURE",
+              "DEPLOYMENT"
+            ],
+            "type": "string"
+          },
+          "recoveredAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "severity": {
+            "enum": [
+              "WARNING",
+              "CRITICAL"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "severity",
+          "reason",
+          "openedAt",
+          "lastSeenAt"
+        ],
+        "type": "object"
+      },
       "DeploymentComponent": {
         "additionalProperties": false,
         "properties": {
@@ -2636,9 +2684,13 @@
           },
           "tenantId": {
             "$ref": "#/components/schemas/ID"
+          },
+          "watch": {
+            "$ref": "#/components/schemas/DeploymentWatch"
           }
         },
         "required": [
+          "watch",
           "tenantId",
           "applicationId",
           "deploymentId",
@@ -3055,6 +3107,43 @@
           "observedGeneration",
           "readyComponents",
           "observedAt"
+        ],
+        "type": "object"
+      },
+      "DeploymentWatch": {
+        "additionalProperties": false,
+        "properties": {
+          "alert": {
+            "$ref": "#/components/schemas/DeploymentAlert"
+          },
+          "checkedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "operationId": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "previousHealthyAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "sampledAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "state": {
+            "enum": [
+              "UNKNOWN",
+              "ALERT",
+              "VERIFYING",
+              "STABLE"
+            ],
+            "type": "string"
+          },
+          "validUntil": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "checkedAt",
+          "state"
         ],
         "type": "object"
       },

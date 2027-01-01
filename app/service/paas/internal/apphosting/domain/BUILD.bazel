@@ -5,6 +5,7 @@ matrix_go_library(
     name = "domain",
     srcs = [
         "command_identity.go",
+        "deployment_watch.go",
         "lifecycle.go",
         "pressure.go",
         "release.go",

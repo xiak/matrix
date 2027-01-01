@@ -12,6 +12,7 @@ import (
 
 	iamv1 "github.com/xiak/matrix/api/iam/v1"
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
+	"github.com/xiak/matrix/app/service/paas/internal/apphosting/domain"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/port"
 )
 
@@ -958,6 +959,10 @@ func (transaction *fakeLifecycleTransaction) ListDeployments(
 		return []paasv1.Deployment{}, "", nil
 	}
 	return []paasv1.Deployment{transaction.deployment}, "", nil
+}
+
+func (*fakeLifecycleTransaction) LoadDeploymentWatch(context.Context, paasv1.ResourceID) (domain.DeploymentWatch, error) {
+	return domain.DeploymentWatch{}, nil
 }
 
 func (*fakeLifecycleTransaction) LoadDeploymentRuntime(

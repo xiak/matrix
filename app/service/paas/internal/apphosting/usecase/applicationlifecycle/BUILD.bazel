@@ -33,6 +33,7 @@ go_test(
     deps = [
         "//api/iam/v1:iam",
         "//api/paas/v1:paas",
+        "//app/service/paas/internal/apphosting/domain",
         "//app/service/paas/internal/apphosting/port",
     ],
 )

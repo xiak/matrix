@@ -341,7 +341,12 @@ func (usecase *Usecase) GetDeploymentReleaseImpact(ctx context.Context, target, 
 		if err != nil {
 			return zero, false, err
 		}
+		watch, err := tx.LoadDeploymentWatch(ctx, d.Metadata.ID)
+		if err != nil {
+			return zero, false, err
+		}
 		out, err := domain.ReleaseImpact(d, r, rt, at)
+		out.Watch = watch.At(d, rt, at)
 		return out, err == nil, err
 	})
 }

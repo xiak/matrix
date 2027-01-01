@@ -1,5 +1,5 @@
 import type { Messages } from "next-intl";
-import { BookMarked, Boxes, CalendarRange, FileText, FlaskConical, FolderKanban, GitBranch, GitPullRequest, LayoutDashboard, LayoutGrid, ListChecks, Server, SlidersHorizontal, Tag, Workflow } from "lucide-react";
+import { Activity, BookMarked, Boxes, CalendarRange, FileText, FlaskConical, FolderKanban, GitBranch, GitPullRequest, LayoutDashboard, LayoutGrid, ListChecks, Server, SlidersHorizontal, Tag, Workflow } from "lucide-react";
 import type { SiderAction, SiderMenu } from "@ui/xiak";
 
 export type DevOpsView = "overview" | "pipelines" | "environments";
@@ -39,6 +39,7 @@ export function devOpsMenu(messages: Messages, page: string, standalone: boolean
   project("release-plans", messages.ReleasePlans.title, CalendarRange, t.continuousDelivery);
   project("software-releases", messages.SoftwareReleases.heading, Tag, t.continuousDelivery);
   view("environments", Server, t.continuousDelivery);
+  project("deployment-watch", messages.DeploymentWatch.title, Activity, messages.DeploymentWatch.group);
   project("module-usage", messages.ModuleUsage.title, Boxes, t.resourcesAndSettings);
   project("task-market", messages.TaskMarket.title, LayoutGrid, t.resourcesAndSettings);
   project("plan-policy", messages.PlanPolicy.title, SlidersHorizontal, t.resourcesAndSettings, true);

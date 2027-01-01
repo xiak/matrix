@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -13,7 +14,9 @@ import (
 	paasv1 "github.com/xiak/matrix/api/paas/v1"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/port"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/applicationlifecycle"
+	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/publishnotification"
 	"github.com/xiak/matrix/app/service/paas/internal/apphosting/usecase/refreshdeploymentruntime"
+	paasmigration "github.com/xiak/matrix/app/service/paas/migration"
 )
 
 func assertDeploymentRuntimeProjection(
@@ -448,6 +451,77 @@ func assertDeploymentRuntimeProjection(
 		retainedHealth != string(paasv1.DeploymentInstanceHealthHealthy) {
 		t.Fatalf("invalid resource proof partially changed telemetry: runtime=%s resource=%s health=%s",
 			retainedRuntimeAt, retainedResourceAt, retainedHealth)
+	}
+	// The same tenant-scoped transaction owns the accepted pair, the
+	// durable alarm and its delivery to the subscribed notification source.
+	tenant := string(fixture.tenantA)
+	if err := paasmigration.ConfigureNotificationSource(ctx, os.Getenv(postgresIntegrationDSN), tenant, string(candidate.DeploymentID), "enable"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := apiPool.Exec(ctx, "SELECT paas.store_deployment_watch('x',1,now(),'{}')"); err == nil {
+		t.Fatal("reader wrote a watch")
+	}
+	check := func(health paasv1.DeploymentInstanceHealth, state string) paasv1.DeploymentWatch {
+		t.Helper()
+		var stamp time.Time
+		if err := admin.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&stamp); err != nil {
+			t.Fatal(err)
+		}
+		observation.ObservedAt = databaseTime(stamp)
+		observation.Instances[0].Health = health
+		pair := deploymentTelemetrySnapshot(observation, observation.ObservedAt.Add(15*time.Second))
+		metric := &pair.Resources.Instances[0]
+		metric.CPU = paasv1.DeploymentInstanceCPUUsage{State: paasv1.MeasurementAvailable, Value: &paasv1.DeploymentInstanceCPUUsageValue{WindowMillis: 500, LimitCPUMillis: 500}}
+		metric.Memory = paasv1.DeploymentInstanceMemoryUsage{State: paasv1.MeasurementAvailable, Value: &paasv1.DeploymentInstanceMemoryUsageValue{LimitBytes: 1000}}
+		for _, want := range []bool{true, false} {
+			wrote, e := repository.Store(ctx, fixture.tenantA, candidate.PlacementDecisionID, pair)
+			if e != nil || wrote != want {
+				t.Fatalf("record %s %v: %v", state, wrote, e)
+			}
+		}
+		read, e := applicationUsecase.GetDeploymentReleaseImpact(ctx, authorization, revisionRead, deployment)
+		if e != nil || read.Watch.State != state || read.Watch.OperationID != deployment.Status.CurrentOperationID ||
+			state == "UNKNOWN" && read.Watch.SampledAt != nil ||
+			state != "UNKNOWN" && (read.Watch.SampledAt == nil || !read.Watch.SampledAt.Equal(observation.ObservedAt)) {
+			t.Fatalf("watch %s: %+v %v", state, read.Watch, e)
+		}
+		return read.Watch
+	}
+	opened := check(paasv1.DeploymentInstanceHealthUnhealthy, "ALERT")
+	again := check(paasv1.DeploymentInstanceHealthUnhealthy, "ALERT")
+	missing := check(paasv1.DeploymentInstanceHealthNone, "UNKNOWN")
+	if missing.Alert == nil || missing.Alert.RecoveredAt != nil {
+		t.Fatal("missing probe cleared incident")
+	}
+	first := check(paasv1.DeploymentInstanceHealthHealthy, "VERIFYING")
+	var count int
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM paas.notification_outbox WHERE tenant_id=$1 AND deployment_id=$2 AND fact='resource.critical'", fixture.tenantA, candidate.DeploymentID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("alarms %d: %v", count, err)
+	}
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM paas.notification_outbox WHERE tenant_id=$1 AND deployment_id=$2 AND fact='resource.recovered'", fixture.tenantA, candidate.DeploymentID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("early recovery %d: %v", count, err)
+	}
+	stable := check(paasv1.DeploymentInstanceHealthHealthy, "STABLE")
+	if opened.Alert == nil || again.Alert == nil || first.Alert == nil || stable.Alert == nil || stable.Alert.ID != opened.Alert.ID ||
+		again.Alert.ID != opened.Alert.ID || first.Alert.RecoveredAt != nil || stable.Alert.RecoveredAt == nil ||
+		!stable.Alert.RecoveredAt.Equal(*stable.SampledAt) || !stable.PreviousHealthyAt.Equal(*first.SampledAt) {
+		t.Fatalf("incident sequence: %+v -> %+v", opened.Alert, stable.Alert)
+	}
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM paas.notification_outbox WHERE tenant_id=$1 AND deployment_id=$2 AND fact='resource.recovered'", fixture.tenantA, candidate.DeploymentID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("recovery %d: %v", count, err)
+	}
+	outbox := NotificationOutbox{Pool: workerPool}
+	for _, want := range []string{"resource.critical", "resource.recovered"} {
+		event, found, err := outbox.Claim(ctx, tenant)
+		if err != nil || !found || event.Fact != want || event.Deployment != string(candidate.DeploymentID) {
+			t.Fatalf("expected %s, got %v: %v", want, event, err)
+		}
+		if err = outbox.Finish(ctx, tenant, event, publishnotification.Delivered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := paasmigration.ConfigureNotificationSource(ctx, os.Getenv(postgresIntegrationDSN), tenant, string(candidate.DeploymentID), "disable"); err != nil {
+		t.Fatal(err)
 	}
 }
 

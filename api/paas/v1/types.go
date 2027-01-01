@@ -843,6 +843,7 @@ type DeliveryReceipt struct {
 // DeploymentReleaseImpact is an authorized view of the current target. The
 // requested revision and the observed revision may differ during convergence.
 type DeploymentReleaseImpact struct {
+	Watch              DeploymentWatch          `json:"watch"`
 	TenantID           TenantID                 `json:"tenantId"`
 	ApplicationID      ResourceID               `json:"applicationId"`
 	DeploymentID       ResourceID               `json:"deploymentId"`
@@ -859,6 +860,30 @@ type DeploymentReleaseImpact struct {
 	ObservedAt         time.Time                `json:"observedAt"`
 	Components         []ReleaseImpactComponent `json:"components"`
 	Digest             string                   `json:"digest"`
+}
+
+// DeploymentWatch is scoped to the authorized target. Acknowledging a
+// rollback is distinct from observing two successive, healthy samples.
+type DeploymentWatch struct {
+	OperationID       OperationID      `json:"operationId,omitempty"`
+	CheckedAt         time.Time        `json:"checkedAt"`
+	State             string           `json:"state"`
+	SampledAt         *time.Time       `json:"sampledAt,omitempty"`
+	ValidUntil        *time.Time       `json:"validUntil,omitempty"`
+	PreviousHealthyAt *time.Time       `json:"previousHealthyAt,omitempty"`
+	Alert             *DeploymentAlert `json:"alert,omitempty"`
+}
+
+// An incident follows its deployment across a rollback. The original
+// generation and opening time remain fixed until a verified recovery.
+type DeploymentAlert struct {
+	ID          string     `json:"id"`
+	Generation  uint64     `json:"generation"`
+	Severity    string     `json:"severity"`
+	Reason      string     `json:"reason"`
+	OpenedAt    time.Time  `json:"openedAt"`
+	LastSeenAt  time.Time  `json:"lastSeenAt"`
+	RecoveredAt *time.Time `json:"recoveredAt,omitempty"`
 }
 
 type ReleaseImpactComponent struct {

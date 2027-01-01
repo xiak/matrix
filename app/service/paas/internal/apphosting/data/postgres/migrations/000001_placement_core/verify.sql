@@ -47,11 +47,18 @@ BEGIN
       OR has_table_privilege('matrix_paas_worker','paas.notification_outbox','INSERT,UPDATE,DELETE')
       OR EXISTS (SELECT FROM pg_proc WHERE oid IN ('paas.claim_notification(text)'::regprocedure,
         'paas.finish_notification(text,uuid,uuid,text)'::regprocedure,
+        'paas.store_deployment_watch(text,bigint,timestamptz,jsonb)'::regprocedure,
         'paas.record_pressure(boolean,text,text,bigint,timestamptz,text)'::regprocedure)
         AND (NOT prosecdef OR NOT has_function_privilege('matrix_paas_worker',oid,'EXECUTE')
             OR has_function_privilege('matrix_paas_api',oid,'EXECUTE')
             OR has_function_privilege('public',oid,'EXECUTE'))) THEN
         RAISE EXCEPTION 'Deployment notification boundary is invalid';
+    END IF;
+    IF NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='paas.deployment_runtime_snapshots'::regclass
+          AND attname='watch' AND atttypid='jsonb'::regtype AND NOT attisdropped)
+       OR has_column_privilege('matrix_paas_api','paas.deployment_runtime_snapshots','watch','UPDATE')
+       OR has_column_privilege('matrix_paas_worker','paas.deployment_runtime_snapshots','watch','UPDATE') THEN
+        RAISE EXCEPTION 'Deployment watch storage is invalid';
     END IF;
     IF NOT paas.role_subject_contract_ready() THEN
         RAISE EXCEPTION 'PaaS role subject storage contract is invalid';

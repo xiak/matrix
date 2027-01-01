@@ -21,6 +21,7 @@ import { DevOpsWorkspaceLoading } from "./DevOpsWorkspaceLoading";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
 import styles from "./PipelineConsole.module.css";
 
+const DeploymentWatch = lazy(() => import("./DeploymentWatch"));
 const ReleasePlans = lazy(() => import("./ReleasePlans"));
 const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 const WorkflowModels = lazy(() => import("./WorkflowModels"));
@@ -285,7 +286,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   // The personal landing page has no dependency on Git or pipeline setup.
   const showDelivery = !!verified && !direct && (view !== "overview" || projectHome);
   const needPipelines = !!verified && !direct && (showDelivery || !!location || managing ||
-    !!destination || !!distribution || !!releasePage || tab === "software-releases" || tab === "release-plans" || tab === "task-market");
+    !!destination || !!distribution || !!releasePage || tab === "deployment-watch" || tab === "software-releases" || tab === "release-plans" || tab === "task-market");
   const loadOptional = useEffectEvent((kind: OptionalDirectory) => {
     if (!pending.current.has(kind)) retry(kind);
   });
@@ -394,7 +395,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     const target = id ?? verified.projects[0]?.id;
     if (!target || !verified.projects.some(item => item.id === target)) return;
-    if (page === "software-releases" && !canLoadPipelines) return;
+    if ((page === "software-releases" || page === "deployment-watch") && !canLoadPipelines) return;
     if (page !== "plan-policy" || destination) leavePage();
     setProject(target);
     if (page === "project-review") { setReleasePage("review"); return; }
@@ -435,7 +436,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       project(id) {
         if (!projectPending && (!active || (!project && !personal))) return;
         const pick = !!destination || personal && (managing || currentPage === "overview" && !releasePage);
-        const needsPipelines = id === "software-releases";
+        const needsPipelines = id === "software-releases" || id === "deployment-watch";
         return {
           ref: id === "test-management" ? testingTrigger : id === "task-management" ? developmentTrigger : id === "requirements" ? requirementsTrigger : id === "project-repositories" ? repositoriesTrigger
             : id === "module-usage" ? usageTrigger : id === "task-market" ? marketTrigger : undefined,
@@ -482,6 +483,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []} salesClosed={salesClosed}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "market"; backToParent(); }} />
+      </Suspense>;
+    }
+    if (tab === "deployment-watch" && selected && verified && pipelinesReady) {
+      return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
+        <DeploymentWatch key={JSON.stringify([partition, selected.id])} project={selected} routes={routes} tenant={tenant}
+          credential={credential} backLabel={backLabel} salesClosed={salesClosed} initialPipeline={pipeline}
+          pipelines={verified.pipelines.filter(p => p.projectId === selected.id)}
+          onExpired={() => { invalidate("denied"); expire(credential); }} onBack={backToParent} />
       </Suspense>;
     }
     if (tab === "release-plans" && selected) {
@@ -615,7 +624,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       <Button variant="secondary" onClick={() => write({ tab: "projects" })}>{t(direct ? "openById" : "manageProjects")}</Button>
     </div> : <Card.Loading label={t("loadingWorkspace")} />}
   </div>;
-  if (!destination && verified && (distribution || tab === "software-releases" || releasePage === "joint" || releasePage === "work-release") && !pipelinesReady) {
+  if (!destination && verified && (distribution || tab === "deployment-watch" || tab === "software-releases" || releasePage === "joint" || releasePage === "work-release") && !pipelinesReady) {
     return <div className={styles.workspace} data-project-directory="ready">
       <PageHeader title={menu.items.find(item => item.selected)?.label ?? t("projectWorkspace")}
         back={{ label: releasePage === "joint" ? messages.WorkflowModels.back : backLabel, onClick: () => {
@@ -639,7 +648,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           refresh={{ label: reloadLabel, refreshing: readingResources, onClick: refresh }}
           back={{ label: chooseReview ? t("backToWork") : backLabel, onClick: () => chooseReview ? setChooseReview(false) : backToParent() }} />
         {verified ? <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" counts={pipelineCounts}
-          disabled={locked || destination === "software-releases" && !canLoadPipelines}
+          disabled={locked || (destination === "software-releases" || destination === "deployment-watch") && !canLoadPipelines}
           enter={id => openPage(destination, id)} /> : <Card.Loading label={t("loadingWorkspace")} />}
       </> : <MyWork projects={verified?.projects ?? []} refreshing={refreshing} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
         tenant={tenant} credential={credential} routes={routes} onExpired={() => { invalidate("denied"); expire(credential); }}
