@@ -3,6 +3,7 @@ package mainline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
@@ -245,20 +246,134 @@ func (l Ledger) FollowRisk(ctx context.Context, a, pipelines port.Authorization,
 
 type RiskReminder struct {
 	domain.RiskDuty
-	Version  int                 `json:"version"`
-	Read     bool                `json:"read"`
-	Pipeline devops.ResourceID   `json:"pipelineId"`
-	Binding  devops.ResourceID   `json:"repositoryBindingId"`
-	Risk     domain.DeliveryRisk `json:"risk"`
+	EvidenceWindow *domain.CheckWindow `json:"evidenceWindow,omitempty"`
+	Version        int                 `json:"version"`
+	Read           bool                `json:"read"`
+	Pipeline       devops.ResourceID   `json:"pipelineId"`
+	Binding        devops.ResourceID   `json:"repositoryBindingId"`
+	Risk           domain.DeliveryRisk `json:"risk"`
 }
 
 type RiskInbox struct {
-	Viewer     string               `json:"viewerId"`
-	Scope      devops.ResourceScope `json:"scope"`
-	Project    devops.ResourceID    `json:"projectId"`
-	Window     domain.CheckWindow   `json:"window"`
-	ObservedAt time.Time            `json:"observedAt"`
-	Items      []RiskReminder       `json:"items"`
+	Viewer          string               `json:"viewerId"`
+	Scope           devops.ResourceScope `json:"scope"`
+	Project         devops.ResourceID    `json:"projectId"`
+	Window          domain.CheckWindow   `json:"window"`
+	ObservedAt      time.Time            `json:"observedAt"`
+	PriorIncomplete bool                 `json:"priorIncomplete,omitempty"`
+	Items           []RiskReminder       `json:"items"`
+}
+
+// RiskOrigin locates an existing open decision without reading its notes or
+// trusting its past authorization. The version pins discovery to the final read.
+type RiskOrigin struct {
+	Episode string
+	Version uint64
+	Kind    string
+	Window  domain.CheckWindow
+}
+
+const maxPriorWindows = 8
+
+type priorRisks struct {
+	heads      []RiskOrigin
+	histories  []CheckHistory
+	incomplete bool
+}
+
+func (l Ledger) priorRisks(ctx context.Context, a, pipelines port.Authorization, access riskAccess, authorize ProjectAuthorization) (priorRisks, error) {
+	var prior priorRisks
+	w := access.history.Window
+	err := l.Store.WithinMainline(ctx, access.grant, func(tx Transaction, _ time.Time) error {
+		var e error
+		prior.heads, e = tx.OpenRiskOrigins(ctx, w, domain.MaxCheckSamples+1)
+		return e
+	})
+	if err != nil {
+		return prior, err
+	}
+	// Read each distinct source only once, outside any open transaction.
+	current := make(map[string]bool)
+	for _, r := range access.history.Risks.Items {
+		current[r.Episode()] = true
+	}
+	seen := make(map[domain.CheckWindow]bool)
+	for i, o := range prior.heads {
+		if i >= domain.MaxCheckSamples {
+			prior.incomplete = true
+			break
+		}
+		window := domain.FollowUpWindow(o.Kind, o.Window, w)
+		if current[o.Episode] || seen[window] {
+			continue
+		}
+		if len(seen) == maxPriorWindows {
+			prior.incomplete = true
+			continue
+		}
+		seen[window] = true
+		h, err := l.CheckHistory(ctx, a, pipelines, access.history.Projects, window, authorize)
+		if err != nil {
+			return prior, err
+		}
+		if h.Status != "READY" {
+			prior.incomplete = true
+			continue
+		}
+		prior.histories = append(prior.histories, h)
+	}
+	return prior, nil
+}
+
+// Reconcile the exact episode and all run permissions in its source window.
+// Never import unrelated unclaimed risks from a historical report.
+func (p priorRisks) collect(ctx context.Context, tx Transaction, at time.Time, h CheckHistory, risks []domain.DeliveryRisk, samples map[devops.ResourceID]domain.RiskEvidence) ([]domain.DeliveryRisk, map[string]domain.CheckWindow, bool, error) {
+	heads, err := tx.OpenRiskOrigins(ctx, h.Window, domain.MaxCheckSamples+1)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !slices.Equal(heads, p.heads) {
+		return nil, nil, false, ErrStale
+	}
+	active := make(map[string]bool)
+	for _, r := range risks {
+		active[r.Episode()] = true
+	}
+	earlier := make(map[domain.CheckWindow]map[string]domain.DeliveryRisk)
+	for _, history := range p.histories {
+		rows, e := history.completeRisks(ctx, tx, at)
+		if errors.Is(e, ErrStale) {
+			continue
+		}
+		if e != nil {
+			return nil, nil, false, e
+		}
+		earlier[history.Window] = make(map[string]domain.DeliveryRisk)
+		for _, r := range rows {
+			earlier[history.Window][r.Episode()] = r
+		}
+		for _, item := range history.Items {
+			samples[item.Check.RunID] = item.riskEvidence()
+		}
+	}
+	carried := make(map[string]domain.CheckWindow)
+	for i, o := range heads {
+		if i >= domain.MaxCheckSamples {
+			break
+		}
+		if active[o.Episode] {
+			continue
+		}
+		window := domain.FollowUpWindow(o.Kind, o.Window, h.Window)
+		r, ok := earlier[window][o.Episode]
+		if !ok {
+			p.incomplete = true
+			continue
+		}
+		risks = append(risks, r)
+		carried[o.Episode] = window
+	}
+	return risks, carried, p.incomplete, nil
 }
 
 // Evaluate with the viewer's current permissions. No worker impersonation,
@@ -276,12 +391,36 @@ func (l Ledger) RiskInbox(ctx context.Context, a, pipelines port.Authorization, 
 	if !access.canHandle && !access.canReview {
 		return empty, domain.ErrPublicationDenied
 	}
+	prior, err := l.priorRisks(ctx, a, pipelines, access, authorize)
+	if err != nil {
+		return empty, err
+	}
+	if len(prior.histories) > 0 {
+		duties, err := riskDuties(a, project, authorize)
+		if err != nil {
+			return empty, err
+		}
+		if duties.canHandle != access.canHandle || duties.canReview != access.canReview {
+			return empty, ErrStale
+		}
+		access.grant = duties.grant
+	}
 	err = l.Store.WithinMainline(ctx, access.grant, func(tx Transaction, at time.Time) error {
 		out = RiskInbox{Viewer: a.Subject.ID, Scope: access.history.Scope, Project: project, Window: w, ObservedAt: at.UTC(), Items: []RiskReminder{}}
 		risks, e := access.history.completeRisks(ctx, tx, at)
 		if e != nil {
 			return e
 		}
+		samples := make(map[devops.ResourceID]domain.RiskEvidence)
+		for _, item := range access.history.Items {
+			samples[item.Check.RunID] = item.riskEvidence()
+		}
+		current := len(risks)
+		risks, carried, incomplete, e := prior.collect(ctx, tx, at, access.history, risks, samples)
+		if e != nil {
+			return e
+		}
+		out.PriorIncomplete = incomplete
 		episodes := make([]string, len(risks))
 		for i, risk := range risks {
 			episodes[i] = risk.Episode()
@@ -290,13 +429,18 @@ func (l Ledger) RiskInbox(ctx context.Context, a, pipelines port.Authorization, 
 		if e != nil {
 			return e
 		}
-		samples := make(map[devops.ResourceID]domain.RiskEvidence)
-		for _, item := range access.history.Items {
-			samples[item.Check.RunID] = item.riskEvidence()
-		}
 		var ids []string
 		for i, risk := range risks {
 			log := records[episodes[i]]
+			var source *domain.CheckWindow
+			if window, ok := carried[episodes[i]]; ok {
+				if len(log) == 0 {
+					return ErrStale
+				}
+				source = &window
+			} else if len(log) == 0 && slices.ContainsFunc(risks[current:], func(older domain.DeliveryRisk) bool { return older.CoversTrigger(risk) }) {
+				continue
+			}
 			events := make([]domain.RiskEvent, len(log))
 			for j, r := range log {
 				events[j] = r.Event
@@ -314,7 +458,7 @@ func (l Ledger) RiskInbox(ctx context.Context, a, pipelines port.Authorization, 
 			}
 			sample := samples[risk.RunIDs[0]].Check
 			ids = append(ids, duty.ID)
-			out.Items = append(out.Items, RiskReminder{RiskDuty: duty, Version: len(events), Pipeline: sample.PipelineID, Binding: sample.BindingID, Risk: risk})
+			out.Items = append(out.Items, RiskReminder{RiskDuty: duty, EvidenceWindow: source, Version: len(events), Pipeline: sample.PipelineID, Binding: sample.BindingID, Risk: risk})
 		}
 		if readID != "" {
 			if !slices.Contains(ids, readID) {

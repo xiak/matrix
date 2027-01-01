@@ -101,6 +101,21 @@ func TestDeliveryRiskReviewRequiresIndependentEvidenceAndStableRecovery(t *testi
 	if s := review(rows, "CLEARED")[0]; len(s.RunIDs) != 6 || s.RunIDs[5] != "f" {
 		t.Fatal(s)
 	}
+	// A rolling report sees b+c as its first failures. Replaying from the
+	// claimed window must follow a+b through recovery and keep the next
+	// incident independent.
+	series := []RiskEvidence{first, point("b", "one", "repo", 2, 0), point("c", "one", "repo", 3, 0),
+		point("d", "one", "repo", 4, 1), point("e", "one", "repo", 5, 1)}
+	claimed := review(series[:2], "ACTIVE")[0]
+	rolled := review(series[1:3], "ACTIVE")[0]
+	restored := review(series, "CLEARED")[0]
+	if restored.Episode() != claimed.Episode() || rolled.Episode() == claimed.Episode() || !restored.CoversTrigger(rolled) {
+		t.Fatal("lost original episode while recovering", claimed, rolled, restored)
+	}
+	independent := review([]RiskEvidence{point("f", "one", "repo", 6, 0), point("g", "one", "repo", 7, 0)}, "ACTIVE")[0]
+	if restored.CoversTrigger(independent) {
+		t.Fatal("suppressed a new incident")
+	}
 	// A change of baseline must not turn a recovery into a new breach.
 	// 12 clears the 10-minute baseline, even though [5,15,5] would flag it.
 	var recovered []RiskEvidence
@@ -1113,6 +1128,45 @@ func TestRiskDutyClocksAndEscalation(t *testing.T) {
 	f.Events = append(f.Events, RiskEvent{Action: "RETURN", RecordedAt: end})
 	check("me", "RETURNED", "NORMAL", end, end, 4*time.Hour)
 	check("peer", "INTERVENE", "OVERDUE", end.Add(4*time.Hour), end, 4*time.Hour)
+}
+
+func TestRiskContinuityRetainsTheTriggerAndAdmitsLaterRecovery(t *testing.T) {
+	start := time.Date(2026, 12, 1, 1, 2, 3, 0, time.UTC)
+	prior := CheckWindow{From: start, Until: start.Add(7 * 24 * time.Hour)}
+	next := CheckWindow{From: prior.Until, Until: start.Add(14 * 24 * time.Hour)}
+	for _, kind := range []string{"DELIVERY_FAILURE", "STALLED"} {
+		if FollowUpWindow(kind, prior, next) != prior {
+			t.Fatal("single-run observations follow the original check")
+		}
+	}
+	for _, kind := range []string{"CHECK_FAILURES", "SLOW_DELIVERY"} {
+		w := FollowUpWindow(kind, prior, next)
+		if !w.Valid() || w.From != start || w.Until != next.Until {
+			t.Fatal("did not extend the original evidence range", kind, w)
+		}
+		end := next
+		end.From = end.From.Add(60 * 24 * time.Hour)
+		end.Until = end.Until.Add(60 * 24 * time.Hour)
+		bounded := FollowUpWindow(kind, prior, end)
+		if !bounded.Valid() || bounded.From != start || bounded.Until != start.Add(31*24*time.Hour) {
+			t.Fatal("lost the baseline of a long-running risk", bounded)
+		}
+		ids := []devopsv1.ResourceID{"a", "b", "c", "d", "e", "f", "g"}
+		r := DeliveryRisk{Kind: kind, RunIDs: ids}
+		for _, test := range []struct {
+			row  DeliveryRisk
+			want bool
+		}{
+			{DeliveryRisk{Kind: kind, RunIDs: ids[1:]}, true},
+			{DeliveryRisk{Kind: kind, RunIDs: ids[:1]}, false},
+			{DeliveryRisk{Kind: kind, RunIDs: []devopsv1.ResourceID{"b", "d", "c", "e", "f"}}, false},
+			{DeliveryRisk{Kind: "STALLED", StepVersion: 1, RunIDs: ids[:1]}, false},
+		} {
+			if r.CoversTrigger(test.row) != test.want {
+				t.Fatal("merged unrelated triggers or split one incident", test)
+			}
+		}
+	}
 }
 
 func TestRiskSubscriptionsKeepStablePersonalSlots(t *testing.T) {

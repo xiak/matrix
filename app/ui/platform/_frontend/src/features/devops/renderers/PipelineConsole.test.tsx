@@ -8679,6 +8679,59 @@ it.each([false, true])("rechecks the owner and version before offering intervent
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("rejects invented prior windows, unrecorded carryovers and malformed coverage", () => {
+  const inbox = inboxSample(), item = inbox.items[0]!;
+  const source = { from: "2026-12-08T00:00:01Z", until: week.until };
+  const valid = (body: RiskInbox) => validateInbox(body, "tenant", "reviewer", "sales", week);
+  expect(valid({ ...inbox, items: [{ ...item, evidenceWindow: source }] }).items[0]?.evidenceWindow).toEqual(source);
+  for (const evidenceWindow of [week, { ...source, pipelineId: "orders" }, { ...source, until: "2026-12-22T00:00:00Z" },
+    { ...source, until: source.from }, { ...source, from: "2026-11-01T00:00:00Z" }]) {
+    expect(() => valid({ ...inbox, items: [{ ...item, evidenceWindow }] })).toThrow();
+  }
+  expect(() => valid({ ...inbox, priorIncomplete: "no" } as unknown as RiskInbox)).toThrow();
+  expect(() => valid({ ...inbox, items: [{ ...item, evidenceWindow: source, task: "CLAIM", version: 0,
+    risk: { ...item.risk, state: "ACTIVE" }, dueAt: late(1).replace("T01:02", "T01:32") }] })).toThrow();
+});
+
+it("opens a prior risk from its source interval and never reports incomplete coverage as caught up", async () => {
+  const visit = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("risk-subscriptions")) return Response.json(subscriptionList(["sales"]));
+    const data = await alertResponse(url, "sales", true).json();
+    const until = data.window.from;
+    const from = new Date(Date.parse(until) - 86400000).toISOString().replace(".000Z", "Z");
+    return Response.json({ ...data, priorIncomplete: true, items: [{ ...data.items[0], evidenceWindow: { from, until } }] });
+  }));
+  render(<LocaleProvider><AlertDesk visit={visit} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-prior=true]")).toBeTruthy());
+  inboxAction("visit-risk");
+  const value = visit.mock.calls[0]![0] as RiskTarget;
+  expect(value.period).toEqual(value.item.evidenceWindow);
+  expect(Date.parse(value.period.until) - Date.parse(value.period.from)).toBe(86400000);
+  inboxAction("unread-risks");
+  expect(insightSelectors("[data-risk-incomplete]")).toBeTruthy();
+  expect(insightSelectors("[data-reminder]")).toBeNull();
+  expect(screen.queryByText(/暂无未读提醒|caught up/i)).toBeNull();
+});
+
+it.each([false, true])("revalidates the prior risk and preserves exact seconds (stale source %s)", async changed => {
+  const { ready, view } = riskSnapshot();
+  const source = { ...week, from: "2026-12-13T23:59:43Z" };
+  const since = view.observedAt;
+  const dueAt = new Date(Date.parse(since) + 3600000).toISOString().slice(0, 19) + since.slice(19);
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...ready, window: source, projectIds: ["sales"] }))
+    .mockResolvedValueOnce(Response.json({ ...view, events: view.events.map(e => ({ ...e, window: changed ? week : source })) }));
+  vi.stubGlobal("fetch", request);
+  render(<LocaleProvider><DeliveryInsights project={{ id: "sales", name: "sales" }} subjectId="reviewer"
+    target={{ project: "sales", item: { ...inboxSample().items[0]!, since, dueAt, evidenceWindow: source }, period: source }}
+    tenant="tenant" credential="browser" routes={installedRoutes} backLabel="Back" onBack={vi.fn()} onExpired={expire} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-risk-follow=SUBMITTED]")).toBeTruthy());
+  expect(insightSelectors("[data-prior-window]").textContent).toContain("23:59:43");
+  expect(insightSelectors("[data-period='7']").getAttribute("aria-pressed")).toBe("false");
+  expect(!!insightSelectors("[data-risk-action=VERIFY]")).toBe(!changed);
+  for (const [url] of request.mock.calls) expect(new URL(url, "https://example.invalid").searchParams.get("from")).toBe(source.from);
+});
+
 it("opens the exact cleared alert and reloads its authorized disposition from a personal task", async () => {
   const { ready, view } = riskSnapshot();
   const request = vi.fn().mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] }))

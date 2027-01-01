@@ -287,7 +287,7 @@ func buildPaths() object {
 			"post": deliveryOperation("changeRiskSubscriptions", "Subscribe to one project or retire one of my subscriptions", "RiskSubscriptionChange", "RiskSubscriptions"),
 		},
 		"/v1/projects/{projectId}/risk-inbox": object{
-			"get":  deliveryOperation("getRiskInbox", "List my actionable delivery risks in this project window", "", "RiskInbox"),
+			"get":  deliveryOperation("getRiskInbox", "List my actionable risks and unresolved prior follow-ups in this project", "", "RiskInbox"),
 			"post": deliveryOperation("readRiskReminder", "Acknowledge one current personal reminder", "RiskReceipt", "RiskInbox"),
 		},
 		"/v1/projects/{projectId}/risk-follow-ups": object{
@@ -1115,7 +1115,7 @@ func deliveryOperation(name, summary, input, output string) object {
 	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
 	if output == "RiskInbox" {
-		op["description"] = "Requires the same complete single-project history and risk read access as follow-up. Tasks depend on current handle and independent review rights. POST uses the reminderId itself as the Idempotency-Key. A read receipt affects the current viewer and exact task evidence only. An incomplete window or obsolete reminder returns 409."
+		op["description"] = "Requires the same complete single-project history and risk read access as follow-up. Tasks depend on current handle and independent review rights. POST uses the reminderId itself as the Idempotency-Key. A read receipt affects the current viewer and exact task evidence only. Only unresolved recorded episodes can be carried from an earlier window. evidenceWindow identifies the exact authorized interval to reopen. priorIncomplete flags an incomplete historical recheck without identifying unavailable sources. An incomplete primary window or obsolete reminder returns 409."
 	}
 	if output == "RiskView" {
 		op["description"] = "Requires the complete authorized single project check history, its exact evidence digest and project devops.risk.read. Handle grants CLAIM, REPORT and RELEASE. Independent review grants RETURN, REASSIGN to the queue or VERIFY after the signal clears. Append at the event count with a unique actor/project Idempotency-Key. Replays require the original evidence and current access and return the current log with the original appliedVersion."
@@ -2180,8 +2180,8 @@ func deliverySchemas(s object) {
 	closed("RiskSubscriptionChange", object{"expectedRevision": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger - 1}, "subscribe": id, "unsubscribe": subscriptionNumber}, "subscribe", "unsubscribe")
 	s["RiskSubscriptionChange"].(object)["oneOf"] = []any{object{"required": []string{"subscribe"}}, object{"required": []string{"unsubscribe"}}}
 	closed("RiskReceipt", object{"reminderId": digest})
-	closed("RiskReminder", object{"reminderId": digest, "task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY", "INTERVENE"), "since": stamp, "dueAt": stamp, "urgency": enum("NORMAL", "DUE_SOON", "OVERDUE"), "version": object{"type": "integer", "minimum": 0, "maximum": 127}, "read": object{"type": "boolean"}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk")})
-	closed("RiskInbox", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskReminder", 0, 960)})
+	closed("RiskReminder", object{"reminderId": digest, "task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY", "INTERVENE"), "since": stamp, "dueAt": stamp, "urgency": enum("NORMAL", "DUE_SOON", "OVERDUE"), "version": object{"type": "integer", "minimum": 0, "maximum": 127}, "read": object{"type": "boolean"}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk"), "evidenceWindow": ref("CheckWindow")}, "evidenceWindow")
+	closed("RiskInbox", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskReminder", 0, 1024), "priorIncomplete": b}, "priorIncomplete")
 	closed("RiskCommand", object{"expectedVersion": object{"type": "integer", "minimum": 0, "maximum": 127}, "action": riskAction, "reason": riskReason})
 	closed("RiskEvent", object{"version": riskVersion, "actor": id, "action": riskAction, "reason": riskReason, "recordedAt": stamp, "window": ref("CheckWindow"), "risk": ref("DeliveryRisk"), "evidenceDigest": digest})
 	closed("RiskView", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "risk": ref("DeliveryRisk"), "evidenceDigest": digest, "observedAt": stamp,

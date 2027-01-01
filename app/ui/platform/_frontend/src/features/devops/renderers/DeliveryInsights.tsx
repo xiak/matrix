@@ -35,7 +35,8 @@ function recent(days: number) {
 }
 const utc = (v: string) => v + (v.length === 16 ? ":00Z" : "Z");
 
-const reminderWindow = (to: RiskTarget) => ({ from: to.period.from.slice(0, 16), until: to.period.until.slice(0, 16) });
+const reminderWindow = (to: RiskTarget) => ({ from: to.period.from.slice(0, 19), until: to.period.until.slice(0, 19) });
+const reminderPeriod = (to?: RiskTarget) => to?.item.evidenceWindow ? "prior" as const : 7;
 
 export default function DeliveryInsights(props: Props) {
   const { project, routes, tenant, credential, onExpired } = props;
@@ -45,7 +46,7 @@ export default function DeliveryInsights(props: Props) {
   const [target, focusRisk] = useState(props.target);
   const [risks, chooseRisks] = useState(!!props.target);
   const root = useRef<HTMLElement>(null);
-  const [period, choose] = useState(7);
+  const [period, choose] = useState<number | "prior">(() => reminderPeriod(props.target));
   const [draft, edit] = useState(() => props.target ? reminderWindow(props.target) : recent(7));
   const [query, request] = useState<typeof draft | undefined>(draft);
   const [revision, refresh] = useState(0);
@@ -67,15 +68,15 @@ export default function DeliveryInsights(props: Props) {
   function visit(to: RiskTarget) {
     focusRisk(to);
     invalidate(undefined);
-    choose(7);
+    choose(reminderPeriod(to));
     const window = reminderWindow(to);
     edit(window);
     request(window);
     refresh(n => n + 1);
   }
-  function submit(days: number) {
-    focusRisk(undefined);
-    const window = days ? recent(days) : draft;
+  function submit(days: number | "prior") {
+    if (days !== "prior") focusRisk(undefined);
+    const window = days && days !== "prior" ? recent(days) : draft;
     invalidate(undefined);
     choose(days);
     edit(window);
@@ -111,7 +112,9 @@ export default function DeliveryInsights(props: Props) {
           {!n ? t("custom") : n === 1 ? t("today") : t("last", { days: n })}
         </Button>)}
       </div>
-      {period > 0 && <span>{draft.from.slice(0, 10)} – {date(Date.parse(utc(draft.until)) - dayMs)} UTC</span>}
+      {period === "prior" ? <span data-prior-window="">
+        {r("priorWindow")} <UtcTimestamp value={utc(draft.from)} /> – <UtcTimestamp value={utc(draft.until)} />
+      </span> : period > 0 && <span>{draft.from.slice(0, 10)} – {date(Date.parse(utc(draft.until)) - dayMs)} UTC</span>}
       {report && <span>{m("asOf")} <UtcTimestamp value={report.observedAt} /></span>}
     </div>
     {!period && <form className={styles.custom} onSubmit={e => { e.preventDefault(); if (valid) submit(0); }}>
