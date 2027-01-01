@@ -16,7 +16,7 @@ import { checkPlan } from "../repositories/planCheck";
 import { hostingObserver } from "../repositories/hostingObserver";
 import DeliveryInsights from "./DeliveryInsights";
 import { RiskAlerts, useRiskInbox, type RiskTarget } from "./RiskInbox";
-import { validateInbox, validateSubscriptions, type RiskInbox } from "../repositories/riskFollowUp";
+import { validateInbox, validateRegister, validateSubscriptions, type RiskInbox, type RiskRegister } from "../repositories/riskFollowUp";
 import DeploymentWatch from "./DeploymentWatch";
 import { watchClient } from "../repositories/deploymentWatch";
 import DevOpsWorkspace from "./DevOpsWorkspace";
@@ -8437,6 +8437,81 @@ it("drops late evidence after changing runs and clears the list when project rea
   expect(selectedRun()).toBeUndefined();
   expect(document.querySelector("button[data-run-id]")).toBeNull();
   expect(screen.queryByText("checkout-bind")).toBeNull();
+});
+
+function registerSample(): RiskRegister {
+  const { scope, viewerId, projectId, window, items } = inboxSample();
+  const { since, dueAt, urgency, pipelineId, repositoryBindingId, risk } = items[0]!;
+  return { scope, viewerId, projectId, window, observedAt: late(56), items: [{ since, dueAt, urgency, pipelineId,
+    repositoryBindingId, risk, task: "VERIFY", version: 2, owner: "operator", evidenceDigest: digest }] };
+}
+
+it("validates project register identity, ownership, schedule and shared evidence independently of private reminders", () => {
+  const sample = registerSample(), item = sample.items[0]!;
+  const validate = (value: RiskRegister) => validateRegister(value, "tenant", "reviewer", "sales", week);
+  expect(validate(sample)).toBe(sample);
+  const other = { ...item, risk: { ...item.risk, stepVersion: 6 } };
+  expect(validate({ ...sample, items: [item, other], priorIncomplete: true }).items).toHaveLength(2);
+  for (const patch of [{ viewerId: "other" }, { projectId: "other" }, { scope: { tenantId: "other" } },
+    { window: { ...week, pipelineId: "orders" } }, { items: [item, item] }, { priorIncomplete: "no" },
+    { items: [item, { ...other, evidenceDigest: sourceDigest }] }, { items: [item, { ...other, pipelineId: "tax" }] }]) {
+    expect(() => validate({ ...sample, ...patch } as RiskRegister)).toThrow();
+  }
+  for (const patch of [{ owner: undefined }, { owner: "bad id" }, { task: "INTERVENE" }, { evidenceDigest: "wrong" },
+    { urgency: "OVERDUE" }, { dueAt: late(57) }, { version: 1 }, { version: 129 }, { reason: "private" },
+    { reminderId: digest }, { read: false }, { events: [] }, { actions: ["VERIFY"] },
+    { task: "CLAIM", version: 0, dueAt: late(1).replace("02:05", "32:05"), risk: { ...item.risk, state: "ACTIVE" } }]) {
+    expect(() => validate({ ...sample, items: [{ ...item, ...patch }] } as RiskRegister)).toThrow();
+  }
+});
+
+it("opens the project register on demand, filters locally and removes owners on revoked access", async () => {
+  const fetcher = vi.fn().mockImplementationOnce(async (url: string) => insightLimit(url))
+    .mockImplementationOnce(async (url: string) => {
+      const q = new URL(url, "https://example.invalid").searchParams;
+      return Response.json({ ...registerSample(), window: { from: q.get("from"), until: q.get("until") }, priorIncomplete: true });
+    }).mockResolvedValueOnce(Response.json({}, { status: 403 }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<LocaleProvider><DeliveryInsights project={{ id: "sales", name: "sales" }} subjectId="reviewer"
+    tenant="tenant" credential="browser" routes={installedRoutes} backLabel="Back" onBack={vi.fn()} onExpired={expire} /></LocaleProvider>);
+  await waitFor(() => expect(analyticsState()).toBe("LIMIT"));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(insightSelectors("[data-insights-view=register]"));
+  const row = () => insightSelectors("[data-register-task=VERIFY]");
+  await waitFor(() => expect(row()?.textContent).toContain("operator"));
+  expect(fetcher.mock.calls[1]![0]).toContain("/projects/sales/risk-register?");
+  expect(insightSelectors("[data-risk-register] [role=alert]")).toBeTruthy();
+  fireEvent.change(insightSelectors("[name=register-owner]"), { target: { value: "operator" } });
+  fireEvent.change(insightSelectors("[name=register-task]"), { target: { value: "HANDLE" } });
+  expect(row()).toBeNull();
+  fireEvent.click(insightSelectors("[data-action=register-reset]"));
+  expect(row()).toBeTruthy();
+  fireEvent.click(insightSelectors("[data-action=register-overdue]"));
+  expect(row()).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(insightSelectors("[data-action=refresh-register]"));
+  expect(insightSelectors("[data-risk-register]")).toBeNull();
+  await waitFor(() => expect(analyticsState()).toBe("denied"));
+  expect(document.body.textContent).not.toContain("operator");
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it.each(["current", "owner", "version", "digest"])("rechecks %s evidence before revealing project register details", async change => {
+  const { ready, view } = riskSnapshot();
+  const since = view.observedAt;
+  const dueAt = new Date(Date.parse(since) + 3600000).toISOString().slice(0, 19) + since.slice(19);
+  const item = { ...registerSample().items[0]!, since, dueAt, owner: change === "owner" ? "elsewhere" : "operator",
+    version: change === "version" ? 3 : 2, evidenceDigest: change === "digest" ? sourceDigest : digest };
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] }))
+    .mockResolvedValueOnce(Response.json({ ...view, actions: [] }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<LocaleProvider><DeliveryInsights project={{ id: "sales", name: "sales" }} subjectId="reviewer"
+    target={{ project: "sales", item, period: week }}
+    tenant="tenant" credential="browser" routes={installedRoutes} backLabel="Back" onBack={vi.fn()} onExpired={expire} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors(change === "current" ? "[data-risk-follow=SUBMITTED]" : "[data-risk-changed]")).toBeTruthy());
+  expect(document.body.textContent?.includes("Inspect the failed deploy")).toBe(change === "current");
+  expect(insightSelectors("[data-risk-action]")).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(change === "digest" ? 1 : 2);
 });
 
 function inboxSample(): RiskInbox {

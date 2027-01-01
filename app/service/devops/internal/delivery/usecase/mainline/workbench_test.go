@@ -575,7 +575,7 @@ func TestLongRunningClaimsRequireStableHeadsAndBoundedWindows(t *testing.T) {
 	h := CheckHistory{Projects: []devops.ResourceID{"shop"}, Window: domain.CheckWindow{From: end.Add(-7 * 24 * time.Hour), Until: end}}
 	at := end.Add(-90*24*time.Hour + time.Millisecond)
 	key := CheckKey{ProjectID: "shop", PipelineID: "orders", RunID: "earlier", StartedAt: at}
-	p := priorRisks{handle: true, unsettled: []CheckKey{key}}
+	p := priorRisks{discover: true, unsettled: []CheckKey{key}}
 	current := []domain.DeliveryRisk{{Kind: "STALLED", State: "ACTIVE", StepVersion: 1, RunIDs: []devops.ResourceID{"latest"}}}
 	for _, index := range [][]CheckKey{nil, {key}, {{ProjectID: "shop", PipelineID: "orders", RunID: "changed", StartedAt: at}}} {
 		tx := backlogChecks{unsettled: index}
@@ -614,7 +614,7 @@ func TestFirstClaimRequiresCompleteHistoryAndStableCoverage(t *testing.T) {
 	current := []domain.DeliveryRisk{{Kind: "STALLED", State: "ACTIVE", StepVersion: 1, RunIDs: []devops.ResourceID{"latest"}}}
 	for _, index := range [][]CheckKey{nil, {{StartedAt: admitted.Add(-time.Hour)}}, {{StartedAt: admitted}, {StartedAt: admitted.Add(-time.Hour)}}} {
 		tx.index = index
-		p := priorRisks{handle: true, discovery: source}
+		p := priorRisks{discover: true, discovery: source}
 		items, earlier, incomplete, e := p.collect(t.Context(), tx, end, h, current, nil)
 		if e != nil || !incomplete || len(earlier) != 0 || len(items) != 1 || items[0].Episode() != current[0].Episode() {
 			t.Fatal("incorrect coverage after the index changed", items, earlier, incomplete, e)

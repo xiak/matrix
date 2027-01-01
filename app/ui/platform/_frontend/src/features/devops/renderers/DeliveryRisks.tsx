@@ -46,6 +46,7 @@ function RelatedTask({ source, session }: { source: HistoryItem; session: Props 
 function FollowUp({ risk, session, selected }: { risk: DeliveryRisk; session: Props; selected: boolean }) {
   const t = useTranslations("DeliveryRisks.follow");
   const signalName = useTranslations("DeliveryRisks");
+  const team = useTranslations("RiskRegister");
   const { routes, credential, subjectId, report, onExpired, reread } = session;
   const load = useMemo(() => riskFollowUp(routes, credential, subjectId, report, risk), [routes, credential, subjectId, report, risk]);
   const [operation, start] = useState<{ source: typeof load; intent?: RiskIntent } | undefined>(() => selected ? { source: load } : undefined);
@@ -85,7 +86,10 @@ function FollowUp({ risk, session, selected }: { risk: DeliveryRisk; session: Pr
   </div>;
   const duty = selected && !intent ? session.target?.item : undefined;
   const intervention = duty?.task === "INTERVENE" ? duty : undefined;
-  const actionable = !duty || (!intervention && !duty.evidenceWindow) || currentDuty(duty, view);
+  const actionable = !duty || (!("evidenceDigest" in duty) && !intervention && !duty.evidenceWindow) || currentDuty(duty, view);
+  if (!actionable && duty && "evidenceDigest" in duty) return <div className={styles.toolbar} data-risk-changed="">
+    <span role="status">{team("changed")}</span><Button variant="secondary" size="small" onClick={reread}>{team("back")}</Button>
+  </div>;
   return <section className={styles.follow} data-risk-follow={view.state} aria-label={t("open")}>
     <div className={styles.toolbar}>
       <strong>{t("open")}</strong>
@@ -128,6 +132,7 @@ function trigger(risk: DeliveryRisk, rows: HistoryItem[]) {
 const rank = { ACTIVE: 0, VERIFYING: 1, CLEARED: 2 };
 export function DeliveryRisks(props: Props) {
   const t = useTranslations("DeliveryRisks");
+  const team = useTranslations("RiskRegister");
   const { report, reread } = props;
   const all = report.risks.items;
   const target = props.target?.item;
@@ -137,6 +142,13 @@ export function DeliveryRisks(props: Props) {
     report.receipts.get(r.runIds[0]!)?.check.pipelineId === target.pipelineId &&
     report.receipts.get(r.runIds[0]!)?.check.repositoryBindingId === target.repositoryBindingId);
   const [closed, filter] = useState(match?.state === "CLEARED");
+  if (target && "evidenceDigest" in target) {
+    if (!match || target.evidenceDigest !== report.evidenceDigest) return <p role="status" data-risk-changed="">{team("changed")}</p>;
+    const rows = match.runIds.map(id => report.receipts.get(id)!);
+    return <section data-risk-review={report.risks.policyVersion} className={history.panel} aria-label={t("title")}>
+      <RiskRow selected risk={match} rows={rows} at={trigger(match, rows)} session={props} />
+    </section>;
+  }
   const cleared = all.filter(r => r.state === "CLEARED").length;
   const rows = all.filter(r => (r.state === "CLEARED") === closed).map(risk => {
     const evidence = risk.runIds.map(id => report.receipts.get(id)!);

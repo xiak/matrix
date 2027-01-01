@@ -286,6 +286,9 @@ func buildPaths() object {
 			"get":  deliveryOperation("listRiskSubscriptions", "Read my project risk subscriptions", "", "RiskSubscriptions"),
 			"post": deliveryOperation("changeRiskSubscriptions", "Subscribe to one project or retire one of my subscriptions", "RiskSubscriptionChange", "RiskSubscriptions"),
 		},
+		"/v1/projects/{projectId}/risk-register": object{
+			"get": deliveryOperation("getRiskRegister", "List outstanding project risks and their current owners", "", "RiskRegister"),
+		},
 		"/v1/projects/{projectId}/risk-inbox": object{
 			"get":  deliveryOperation("getRiskInbox", "List my actionable risks and unresolved prior follow-ups in this project", "", "RiskInbox"),
 			"post": deliveryOperation("readRiskReminder", "Acknowledge one current personal reminder", "RiskReceipt", "RiskInbox"),
@@ -1044,7 +1047,7 @@ func deliveryOperation(name, summary, input, output string) object {
 	if output == "RiskSubscriptions" {
 		params = []any{}
 	}
-	if output == "RiskInbox" {
+	if output == "RiskInbox" || output == "RiskRegister" {
 		params = []any{openapi31.PathIDParameter("projectId"),
 			object{"name": "from", "in": "query", "required": true, "schema": checkSecond()},
 			object{"name": "until", "in": "query", "required": true, "schema": checkSecond()}}
@@ -1114,6 +1117,9 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = append(params, object{"name": "view", "in": "query", "description": "Omit for DeliveryTimeline. Use workbench for DeliveryWorkbench, including verified change history.", "schema": object{"type": "string", "const": "workbench"}})
 	}
 	op := object{"operationId": name, "summary": summary, "responses": responses}
+	if output == "RiskRegister" {
+		op["description"] = "Project risk read permission and complete authorized project history are required. Returns outstanding work independent of subscriptions or personal actions. CLAIM is unassigned, HANDLE and RETURNED are owned, REVIEW awaits recovery, VERIFY awaits independent confirmation. The owner of a submitted report remains its author. Each evidenceDigest belongs to evidenceWindow when present, otherwise to the requested window. Older work follows the same complete-window and single-run bounds as the inbox. priorIncomplete flags omitted earlier evidence. No notes, personal receipts or grants are returned."
+	}
 	if output == "RiskInbox" {
 		op["description"] = "Requires the same complete single-project history and risk read access as follow-up. Tasks depend on current handle and independent review rights. POST uses the reminderId itself as the Idempotency-Key. A read receipt affects the current viewer and exact task evidence only. Handlers can claim unresolved earlier triggers within 31 days of until, including the current interval, with one shared evidenceWindow ending at until. Older STALLED and DELIVERY_FAILURE signals can also be claimed using the single UTC second of admission as evidenceWindow, including all subsequent receipts for that run. The older lookup covers at most 64 candidate runs across eight admission seconds. Both initial claim paths use version zero. Recorded unresolved episodes follow their original evidence independently. evidenceWindow identifies the exact authorized interval to reopen. priorIncomplete flags an incomplete historical recheck without identifying unavailable sources. An incomplete primary window or obsolete reminder returns 409."
 	}
@@ -2181,6 +2187,8 @@ func deliverySchemas(s object) {
 	s["RiskSubscriptionChange"].(object)["oneOf"] = []any{object{"required": []string{"subscribe"}}, object{"required": []string{"unsubscribe"}}}
 	closed("RiskReceipt", object{"reminderId": digest})
 	closed("RiskReminder", object{"reminderId": digest, "task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY", "INTERVENE"), "since": stamp, "dueAt": stamp, "urgency": enum("NORMAL", "DUE_SOON", "OVERDUE"), "version": object{"type": "integer", "minimum": 0, "maximum": 127}, "read": object{"type": "boolean"}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk"), "evidenceWindow": ref("CheckWindow")}, "evidenceWindow")
+	closed("RiskRegisterEntry", object{"task": enum("CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"), "owner": id, "since": stamp, "dueAt": stamp, "urgency": enum("NORMAL", "DUE_SOON", "OVERDUE"), "version": object{"type": "integer", "minimum": 0, "maximum": 128}, "pipelineId": id, "repositoryBindingId": id, "risk": ref("DeliveryRisk"), "evidenceWindow": ref("CheckWindow"), "evidenceDigest": digest}, "owner", "evidenceWindow")
+	closed("RiskRegister", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskRegisterEntry", 0, 1024), "priorIncomplete": b}, "priorIncomplete")
 	closed("RiskInbox", object{"viewerId": id, "scope": ref("ResourceScope"), "projectId": id, "window": ref("CheckWindow"), "observedAt": stamp, "items": list("RiskReminder", 0, 1024), "priorIncomplete": b}, "priorIncomplete")
 	closed("RiskCommand", object{"expectedVersion": object{"type": "integer", "minimum": 0, "maximum": 127}, "action": riskAction, "reason": riskReason})
 	closed("RiskEvent", object{"version": riskVersion, "actor": id, "action": riskAction, "reason": riskReason, "recordedAt": stamp, "window": ref("CheckWindow"), "risk": ref("DeliveryRisk"), "evidenceDigest": digest})

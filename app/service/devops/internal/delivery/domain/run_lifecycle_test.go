@@ -1008,6 +1008,29 @@ func lifecycleRun(t *testing.T) devopsv1.PipelineRun {
 	return run
 }
 
+func TestProjectRiskWorkKeepsTheSubmissionClockUntilIndependentVerification(t *testing.T) {
+	at := domainTime()
+	risk := DeliveryRisk{Kind: "CHECK_FAILURES", State: riskActive, RunIDs: []devopsv1.ResourceID{"a", "b"}}
+	f := RiskFollowUp{State: "SUBMITTED", Owner: "dev", Events: []RiskEvent{{Action: "REPORT", RecordedAt: at}}}
+	work, e := f.Pending(risk, at.Add(50*time.Minute), nil)
+	if e != nil || work.Task != "REVIEW" || work.Urgency != "DUE_SOON" {
+		t.Fatal(work, e)
+	}
+	risk.State = riskCleared
+	next, e := f.Pending(risk, at.Add(time.Hour), nil)
+	if e != nil || next.Task != "VERIFY" || next.Urgency != "OVERDUE" || next.Since != work.Since || next.DueAt != work.DueAt {
+		t.Fatal(next, e)
+	}
+	if duty, e := f.Reminder("tenant", "shop", "dev", risk, true, true, at.Add(time.Hour), nil); e != nil || duty.Task != "" {
+		t.Fatal("project visibility allowed self-review", duty, e)
+	}
+	for _, state := range []string{"VERIFIED", "UNCLAIMED"} {
+		if closed, e := (RiskFollowUp{State: state}).Pending(risk, at, nil); e != nil || closed.Task != "" {
+			t.Fatal("retained resolved work", state, e)
+		}
+	}
+}
+
 func TestPersonalRiskResponsibilitiesAndReceiptIdentity(t *testing.T) {
 	risk := DeliveryRisk{Kind: "CHECK_FAILURES", State: riskActive, RunIDs: []devopsv1.ResourceID{"a", "b"}}
 	f := RiskFollowUp{State: "UNCLAIMED"}

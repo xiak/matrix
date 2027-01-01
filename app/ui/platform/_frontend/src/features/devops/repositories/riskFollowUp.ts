@@ -96,16 +96,22 @@ export function riskFollowUp(routes: DeliveryRoutes, credential: string, subject
   };
 }
 
-export type RiskReminder = {
-  reminderId: string; task: "CLAIM" | "HANDLE" | "RETURNED" | "REVIEW" | "VERIFY" | "INTERVENE";
+type RiskWork = {
+  task: "CLAIM" | "HANDLE" | "RETURNED" | "REVIEW" | "VERIFY" | "INTERVENE";
   evidenceWindow?: CheckWindow;
   since: string; dueAt: string; urgency: "NORMAL" | "DUE_SOON" | "OVERDUE";
-  version: number; read: boolean; pipelineId: string; repositoryBindingId: string; risk: DeliveryRisk;
+  version: number; pipelineId: string; repositoryBindingId: string; risk: DeliveryRisk;
 };
-export type RiskInbox = {
+export type RiskReminder = RiskWork & { reminderId: string; read: boolean };
+export type RegisterEntry = RiskWork & {
+  task: Exclude<RiskWork["task"], "INTERVENE">; evidenceDigest: string; owner?: string;
+};
+type RiskList<T> = {
   scope: { tenantId: string }; viewerId: string; projectId: string; observedAt: string;
-  window: CheckWindow; items: RiskReminder[]; priorIncomplete?: boolean;
+  window: CheckWindow; items: T[]; priorIncomplete?: boolean;
 };
+export type RiskInbox = RiskList<RiskReminder>;
+export type RiskRegister = RiskList<RegisterEntry>;
 
 // Preserve sub-millisecond precision at both policy boundaries. UTC input
 // is validated before comparing the fixed-width fractional seconds.
@@ -114,7 +120,7 @@ function instant(value: string) {
   return value.slice(0, 19) + "." + value.slice(20, -1).padEnd(9, "0");
 }
 
-function validDeadline(item: RiskReminder, observedAt: string) {
+function validDeadline(item: RiskWork, observedAt: string) {
   const since = instant(item.since), due = instant(item.dueAt), observed = instant(observedAt);
   const minutes = item.task === "CLAIM" ? 30 : item.task === "VERIFY" || item.task === "REVIEW" ? 60 : 240;
   if (since > observed || since.slice(19) !== due.slice(19) ||
@@ -126,7 +132,16 @@ function validDeadline(item: RiskReminder, observedAt: string) {
 
 // Opening an older duty must still resolve to the same decision, actor and
 // evidence interval. A later reassignment requires a fresh selection.
-export function currentDuty(item: RiskReminder, view: FollowUp) {
+export function currentDuty(item: RiskReminder | RegisterEntry, view: FollowUp) {
+  if ("evidenceDigest" in item) {
+    const last = view.events.at(-1);
+    const task = view.state === "UNCLAIMED" ? "CLAIM" : view.state === "OWNED" ?
+      last?.action === "RETURN" ? "RETURNED" : "HANDLE" : view.state === "SUBMITTED" ?
+        view.risk.state === "CLEARED" ? "VERIFY" : "REVIEW" : undefined;
+    return item.version === view.events.length && view.owner === item.owner && task === item.task &&
+      item.evidenceDigest === view.evidenceDigest && (!last || instant(last.recordedAt) === instant(item.since)) &&
+      validDeadline(item, view.observedAt);
+  }
   const last = view.events.at(-1);
   const action: Record<RiskReminder["task"], RiskAction> = {
     HANDLE: "REPORT", RETURNED: "REPORT", CLAIM: "CLAIM", INTERVENE: "REASSIGN", REVIEW: "RETURN", VERIFY: "VERIFY"
@@ -144,13 +159,13 @@ export function currentDuty(item: RiskReminder, view: FollowUp) {
 
 // Older, run-specific signals reopen the UTC second of admission. The
 // returned delivery still contains later receipts for that run.
-export function admissionSecond(item: RiskReminder) {
+export function admissionSecond(item: RiskWork) {
   const source = item.evidenceWindow;
   return !!source && (item.risk.kind === "STALLED" || item.risk.kind === "DELIVERY_FAILURE") &&
     Date.parse(source.until) - Date.parse(source.from) === 1000;
 }
 
-export function validateInbox(body: RiskInbox, tenant: string, actor: string, project: string, period: CheckWindow, read?: string) {
+function validateWork(body: RiskList<RiskWork>, tenant: string, actor: string, project: string, period: CheckWindow, maxVersion: number) {
   if (body.scope?.tenantId !== tenant || body.viewerId !== actor || body.projectId !== project || !isUTCInstant(body.observedAt) ||
     !validWindow(body.window) || body.window.pipelineId !== undefined || body.window.from !== period.from || body.window.until !== period.until ||
     body.priorIncomplete !== undefined && typeof body.priorIncomplete !== "boolean" ||
@@ -161,15 +176,13 @@ export function validateInbox(body: RiskInbox, tenant: string, actor: string, pr
   const admissions = new Set<string>();
   const deliveries = new Map<string, string>();
   let carried = 0;
-  const seen = new Set<string>();
   const keys = new Set<string>();
   for (const item of body.items) {
-    const { reminderId, pipelineId, repositoryBindingId, risk, task, version, read } = item;
+    const { pipelineId, repositoryBindingId, risk, task, version } = item;
     const single = risk.kind === "STALLED" || risk.kind === "DELIVERY_FAILURE";
     const min = risk.kind === "SLOW_DELIVERY" ? 5 : 2;
-    if (typeof reminderId !== "string" || !/^sha256:[a-f0-9]{64}$/.test(reminderId) || seen.has(reminderId) ||
-      typeof read !== "boolean" || ![pipelineId, repositoryBindingId].every(id => typeof id === "string" && pipelineID.test(id)) ||
-      !Number.isInteger(version) || version < 0 || version >= 128 || !["CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY", "INTERVENE"].includes(task) ||
+    if (![pipelineId, repositoryBindingId].every(id => typeof id === "string" && pipelineID.test(id)) ||
+      !Number.isInteger(version) || version < 0 || version > maxVersion || !["CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY", "INTERVENE"].includes(task) ||
       !validDeadline(item, body.observedAt) ||
       (task !== "CLAIM" && version === 0) || (task === "REVIEW" || task === "VERIFY") && version < 2 || task === "RETURNED" && version < 3 ||
       !["ACTIVE", "VERIFYING", "CLEARED"].includes(risk.state) || (task === "CLAIM" || task === "REVIEW") && risk.state === "CLEARED" ||
@@ -203,10 +216,53 @@ export function validateInbox(body: RiskInbox, tenant: string, actor: string, pr
     const key = [risk.kind, risk.runIds.slice(0, single ? 1 : min).join(","), risk.stepVersion].join("/");
     if (keys.has(key)) invalid();
     keys.add(key);
+  }
+  if (body.items.length - carried > 960) invalid();
+}
+
+export function validateInbox(body: RiskInbox, tenant: string, actor: string, project: string, period: CheckWindow, read?: string) {
+  validateWork(body, tenant, actor, project, period, 127);
+  const seen = new Set<string>();
+  for (const { reminderId, read } of body.items) {
+    if (typeof reminderId !== "string" || !/^sha256:[a-f0-9]{64}$/.test(reminderId) || seen.has(reminderId) ||
+      typeof read !== "boolean") invalid();
     seen.add(reminderId);
   }
-  if (body.items.length - carried > 960 || read && !body.items.some(item => item.reminderId === read && item.read)) invalid();
+  if (read && !body.items.some(item => item.reminderId === read && item.read)) invalid();
   return body;
+}
+
+export function validateRegister(body: RiskRegister, tenant: string, viewer: string, project: string, period: CheckWindow) {
+  validateWork(body, tenant, viewer, project, period, 128);
+  const digests = new Map<string, string>();
+  const lanes = new Map<string, string>();
+  for (const item of body.items) {
+    const { owner, version, task, evidenceDigest, risk, pipelineId, repositoryBindingId } = item;
+    if (!["CLAIM", "HANDLE", "RETURNED", "REVIEW", "VERIFY"].includes(task) ||
+      (task === "CLAIM" ? owner !== undefined || version === 1 : typeof owner !== "string" || !pipelineID.test(owner)) ||
+      "reminderId" in item || "read" in item || "events" in item || "reason" in item || "actions" in item ||
+      typeof evidenceDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(evidenceDigest)) invalid();
+    const source = item.evidenceWindow ?? period;
+    const key = source.from + "/" + source.until;
+    if (digests.has(key) && digests.get(key) !== evidenceDigest) invalid();
+    digests.set(key, evidenceDigest);
+    for (const id of risk.runIds) {
+      const lane = pipelineId + "/" + repositoryBindingId;
+      if (lanes.has(id) && lanes.get(id) !== lane) invalid();
+      lanes.set(id, lane);
+    }
+  }
+  return body;
+}
+
+export async function riskRegister(routes: DeliveryRoutes, credential: string, tenant: string, viewer: string, project: string,
+  period: CheckWindow, signal: AbortSignal) {
+  if (!pipelineID.test(project) || !pipelineID.test(viewer) || !tenant || !validWindow(period) || period.pipelineId !== undefined) invalid();
+  const params = new URLSearchParams({ from: period.from, until: period.until });
+  const { status, body } = await requestJSONResponse<RiskRegister>(routes.devops + "projects/" + project + "/risk-register?" + params,
+    { signal, headers: { Authorization: "Bearer " + credential } });
+  if (status !== 200) invalid();
+  return validateRegister(body, tenant, viewer, project, period);
 }
 
 export async function riskInbox(routes: DeliveryRoutes, credential: string, tenant: string, actor: string,
