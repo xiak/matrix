@@ -3,7 +3,9 @@
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
 import { RefreshCw } from "lucide-react";
-import { Badge, Button, Spinner } from "@ui/xiak";
+import { Badge, Button, FormField, Spinner, TextArea } from "@ui/xiak";
+import { requestToken } from "@/infrastructure/http/jsonRequest";
+import { riskFollowUp, validRiskReason, type RiskAction, type RiskIntent } from "../repositories/riskFollowUp";
 import { deliveryOutcome, type CheckHistory, type CheckSample, type DeliveryRisk, type HistoryItem } from "../repositories/checkMetrics";
 import { developmentTasks, taskForCheck } from "../repositories/developmentTasks";
 import type { DeliveryRoutes } from "../repositories/delivery";
@@ -37,6 +39,73 @@ function RelatedTask({ source, session }: { source: HistoryItem; session: Props 
         <h3><bdi>{response.data.task.title}</bdi></h3>
       </TaskDetails></Suspense>)}
   </div>;
+}
+
+function FollowUp({ risk, session }: { risk: DeliveryRisk; session: Props }) {
+  const t = useTranslations("DeliveryRisks.follow");
+  const signalName = useTranslations("DeliveryRisks");
+  const { routes, credential, subjectId, report, onExpired, reread } = session;
+  const load = useMemo(() => riskFollowUp(routes, credential, subjectId, report, risk), [routes, credential, subjectId, report, risk]);
+  const [operation, start] = useState<{ source: typeof load; intent?: RiskIntent }>();
+  const [reason, edit] = useState("");
+  const intent = operation?.source === load ? operation.intent : undefined;
+  const read = useMemo(() => {
+    if (!operation || operation.source !== load) return;
+    return async (signal: AbortSignal) => {
+      if (intent) await load(signal, intent);
+      const view = await load(signal);
+      if (intent) {
+        const receipt = view.events[intent.expectedVersion];
+        if (view.viewerId !== intent.actor || receipt?.action !== intent.action || receipt.actor !== intent.actor ||
+          receipt.reason !== intent.reason || receipt.evidenceDigest !== report.evidenceDigest) throw new Error("RISK_WRITE_UNCONFIRMED");
+      }
+      return view;
+    };
+  }, [load, operation, intent, report.evidenceDigest]);
+  const response = useProjectRead(read, onExpired);
+  const view = response?.data;
+  const note = reason.trim();
+  function submit(action: RiskAction) {
+    if (!view || !view.actions.includes(action) || !validRiskReason(note)) return;
+    start({ source: load, intent: { actor: view.viewerId, action, expectedVersion: view.events.length, reason: note, key: requestToken("console-") } });
+    edit("");
+  }
+  if (!read) return <div className={styles.task}><Button size="small" variant="secondary" data-action="risk-follow"
+    onClick={() => start({ source: load })}>{t("open")}</Button></div>;
+  if (!response) return <span role="status"><Spinner /> {t(intent ? "saving" : "loading")}</span>;
+  if (!view) return <div className={styles.toolbar} data-risk-error={response.error}>
+    <span role="status">{t(response.error === "unavailable" && intent ? "uncertain" : response.error)}</span>
+    {response.error === "unavailable" && intent && <Button size="small" data-action="retry-follow"
+      onClick={() => start({ source: load, intent })}>{t("retry")}</Button>}
+    <Button size="small" variant="secondary" onClick={reread}>{signalName("recheck")}</Button>
+  </div>;
+  return <section className={styles.follow} data-risk-follow={view.state} aria-label={t("open")}>
+    <div className={styles.toolbar}>
+      <strong>{t("open")}</strong>
+      <Badge status={view.state === "VERIFIED" ? "success" : "info"}>{t(view.state)}</Badge>
+      {view.owner && <span>{t("owner")} <bdi>{view.owner}</bdi></span>}
+      <Button size="small" variant="ghost" data-action="refresh-follow"
+        onClick={() => { edit(""); start({ source: load }); }}><RefreshCw aria-hidden />{t("refresh")}</Button>
+    </div>
+    {intent && <span role="status">{t("saved", { version: intent.expectedVersion + 1 })}</span>}
+    {view.events.length > 0 && <ol>{view.events.map(e => <li key={e.version} data-risk-event={e.action}>
+      <div><strong>{t(`past.${e.action}`)}</strong><bdi>{e.actor}</bdi><UtcTimestamp value={e.recordedAt} />
+        <small>v{e.version} · {signalName(e.risk.state)}</small></div>
+      <bdi>{e.reason}</bdi>
+    </li>)}</ol>}
+    {view.state === "SUBMITTED" && <p>{t(risk.state === "CLEARED" ? "independent" : "awaiting")}</p>}
+    {view.actions.length > 0 && <>
+      <FormField label={t("reason")}><TextArea name="risk-reason" rows={2} required value={reason}
+        onChange={e => edit(e.currentTarget.value)} placeholder={t("hint")} /></FormField>
+      {reason && !validRiskReason(note) && <span role="alert">{t("invalid")}</span>}
+      <div className={styles.toolbar}>
+        {view.actions.map(action => <Button key={action} data-risk-action={action} size="small"
+          variant={action === "RELEASE" || action === "RETURN" || action === "REASSIGN" ? "secondary" : "primary"}
+          disabled={!validRiskReason(note)} onClick={() => submit(action)}>{t(`act.${action}`)}</Button>)}
+      </div>
+    </>}
+    {!view.actions.length && (view.state === "OWNED" || view.state === "UNCLAIMED") && <p>{t("readOnly")}</p>}
+  </section>;
 }
 
 function trigger(risk: DeliveryRisk, rows: HistoryItem[]) {
@@ -112,6 +181,7 @@ function RiskRow({ risk, rows, at, session }: { risk: DeliveryRisk; rows: Histor
       <div className={styles.advice}>{state === "VERIFYING" ? t(kind === "DELIVERY_FAILURE" ? "rollingBack" : "confirm") :
         cleared ? t(kind === "STALLED" ? "resumed" : kind === "DELIVERY_FAILURE" ? "rolledBack" : "normal") :
         t(`actions.${kind}`)}</div>
+      <FollowUp risk={risk} session={session} />
       <h3>{t("proof", { count: rows.length })}</h3>
       <div>{rows.map((source, i) => <CheckEntry key={source.check.runId} row={source.check}
         marker={markers.get(source.check.runId)} source={source} inspect={inspect}

@@ -2066,6 +2066,36 @@ ALTER TABLE delivery.joint_checks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery.joint_checks FORCE ROW LEVEL SECURITY;
 CREATE INDEX IF NOT EXISTS joint_checks_waiting ON delivery.joint_checks (available_at,tenant_id,execution_id) WHERE completed_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS delivery.risk_follow_ups (
+    tenant_id text COLLATE "C" NOT NULL,
+    project_id text COLLATE "C" NOT NULL,
+    episode text COLLATE "C" NOT NULL CHECK (episode ~ '^sha256:[a-f0-9]{64}$'),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 128),
+    actor_id text COLLATE "C" NOT NULL CHECK (actor_id <> ''),
+    action text NOT NULL CHECK (action IN ('CLAIM','REPORT','RELEASE','RETURN','VERIFY','REASSIGN')),
+    authority text NOT NULL,
+    decision_ids text[] NOT NULL CHECK (cardinality(decision_ids)=2 AND decision_ids[1]<>decision_ids[2]
+        AND array_position(decision_ids,NULL) IS NULL AND array_position(decision_ids,'') IS NULL),
+    request_id text NOT NULL CHECK (request_id <> ''),
+    key_digest text COLLATE "C" NOT NULL CHECK (key_digest ~ '^sha256:[a-f0-9]{64}$'),
+    request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[a-f0-9]{64}$'),
+    document jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (tenant_id,project_id,episode,version),
+    UNIQUE (tenant_id,project_id,actor_id,key_digest),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES delivery.projects(tenant_id,id),
+    CHECK (((document->>'version')::bigint=version AND document->>'actor'=actor_id AND document->>'action'=action
+        AND char_length(document->>'reason') BETWEEN 1 AND 240
+        AND (document->>'recordedAt')::timestamptz=recorded_at
+        AND document->>'evidenceDigest' ~ '^sha256:[a-f0-9]{64}$'
+        AND jsonb_array_length(document#>'{risk,runIds}') BETWEEN 1 AND 64
+        AND (action<>'VERIFY' OR document#>>'{risk,state}'='CLEARED')
+        AND authority=CASE WHEN action IN ('CLAIM','REPORT','RELEASE') THEN 'devops.risk.handle'
+                           ELSE 'devops.risk.review' END) IS TRUE)
+);
+ALTER TABLE delivery.risk_follow_ups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delivery.risk_follow_ups FORCE ROW LEVEL SECURITY;
+
 CREATE TABLE IF NOT EXISTS delivery.release_duty_decisions (
     tenant_id text COLLATE "C" NOT NULL,
     project_id text COLLATE "C" NOT NULL,
@@ -3410,7 +3440,7 @@ BEGIN
         'repository_lookups', 'gitlab_grants', 'jira_grants', 'jira_grant_log',
         'audit_outbox', 'source_observation_tasks', 'mainline_events',
         'delivery_executors', 'executor_assignments',
-        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'development_tasks', 'development_plans', 'development_merges', 'development_tests', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
+        'executor_capacity', 'executor_registrations', 'executor_pools', 'rollback_requests', 'release_flow_versions', 'team_task_revisions', 'workflow_definitions', 'workflow_instances', 'workflow_node_events', 'development_tasks', 'development_plans', 'development_merges', 'development_tests', 'release_template_revisions', 'release_permission_policies', 'plan_policy_revisions', 'requirement_revisions', 'workflow_verifications', 'risk_follow_ups', 'release_duty_decisions', 'source_baselines', 'joint_checks', 'integration_decisions', 'software_release_revisions',
         'mainline_enrollments', 'mainline_history', 'artifact_versions', 'hosting_observations'
     ]
     LOOP
@@ -11718,7 +11748,7 @@ GRANT SELECT ON delivery.workflow_verifications TO matrix_devops_api;
 GRANT SELECT ON delivery.repository_checks TO matrix_devops_api;
 GRANT SELECT, INSERT (tenant_id,project_id,release_name,digest,attempt,actor_id,request_id,decision_ids,key_digest,input_digest,execution_id,plan)
     ON delivery.joint_checks TO matrix_devops_api;
-GRANT SELECT, INSERT ON delivery.release_duty_decisions TO matrix_devops_api;
+GRANT SELECT, INSERT ON delivery.risk_follow_ups, delivery.release_duty_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.source_baselines TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.integration_decisions TO matrix_devops_api;
 GRANT SELECT, INSERT ON delivery.software_release_revisions TO matrix_devops_api;

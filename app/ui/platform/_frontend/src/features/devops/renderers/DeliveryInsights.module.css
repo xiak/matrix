@@ -28,6 +28,36 @@
   padding: .625rem .875rem;
   border-radius: .375rem;
 }
+.follow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .625rem;
+  padding: .875rem;
+  border: var(--xiak-border-subtle);
+  border-radius: .5rem;
+  overflow-wrap: anywhere;
+}
+.follow ol {
+  list-style: none;
+  margin: 0;
+  padding-inline-start: .75rem;
+  border-inline-start: .125rem solid var(--xiak-color-bg-item-selected);
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.follow li + li { margin-block-start: .75rem; }
+.follow li div {
+  display: flex;
+  align-items: center;
+  gap: .25rem .625rem;
+  flex-wrap: wrap;
+  color: var(--xiak-color-text-muted);
+  font-size: var(--xiak-font-size-small);
+  margin-block-end: .25rem;
+}
+.follow li strong { color: var(--xiak-color-text-base); }
+.follow li small { font-size: inherit; }
+.follow [data-action=refresh-follow] { margin-inline-start: auto; }
 .task { display: grid; grid-template-columns: minmax(0, 1fr); gap: .625rem; }
 .task > button { justify-self: start; }
 @container metrics (max-width: 45rem) {

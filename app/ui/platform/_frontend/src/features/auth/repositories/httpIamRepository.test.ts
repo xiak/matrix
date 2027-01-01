@@ -3102,12 +3102,12 @@ describe("IAM HTTP account boundary", () => {
           unbindAction: `devops.executor-pool.${purpose}.unbind` }]
       }
     });
-    const builtIns = [{ ...routeAction("build.claim"), version: 11 }, { ...routeAction("build.receipt"), version: 11 },
-      { ...routeHeartbeat, version: 12 }, { ...routeAction("hosting.observe"), version: 9 },
-      { ...routeAction("hosting.release"), version: 8 }, { ...routeAction("hosting.rollback"), version: 8 }, { ...routeObserver, version: 13 },
-      { ...routeAction("publication.read"), version: 10 }, { ...routeAction("publication.write"), version: 10 },
-      { ...verification("claim"), version: 15 }, { ...heartbeat, version: 16 }, { ...observer, version: 17 },
-      { ...verification("receipt"), version: 15 }, serviceRoleTemplate(), currentObserver, deploymentAction("release"), deploymentAction("rollback")];
+    const builtIns = [{ ...routeAction("build.claim"), version: 12 }, { ...routeAction("build.receipt"), version: 12 },
+      { ...routeHeartbeat, version: 13 }, { ...routeAction("hosting.observe"), version: 10 },
+      { ...routeAction("hosting.release"), version: 9 }, { ...routeAction("hosting.rollback"), version: 9 }, { ...routeObserver, version: 14 },
+      { ...routeAction("publication.read"), version: 11 }, { ...routeAction("publication.write"), version: 11 },
+      { ...verification("claim"), version: 16 }, { ...heartbeat, version: 17 }, { ...observer, version: 18 },
+      { ...verification("receipt"), version: 16 }, serviceRoleTemplate(), currentObserver, deploymentAction("release"), deploymentAction("rollback")];
     const items = [...builtIns, ...Array.from({ length: 99 }, (_, i) => serviceRoleTemplate("product." + String(i).padStart(2, "0")))];
     const list = { apiVersion, kind: "ServiceRoleTemplateList", items };
     reply(list);
@@ -3153,6 +3153,7 @@ describe("IAM HTTP account boundary", () => {
     { revision: 16, source: { ...routeObserver, version: 10 }, serviceAction: "devops.delivery-route.discover" },
     { revision: 17, source: { ...routeObserver, version: 11 }, serviceAction: "devops.delivery-route.discover" },
     { revision: 18, source: { ...routeObserver, version: 12 }, serviceAction: "devops.delivery-route.discover" },
+    { revision: 20, source: { ...routeObserver, version: 14 }, serviceAction: "devops.delivery-route.discover" },
     { revision: 19, source: { ...routeObserver, version: 13 }, serviceAction: "devops.delivery-route.discover" },
     { revision: 16, source: deploymentObserver, serviceAction: "paas.deployment.delivery.observe" },
     { revision: 17, source: currentObserver, serviceAction: "paas.deployment.delivery.observe" },
@@ -3172,6 +3173,10 @@ describe("IAM HTTP account boundary", () => {
       ...(product === "devops" && revision >= 13 ? ["read", "edit", "publish"] : [])
         .map((key) => instance("devops.distribution." + key, "DEVOPS_PROJECT")),
       ...(product === "devops" && revision >= 18 ? [instance("devops.source-connection.discover", "SOURCE_CONNECTION")] : []),
+      ...(product === "devops" && revision >= 20 ? [
+        instance("devops.risk.read", "DEVOPS_PROJECT"), instance("devops.risk.handle", "DEVOPS_PROJECT"),
+        instance("devops.risk.review", "DEVOPS_PROJECT")
+      ] : []),
       ...(product === "devops" && revision >= 19 ? [
         instance("devops.team-task.submit", "DEVOPS_PROJECT"), instance("devops.team-task.review", "DEVOPS_PROJECT"),
         instance("devops.team-task.revoke", "DEVOPS_PROJECT")

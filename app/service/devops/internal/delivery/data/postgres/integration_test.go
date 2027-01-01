@@ -3163,6 +3163,80 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				if signal.Kind != "STALLED" || signal.State != "ACTIVE" || signal.StepVersion != 1 || len(signal.RunIDs) != 1 || signal.RunIDs[0] != r.ID {
 					t.Fatal("waiting stage lost its exact original run", signal)
 				}
+				t.Run("project risk assignment survives retries without closing an open signal", func(t *testing.T) {
+					fullReader := func(op iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+						return auth(op, kind, id), nil
+					}
+					full := historyAt(later, fullReader)
+					if full.Status != "READY" {
+						t.Fatal("incomplete full window", full.Status, full.Progress)
+					}
+					s := mainline.RiskSelection{Project: projectID, Window: full.Window, Digest: full.Digest, Kind: signal.Kind, RunID: r.ID, StepVersion: 1}
+					follow := func(actor string, expected uint64, action, key string) (mainline.RiskView, error) {
+						a := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "collection")
+						a.List, a.Subject.ID = true, actor
+						p := pipelineList
+						p.Subject.ID = actor
+						var command *domain.RiskCommand
+						if action != "" {
+							command = &domain.RiskCommand{Expected: &expected, Action: action, Reason: "Checked the execution receipt"}
+						}
+						return later.FollowRisk(ctx, a, p, s, command, key, func(op iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+							if actor == "user-hidden" && kind == iamv1.ResourcePipelineRun || actor == "user-reader" && op == iamv1.ActionDevOpsRiskHandle {
+								return port.Authorization{}, port.ErrActionDenied
+							}
+							b, err := fullReader(op, kind, id)
+							b.Subject.ID = actor
+							b.DecisionID = "grant-" + strings.ReplaceAll(string(op), ".", "-")
+							return b, err
+						})
+					}
+					const me, other = "user-one", "user-two"
+					v, err := follow(me, 0, "CLAIM", "a")
+					if err != nil || v.Applied != 1 || v.Owner != me || v.State != "OWNED" {
+						t.Fatal("claim", v, err)
+					}
+					if v, e := follow(other, 0, "CLAIM", "another"); !errors.Is(e, mainline.ErrStale) || len(v.Events) != 0 {
+						t.Fatal("overrode owner", e)
+					}
+					if _, e := follow("user-reader", 1, "REPORT", "read"); !errors.Is(e, domain.ErrPublicationDenied) {
+						t.Fatal("missing project authority", e)
+					}
+					if _, e := follow(other, 1, "REPORT", "b"); !errors.Is(e, domain.ErrPublicationDenied) {
+						t.Fatal("impersonation", e)
+					}
+					if _, e := follow(me, 1, "REPORT", "a"); !errors.Is(e, domain.ErrRiskConflict) {
+						t.Fatal("changed replay", e)
+					}
+					if v, e := follow(me, 1, "REPORT", "b"); e != nil || v.State != "SUBMITTED" || v.Applied != 2 {
+						t.Fatal("submit", v, e)
+					}
+					if v, e := follow(me, 0, "CLAIM", "a"); e != nil || v.Applied != 1 || len(v.Events) != 2 {
+						t.Fatal("retry", v, e)
+					}
+					if _, e := follow(other, 2, "VERIFY", "c"); !errors.Is(e, domain.ErrPublicationDenied) {
+						t.Fatal("closed without recovery", e)
+					}
+					if _, e := follow(me, 2, "RETURN", "d"); !errors.Is(e, domain.ErrPublicationDenied) {
+						t.Fatal("self review", e)
+					}
+					if v, e := follow(other, 2, "RETURN", "c"); e != nil || v.State != "OWNED" || v.Owner != me {
+						t.Fatal("return", v, e)
+					}
+					if v, e := follow("user-hidden", 0, "", ""); !errors.Is(e, mainline.ErrStale) || len(v.Events) != 0 {
+						t.Fatal("leaked hidden follow-up", e)
+					}
+					if v, e := follow(other, 3, "REASSIGN", "release"); e != nil || v.Owner != "" || v.State != "UNCLAIMED" {
+						t.Fatal("release stale assignment", e)
+					}
+					if v, e := follow(other, 0, "", ""); e != nil || len(v.Events) != 4 || v.Events[1].Digest != s.Digest || v.Events[3].Actor != other {
+						t.Fatal("read back", v, e)
+					}
+					s.Digest = domain.ContentDigest([]byte("another snapshot"))
+					if v, e := follow(other, 4, "CLAIM", "stale"); !errors.Is(e, mainline.ErrStale) || len(v.Events) != 0 {
+						t.Fatal("stale snapshot", e)
+					}
+				})
 				hidden := historyAt(later, func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
 					if kind == iamv1.ResourcePipelineRun {
 						return port.Authorization{}, port.ErrPermissionDenied

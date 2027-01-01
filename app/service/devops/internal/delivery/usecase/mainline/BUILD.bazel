@@ -28,6 +28,7 @@ matrix_go_library(
         "release_progress.go",
         "release_template.go",
         "requirement.go",
+        "risk_follow_up.go",
         "route_build.go",
         "route_delegation.go",
         "route_effect.go",

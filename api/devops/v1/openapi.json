@@ -12579,6 +12579,168 @@
         ],
         "type": "object"
       },
+      "RiskCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "CLAIM",
+              "REPORT",
+              "RELEASE",
+              "VERIFY",
+              "RETURN",
+              "REASSIGN"
+            ],
+            "type": "string"
+          },
+          "expectedVersion": {
+            "maximum": 127,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedVersion",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "RiskEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "CLAIM",
+              "REPORT",
+              "RELEASE",
+              "VERIFY",
+              "RETURN",
+              "REASSIGN"
+            ],
+            "type": "string"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "evidenceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/DeliveryRisk"
+          },
+          "version": {
+            "maximum": 128,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/CheckWindow"
+          }
+        },
+        "required": [
+          "action",
+          "actor",
+          "evidenceDigest",
+          "reason",
+          "recordedAt",
+          "risk",
+          "version",
+          "window"
+        ],
+        "type": "object"
+      },
+      "RiskView": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "enum": [
+                "CLAIM",
+                "REPORT",
+                "RELEASE",
+                "VERIFY",
+                "RETURN",
+                "REASSIGN"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "appliedVersion": {
+            "maximum": 128,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/RiskEvent"
+            },
+            "maxItems": 128,
+            "minItems": 0,
+            "type": "array"
+          },
+          "evidenceDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/DeliveryRisk"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "state": {
+            "enum": [
+              "UNCLAIMED",
+              "OWNED",
+              "SUBMITTED",
+              "VERIFIED"
+            ],
+            "type": "string"
+          },
+          "viewerId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "actions",
+          "events",
+          "evidenceDigest",
+          "observedAt",
+          "projectId",
+          "risk",
+          "scope",
+          "state",
+          "viewerId"
+        ],
+        "type": "object"
+      },
       "RouteBuildClaimPlan": {
         "additionalProperties": false,
         "oneOf": [
@@ -22969,6 +23131,263 @@
           }
         },
         "summary": "Verify the pinned input for a reviewed requirement and return results only to its workflow"
+      }
+    },
+    "/v1/projects/{projectId}/risk-follow-ups": {
+      "get": {
+        "description": "Requires the complete authorized single project check history, its exact evidence digest and project devops.risk.read. Handle grants CLAIM, REPORT and RELEASE. Independent review grants RETURN, REASSIGN to the queue or VERIFY after the signal clears. Append at the event count with a unique actor/project Idempotency-Key. Replays require the original evidence and current access and return the current log with the original appliedVersion.",
+        "operationId": "getRiskFollowUp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "CHECK_FAILURES",
+                "SLOW_DELIVERY",
+                "STALLED",
+                "DELIVERY_FAILURE"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "First run in the ordered risk evidence, including the baseline.",
+            "in": "query",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Zero for series, exact positive starting stage version otherwise.",
+            "in": "query",
+            "name": "stepVersion",
+            "required": true,
+            "schema": {
+              "maximum": 13,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "evidenceDigest",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiskView"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the disposition of one visible project risk"
+      },
+      "post": {
+        "description": "Idempotency-Key is sha256:\u003chex\u003e of the canonical command JSON. A repeated command cannot replace the enrollment or advance a different version.",
+        "operationId": "followRisk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "CHECK_FAILURES",
+                "SLOW_DELIVERY",
+                "STALLED",
+                "DELIVERY_FAILURE"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "First run in the ordered risk evidence, including the baseline.",
+            "in": "query",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Zero for series, exact positive starting stage version otherwise.",
+            "in": "query",
+            "name": "stepVersion",
+            "required": true,
+            "schema": {
+              "maximum": 13,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "evidenceDigest",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RiskCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiskView"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Claim, report or independently review a delivery risk"
       }
     },
     "/v1/projects/{projectId}/source-connections": {

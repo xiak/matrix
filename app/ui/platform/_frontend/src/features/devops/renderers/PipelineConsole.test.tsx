@@ -6841,6 +6841,78 @@ it("reconciles delivery risk baselines and two successive recoveries without mix
   expect(reviewRisks(failures, until).items).toEqual([{ kind: "CHECK_FAILURES", state: "ACTIVE", runIds: ["0", "3", "4"] }]);
 });
 
+const riskSnapshot = () => {
+  const ready = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK"],
+    { published: 1, deployFailed: 1, rolledBack: 1, timeToPublish: band(2), timeToRollback: band(1) });
+  const risk = ready.risks.items[0]!;
+  const basis = { window: ready.window, evidenceDigest: digest, recordedAt: ready.observedAt, risk, actor: "operator" };
+  const events = [{ ...basis, action: "CLAIM", reason: "Inspect the failed deploy", version: 1 },
+    { ...basis, action: "REPORT", reason: "Reverted", version: 2 }];
+  const view = { scope: archive.scope, projectId: "sales", viewerId: "reviewer", evidenceDigest: digest, observedAt: ready.observedAt,
+    risk, state: "SUBMITTED", owner: "operator", events, actions: ["VERIFY", "RETURN"] };
+  return { ready, basis, view, fetcher: vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+    .mockImplementationOnce(async url => insightLimit(url))
+    .mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] })) };
+};
+
+async function openFollowUp(fetcher: ReturnType<typeof riskSnapshot>["fetcher"]) {
+  vi.stubGlobal("fetch", fetcher);
+  render(dashboard());
+  await waitFor(() => expect(analyticsState()).toBe("LIMIT"));
+  insightsWindow();
+  await waitFor(() => expect(analyticsState()).toBe("READY"));
+  fireEvent.click(insightSelectors("[data-insights-view=risks]"));
+  fireEvent.click(insightSelectors("[data-risk-filter=cleared]"));
+  fireEvent.click(insightSelectors("[data-risk-state=CLEARED] > summary"));
+  await waitFor(() => expect(insightSelectors("[data-action=risk-follow]")).toBeTruthy());
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(insightSelectors("[data-action=risk-follow]"));
+}
+
+it("retries an uncertain risk review with its original key, confirms the receipt and clears on revoked access", async () => {
+  const { view, basis, fetcher } = riskSnapshot();
+  const event = { ...basis, version: 3, actor: "reviewer", action: "VERIFY", reason: "Verified recovery" };
+  const next = { ...view, state: "VERIFIED", events: [...view.events, event], actions: [] };
+  fetcher.mockResolvedValueOnce(Response.json(view)).mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(Response.json({ ...next, appliedVersion: 3 })).mockResolvedValueOnce(Response.json(next))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+  await openFollowUp(fetcher);
+  await waitFor(() => expect(insightSelectors("[data-risk-follow=SUBMITTED]")).toBeTruthy());
+  const verify = insightSelectors("[data-risk-action=VERIFY]") as HTMLButtonElement;
+  expect(verify.disabled).toBe(true);
+  fireEvent.change(insightSelectors("[name=risk-reason]"), { target: { value: "Verified recovery" } });
+  fireEvent.click(verify);
+  await waitFor(() => expect(insightSelectors("[data-action=retry-follow]")).toBeTruthy());
+  expect(insightSelectors("[data-risk-event]")).toBeNull();
+  fireEvent.click(insightSelectors("[data-action=retry-follow]"));
+  await waitFor(() => expect(insightSelectors("[data-risk-follow=VERIFIED]")).toBeTruthy());
+  expect(document.querySelectorAll("[data-risk-event]")).toHaveLength(3);
+  const [[path, first], [, retry]] = fetcher.mock.calls.slice(3, 5) as [[string, RequestInit], [string, RequestInit]];
+  expect(path).toContain("projects/sales/risk-follow-ups?");
+  expect(path).toContain("stepVersion=5");
+  expect(first.method).toBe("POST");
+  expect(JSON.parse(String(first.body))).toEqual({ action: "VERIFY", expectedVersion: 2, reason: event.reason });
+  const key = new Headers(first.headers).get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  expect(new Headers(retry.headers).get("Idempotency-Key")).toBe(key);
+  fireEvent.click(insightSelectors("[data-action=refresh-follow]"));
+  await waitFor(() => expect(insightSelectors("[data-risk-error=denied]")).toBeTruthy());
+  expect(document.body.textContent).not.toContain("Verified recovery");
+});
+
+it.each(["actor", "run", "digest", "recovery", "order"])("rejects mismatched risk follow-up %s before exposing notes", async mismatch => {
+  const { view, fetcher } = riskSnapshot();
+  if (mismatch === "actor") view.viewerId = view.owner;
+  if (mismatch === "run") view.events[0]!.risk = { ...view.risk, runIds: ["pipeline-run-" + "e".repeat(48)] };
+  if (mismatch === "digest") view.evidenceDigest = "sha256:" + "0".repeat(64);
+  if (mismatch === "recovery") view.risk = { ...view.risk, state: "ACTIVE" };
+  if (mismatch === "order") view.events.reverse();
+  await openFollowUp(fetcher.mockResolvedValueOnce(Response.json(view)));
+  await waitFor(() => expect(insightSelectors("[data-risk-error=unavailable]")).toBeTruthy());
+  expect(document.body.textContent).not.toContain("Reverted");
+  expect(insightSelectors("[data-risk-action]")).toBeNull();
+});
+
 it("opens a verified delivery risk task on demand and clears it on another attempt or loss of access", async () => {
   const ready = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK"],
     { published: 1, deployFailed: 1, rolledBack: 1, timeToPublish: band(2), timeToRollback: band(1) });
