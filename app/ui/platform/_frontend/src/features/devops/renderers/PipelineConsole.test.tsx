@@ -15,6 +15,8 @@ import { taskCatalog } from "../repositories/taskCatalog";
 import { checkPlan } from "../repositories/planCheck";
 import { hostingObserver } from "../repositories/hostingObserver";
 import DeliveryInsights from "./DeliveryInsights";
+import { RiskAlerts, useRiskInbox } from "./RiskInbox";
+import { validateInbox, type RiskInbox } from "../repositories/riskFollowUp";
 import DeploymentWatch from "./DeploymentWatch";
 import { watchClient } from "../repositories/deploymentWatch";
 import DevOpsWorkspace from "./DevOpsWorkspace";
@@ -8426,4 +8428,123 @@ it("drops late evidence after changing runs and clears the list when project rea
   expect(selectedRun()).toBeUndefined();
   expect(document.querySelector("button[data-run-id]")).toBeNull();
   expect(screen.queryByText("checkout-bind")).toBeNull();
+});
+
+function inboxSample(): RiskInbox {
+  return { scope: archive.scope, viewerId: "reviewer", projectId: "sales", window: week, observedAt: late(56), items: [
+    { reminderId: digest, pipelineId: "orders", repositoryBindingId: archiveRow.repositoryBindingId, read: false,
+      task: "VERIFY", version: 2, risk: { kind: "DELIVERY_FAILURE", stepVersion: 5, runIds: [runId], state: "CLEARED" } }
+  ] };
+}
+
+it("keeps read receipts personal and rejects mixed viewers, obsolete windows and ambiguous reminder evidence", () => {
+  const inbox = inboxSample();
+  const validate = (value: RiskInbox, marked?: string) => validateInbox(value, "tenant", "reviewer", "sales", week, marked);
+  const item = inbox.items[0]!;
+  expect(validate(inbox)).toBe(inbox);
+  expect(() => validate(inbox, digest)).toThrow();
+  for (const patch of [{ viewerId: "other" }, { projectId: "other" }, { scope: { tenantId: "other" } },
+    { window: { ...week, from: "2026-12-13T00:00:00Z" } }, { items: [item, { ...item, reminderId: sourceDigest }] }]) {
+    expect(() => validate({ ...inbox, ...patch })).toThrow();
+  }
+  for (const patch of [{ read: "true" }, { task: "CLAIM" }, { task: "HANDLE", version: 0 }, { version: 1 },
+    { risk: { ...item.risk, state: "ACTIVE" } }, { risk: { ...item.risk, runIds: [] } }, { reminderId: "abc" }]) {
+    expect(() => validate({ ...inbox, items: [{ ...item, ...patch }] } as RiskInbox)).toThrow();
+  }
+});
+
+it("polls a watched project only while visible, acknowledges one task and drops it on revoked access", async () => {
+  const sample = inboxSample();
+  const visit = vi.fn();
+  function MyAlerts() {
+    const inbox = useRiskInbox(installedRoutes, "tenant", "reviewer", "browser", [{ id: "sales", name: "Orders" }], expire);
+    return <RiskAlerts inbox={inbox} current="sales" visit={visit} />;
+  }
+  const api = vi.fn(async (url: string, init: RequestInit) => {
+    const query = new URL(url, "https://example.invalid").searchParams;
+    const window = { from: query.get("from"), until: query.get("until") };
+    return Response.json({ ...sample, window, items: [{ ...sample.items[0], read: init.method === "POST" }] });
+  });
+  vi.stubGlobal("fetch", api);
+  const action = (name: string) => fireEvent.click(insightSelectors("[data-action=" + name + "]"));
+  const page = render(<LocaleProvider><MyAlerts /></LocaleProvider>);
+  try {
+    expect(api).not.toHaveBeenCalled();
+    action("watch-risks");
+    await waitFor(() => expect(insightSelectors("[data-reminder=VERIFY][data-read=false]")).toBeTruthy());
+    action("read-risk");
+    await waitFor(() => expect(insightSelectors("[data-reminder=VERIFY][data-read=true]")).toBeTruthy());
+    expect(api.mock.calls[1]![0]).toContain("projects/sales/risk-inbox?from=");
+    expect(api.mock.calls[1]![1]).toMatchObject({ method: "POST", headers: { "Idempotency-Key": digest },
+      body: JSON.stringify({ reminderId: digest }) });
+    action("unread-risks");
+    expect(insightSelectors("[data-reminder]")).toBeNull();
+    action("unread-risks");
+    action("visit-risk");
+    expect(visit).toHaveBeenCalledWith(expect.objectContaining({ project: "sales", item: expect.objectContaining({ read: true }) }));
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    try {
+      fireEvent(document, new Event("visibilitychange"));
+      expect(insightSelectors("[data-reminder]")).toBeNull();
+      expect(api).toHaveBeenCalledTimes(2);
+      api.mockResolvedValueOnce(Response.json({}, { status: 403 }));
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(insightSelectors("[data-risk-inbox=denied]")).toBeTruthy());
+      expect(insightSelectors("[data-reminder]")).toBeNull();
+    } finally { hidden.mockRestore(); }
+    action("unwatch-risks");
+    expect(insightSelectors("[data-risk-inbox]")).toBeNull();
+  } finally {
+    page.unmount();
+    window.localStorage.removeItem(JSON.stringify(["matrix.devops.risk", installedRoutes.devops, "tenant", "reviewer"]));
+  }
+});
+
+it("opens the exact cleared alert and reloads its authorized disposition from a personal task", async () => {
+  const { ready, view } = riskSnapshot();
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] }))
+    .mockResolvedValueOnce(Response.json(view));
+  vi.stubGlobal("fetch", request);
+  render(<LocaleProvider><DeliveryInsights project={{ id: "sales", name: "sales" }} subjectId="reviewer"
+    target={{ project: "sales", item: inboxSample().items[0]!, period: week }}
+    tenant="tenant" credential="browser" routes={installedRoutes} backLabel="Back" onBack={vi.fn()} onExpired={expire} /></LocaleProvider>);
+  await waitFor(() => expect(insightSelectors("[data-risk-follow=SUBMITTED]")).toBeTruthy());
+  expect(insightSelectors("[data-risk-filter=cleared]").getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).toBe(insightSelectors("[data-risk-state=CLEARED] > summary"));
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("delivers newly assigned alerts without manual refresh and stops the timer after unsubscribe", async () => {
+  let reads = 0;
+  const request = vi.fn(async (url: string) => {
+    const q = new URL(url, "https://example.invalid").searchParams;
+    const inbox = inboxSample();
+    return Response.json({ ...inbox, viewerId: "oncall", items: ++reads > 1 ? inbox.items : [],
+      window: { from: q.get("from"), until: q.get("until") } });
+  });
+  vi.stubGlobal("fetch", request);
+  function Desk() {
+    const inbox = useRiskInbox(installedRoutes, "tenant", "oncall", "browser", [{ id: "sales", name: "Orders" }], expire);
+    return <RiskAlerts inbox={inbox} current="sales" visit={vi.fn()} />;
+  }
+  vi.useFakeTimers();
+  const page = render(<LocaleProvider><Desk /></LocaleProvider>);
+  try {
+    fireEvent.click(insightSelectors("[data-action=watch-risks]"));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(insightSelectors("[data-reminder]")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(120000));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(insightSelectors("[data-reminder=VERIFY]")).toBeTruthy();
+    fireEvent.click(insightSelectors("[data-action=unwatch-risks]"));
+    await act(() => vi.advanceTimersByTimeAsync(125000));
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    page.unmount();
+    vi.useRealTimers();
+    window.localStorage.removeItem(JSON.stringify(["matrix.devops.risk", installedRoutes.devops, "tenant", "oncall"]));
+  }
 });

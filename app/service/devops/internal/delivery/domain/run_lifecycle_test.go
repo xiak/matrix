@@ -992,3 +992,52 @@ func lifecycleRun(t *testing.T) devopsv1.PipelineRun {
 	}
 	return run
 }
+
+func TestPersonalRiskResponsibilitiesAndReceiptIdentity(t *testing.T) {
+	risk := DeliveryRisk{Kind: "CHECK_FAILURES", State: riskActive, RunIDs: []devopsv1.ResourceID{"a", "b"}}
+	f := RiskFollowUp{State: "UNCLAIMED"}
+	expect := func(user string, h, v bool, want string) string {
+		t.Helper()
+		got, id := f.Reminder("tenant", "shop", user, risk, h, v)
+		if got != want || (want == "") != (id == "") {
+			t.Fatal(f.State, user, risk.State, got, want, id)
+		}
+		return id
+	}
+	id := expect("oncall", true, false, "CLAIM")
+	if expect("oncall", true, true, "CLAIM") != id || expect("second", true, false, "CLAIM") == id {
+		t.Fatal("wrong recipient")
+	}
+	_, tenant := f.Reminder("other", "shop", "oncall", risk, true, false)
+	_, project := f.Reminder("tenant", "other", "oncall", risk, true, false)
+	if id == tenant || id == project {
+		t.Fatal("receipt crossed scope")
+	}
+	expect("observer", false, true, "")
+	risk.State = riskCleared
+	expect("oncall", true, false, "")
+	f = RiskFollowUp{State: "OWNED", Owner: "oncall", Events: []RiskEvent{{Action: "CLAIM"}}}
+	expect("reviewer", true, true, "")
+	expect("oncall", false, true, "")
+	expect("oncall", true, false, "HANDLE")
+	f.State = "SUBMITTED"
+	expect("oncall", true, true, "")
+	expect("reviewer", true, false, "")
+	verify := expect("reviewer", false, true, "VERIFY")
+	risk.State = riskActive
+	if expect("reviewer", false, true, "REVIEW") == verify {
+		t.Fatal("missing recovery notification")
+	}
+	f.State = "OWNED"
+	f.Events = append(f.Events, RiskEvent{Action: "RETURN"})
+	first := expect("oncall", true, false, "RETURNED")
+	risk.RunIDs = append(risk.RunIDs, "c", "d")
+	second := expect("oncall", true, false, "RETURNED")
+	f.Events = append(f.Events, RiskEvent{Action: "REPORT"}, RiskEvent{Action: "RETURN"})
+	if second == first || expect("oncall", true, false, "RETURNED") == second {
+		t.Fatal("silenced new evidence or return")
+	}
+	f.State = "VERIFIED"
+	expect("oncall", true, true, "")
+	expect("reviewer", true, true, "")
+}

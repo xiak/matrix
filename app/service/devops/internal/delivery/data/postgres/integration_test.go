@@ -3172,30 +3172,78 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 						t.Fatal("incomplete full window", full.Status, full.Progress)
 					}
 					s := mainline.RiskSelection{Project: projectID, Window: full.Window, Digest: full.Digest, Kind: signal.Kind, RunID: r.ID, StepVersion: 1}
-					follow := func(actor string, expected uint64, action, key string) (mainline.RiskView, error) {
+					readerFor := func(actor string) (port.Authorization, port.Authorization, mainline.ProjectAuthorization) {
 						a := auth(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, "collection")
 						a.List, a.Subject.ID = true, actor
 						p := pipelineList
 						p.Subject.ID = actor
-						var command *domain.RiskCommand
-						if action != "" {
-							command = &domain.RiskCommand{Expected: &expected, Action: action, Reason: "Checked the execution receipt"}
-						}
-						return later.FollowRisk(ctx, a, p, s, command, key, func(op iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
-							if actor == "user-hidden" && kind == iamv1.ResourcePipelineRun || actor == "user-reader" && op == iamv1.ActionDevOpsRiskHandle {
+						return a, p, func(op iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+							if actor == "user-revoked" && (op == iamv1.ActionDevOpsRiskHandle || op == iamv1.ActionDevOpsRiskReview) ||
+								actor == "user-hidden" && kind == iamv1.ResourcePipelineRun || actor == "user-reader" && op == iamv1.ActionDevOpsRiskHandle {
 								return port.Authorization{}, port.ErrActionDenied
 							}
 							b, err := fullReader(op, kind, id)
 							b.Subject.ID = actor
 							b.DecisionID = "grant-" + strings.ReplaceAll(string(op), ".", "-")
 							return b, err
-						})
+						}
+					}
+					follow := func(actor string, expected uint64, action, key string) (mainline.RiskView, error) {
+						a, p, permit := readerFor(actor)
+						var command *domain.RiskCommand
+						if action != "" {
+							command = &domain.RiskCommand{Expected: &expected, Action: action, Reason: "Checked the execution receipt"}
+						}
+						return later.FollowRisk(ctx, a, p, s, command, key, permit)
+					}
+					inbox := func(actor, readID string) (mainline.RiskInbox, error) {
+						a, p, permit := readerFor(actor)
+						return later.RiskInbox(ctx, a, p, projectID, full.Window, readID, permit)
+					}
+					notice := func(actor, readID, task string, read bool) string {
+						t.Helper()
+						list, e := inbox(actor, readID)
+						if e != nil || list.Viewer != actor || list.Project != projectID || list.Window != full.Window {
+							t.Fatal("inbox", list, e)
+						}
+						for _, item := range list.Items {
+							if item.Risk.Episode() != signal.Episode() {
+								continue
+							}
+							if item.Task != task || item.Read != read || item.ID == "" || item.Pipeline != r.PipelineID {
+								t.Fatal("wrong personal reminder", item, actor, task, read)
+							}
+							return item.ID
+						}
+						if task != "" {
+							t.Fatal("missing reminder", actor, task, list)
+						}
+						return ""
 					}
 					const me, other = "user-one", "user-two"
+					id := notice(me, "", "CLAIM", false)
+					notice(me, id, "CLAIM", true)
+					notice(me, id, "CLAIM", true)
+					notice(me, "", "CLAIM", true)
+					notice(other, "", "CLAIM", false)
+					notice("user-reader", "", "", false)
+					if got, e := inbox("user-revoked", ""); !errors.Is(e, domain.ErrPublicationDenied) || len(got.Items) > 0 {
+						t.Fatal("lost both duties", got, e)
+					}
+					for _, user := range []string{other, "user-hidden", "user-reader"} {
+						if got, e := inbox(user, id); !errors.Is(e, mainline.ErrStale) || len(got.Items) != 0 {
+							t.Fatal("accepted foreign or concealed read", user, got, e)
+						}
+					}
 					v, err := follow(me, 0, "CLAIM", "a")
 					if err != nil || v.Applied != 1 || v.Owner != me || v.State != "OWNED" {
 						t.Fatal("claim", v, err)
 					}
+					if _, e := inbox(me, id); !errors.Is(e, mainline.ErrStale) {
+						t.Fatal("accepted stale receipt", e)
+					}
+					notice(me, "", "HANDLE", false)
+					notice(other, "", "", false)
 					if v, e := follow(other, 0, "CLAIM", "another"); !errors.Is(e, mainline.ErrStale) || len(v.Events) != 0 {
 						t.Fatal("overrode owner", e)
 					}
@@ -3214,6 +3262,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					if v, e := follow(me, 0, "CLAIM", "a"); e != nil || v.Applied != 1 || len(v.Events) != 2 {
 						t.Fatal("retry", v, e)
 					}
+					notice(me, "", "", false)
+					notice(other, "", "REVIEW", false)
 					if _, e := follow(other, 2, "VERIFY", "c"); !errors.Is(e, domain.ErrPublicationDenied) {
 						t.Fatal("closed without recovery", e)
 					}
@@ -3223,12 +3273,15 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 					if v, e := follow(other, 2, "RETURN", "c"); e != nil || v.State != "OWNED" || v.Owner != me {
 						t.Fatal("return", v, e)
 					}
+					notice(me, "", "RETURNED", false)
+					notice(other, "", "", false)
 					if v, e := follow("user-hidden", 0, "", ""); !errors.Is(e, mainline.ErrStale) || len(v.Events) != 0 {
 						t.Fatal("leaked hidden follow-up", e)
 					}
 					if v, e := follow(other, 3, "REASSIGN", "release"); e != nil || v.Owner != "" || v.State != "UNCLAIMED" {
 						t.Fatal("release stale assignment", e)
 					}
+					notice(me, "", "CLAIM", false)
 					if v, e := follow(other, 0, "", ""); e != nil || len(v.Events) != 4 || v.Events[1].Digest != s.Digest || v.Events[3].Actor != other {
 						t.Fatal("read back", v, e)
 					}

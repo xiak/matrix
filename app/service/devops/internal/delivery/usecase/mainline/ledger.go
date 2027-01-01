@@ -36,7 +36,9 @@ type Transaction interface {
 	JointCheck(ctx context.Context, report domain.ReleaseIntegration, plan *domain.JointPlan, keyDigest string, decisions []string) (*domain.JointCheck, error)
 	BaselineRecord(context.Context, domain.DutyKey, uint64, string) (BaselineRecord, error)
 	SaveBaseline(context.Context, BaselineRecord) error
-	RiskRecords(context.Context, string) ([]RiskRecord, error)
+	RiskRecords(context.Context, []string) (map[string][]RiskRecord, error)
+	RiskReceipts(context.Context, []string) (map[string]bool, error)
+	ReadRiskReminder(context.Context, string, time.Time) error
 	AppendRiskRecord(context.Context, string, RiskRecord) error
 	DutyRecord(context.Context, domain.DutyKey, uint64, string) (DutyRecord, error)
 	SaveDutyRecord(context.Context, DutyRecord) error

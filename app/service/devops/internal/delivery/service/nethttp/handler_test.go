@@ -1612,8 +1612,11 @@ func TestCheckHistoryWindowAndFinalPermissions(t *testing.T) {
 	const dates = "?from=2026-01-01T00:00:00Z&until=2026-02-01T00:00:00Z"
 	const query = dates + "&projectId=shop&projectId=cart"
 	t.Run("risk follow-up rejects caller authority and ambiguous evidence", func(t *testing.T) {
+		inbox := "/v1/projects/shop/risk-inbox" + dates
 		target := "/v1/projects/shop/risk-follow-ups" + dates + "&kind=STALLED&runId=pipeline-run-" + strings.Repeat("c", 48) + "&stepVersion=1&evidenceDigest=sha256:" + strings.Repeat("d", 64)
 		for _, test := range []struct{ url, body string }{
+			{inbox + "&viewerId=admin", ""}, {inbox + "&pipelineId=hidden", ""}, {inbox + dates, ""},
+			{inbox, `{"reminderId":"sha256:` + strings.Repeat("a", 64) + `"}`}, {inbox, `{"viewerId":"admin","reminderId":"forged"}`},
 			{target + "&kind=STALLED", ""}, {target + "&actor=admin", ""}, {strings.Replace(target, "stepVersion=1", "stepVersion=0", 1), ""},
 			{target, `{"expectedVersion":0,"action":"CLAIM","reason":"Investigate","actor":"admin"}`},
 			{target, `{"action":"DISMISS","reason":"Suppress","expectedVersion":0}`},

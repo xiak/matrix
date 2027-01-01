@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { RefreshCw } from "lucide-react";
 import { Badge, Button, FormField, Spinner, TextArea } from "@ui/xiak";
@@ -9,6 +9,7 @@ import { riskFollowUp, validRiskReason, type RiskAction, type RiskIntent } from 
 import { deliveryOutcome, type CheckHistory, type CheckSample, type DeliveryRisk, type HistoryItem } from "../repositories/checkMetrics";
 import { developmentTasks, taskForCheck } from "../repositories/developmentTasks";
 import type { DeliveryRoutes } from "../repositories/delivery";
+import type { RiskTarget } from "./RiskInbox";
 import { CheckEntry } from "./CheckMetrics";
 import { UtcTimestamp } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
@@ -17,6 +18,7 @@ import styles from "./DeliveryInsights.module.css";
 
 const TaskDetails = lazy(() => import("./DevelopmentTasks").then(m => ({ default: m.TaskDetails })));
 type Props = {
+  target?: RiskTarget; onHandled?(): void;
   report: Extract<CheckHistory, { status: "READY" }>; routes: DeliveryRoutes; credential: string; subjectId?: string;
   markers: Map<string, string>; inspect(row: CheckSample): void; onExpired(): void; reread(): void; span(us?: number): string;
 };
@@ -41,12 +43,12 @@ function RelatedTask({ source, session }: { source: HistoryItem; session: Props 
   </div>;
 }
 
-function FollowUp({ risk, session }: { risk: DeliveryRisk; session: Props }) {
+function FollowUp({ risk, session, selected }: { risk: DeliveryRisk; session: Props; selected: boolean }) {
   const t = useTranslations("DeliveryRisks.follow");
   const signalName = useTranslations("DeliveryRisks");
   const { routes, credential, subjectId, report, onExpired, reread } = session;
   const load = useMemo(() => riskFollowUp(routes, credential, subjectId, report, risk), [routes, credential, subjectId, report, risk]);
-  const [operation, start] = useState<{ source: typeof load; intent?: RiskIntent }>();
+  const [operation, start] = useState<{ source: typeof load; intent?: RiskIntent } | undefined>(() => selected ? { source: load } : undefined);
   const [reason, edit] = useState("");
   const intent = operation?.source === load ? operation.intent : undefined;
   const read = useMemo(() => {
@@ -62,7 +64,9 @@ function FollowUp({ risk, session }: { risk: DeliveryRisk; session: Props }) {
       return view;
     };
   }, [load, operation, intent, report.evidenceDigest]);
-  const response = useProjectRead(read, onExpired);
+  const response = useProjectRead(read, onExpired, result => {
+    if (intent || result.error) session.onHandled?.();
+  });
   const view = response?.data;
   const note = reason.trim();
   function submit(action: RiskAction) {
@@ -119,8 +123,14 @@ const rank = { ACTIVE: 0, VERIFYING: 1, CLEARED: 2 };
 export function DeliveryRisks(props: Props) {
   const t = useTranslations("DeliveryRisks");
   const { report, reread } = props;
-  const [closed, filter] = useState(false);
   const all = report.risks.items;
+  const target = props.target?.item;
+  const match = target && all.find(r => r.kind === target.risk.kind && r.state === target.risk.state &&
+    r.stepVersion === target.risk.stepVersion && r.runIds.length === target.risk.runIds.length &&
+    r.runIds.every((id, i) => id === target.risk.runIds[i]) &&
+    report.receipts.get(r.runIds[0]!)?.check.pipelineId === target.pipelineId &&
+    report.receipts.get(r.runIds[0]!)?.check.repositoryBindingId === target.repositoryBindingId);
+  const [closed, filter] = useState(match?.state === "CLEARED");
   const cleared = all.filter(r => r.state === "CLEARED").length;
   const rows = all.filter(r => (r.state === "CLEARED") === closed).map(risk => {
     const evidence = risk.runIds.map(id => report.receipts.get(id)!);
@@ -138,10 +148,11 @@ export function DeliveryRisks(props: Props) {
         <RefreshCw aria-hidden />{t("recheck")}
       </Button>
     </div>
+    {target && !match && <p role="status" data-risk-changed="">{t("reminderChanged")}</p>}
     <p>{t("scope")}</p>
     {!rows.length && <p role="status">{t(closed ? "noneClosed" : "none")}</p>}
     <div>{rows.map(({ risk, evidence, at }) => <RiskRow key={[risk.kind, risk.runIds[0], risk.stepVersion].join("/")}
-      risk={risk} rows={evidence} at={at} session={props} />)}</div>
+      selected={match === risk} risk={risk} rows={evidence} at={at} session={props} />)}</div>
     <details data-risk-policy="">
       <summary><strong>{t("policy", { version: report.risks.policyVersion })}</strong></summary>
       <div className={history.detail}><p>{t("group")}</p>
@@ -152,10 +163,16 @@ export function DeliveryRisks(props: Props) {
   </section>;
 }
 
-function RiskRow({ risk, rows, at, session }: { risk: DeliveryRisk; rows: HistoryItem[]; at: string; session: Props }) {
+function RiskRow({ risk, rows, at, session, selected }: { selected: boolean; risk: DeliveryRisk; rows: HistoryItem[]; at: string; session: Props }) {
   const t = useTranslations("DeliveryRisks");
   const phase = useTranslations("PipelineConsole");
-  const [open, expand] = useState(false);
+  const [open, expand] = useState(selected);
+  const row = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!selected || !row.current) return;
+    row.current.open = true;
+    row.current.querySelector("summary")?.focus();
+  }, [selected]);
   const { span, markers, inspect } = session;
   const { kind, state, stepVersion } = risk;
   const { check, delivery } = rows[0]!;
@@ -165,7 +182,7 @@ function RiskRow({ risk, rows, at, session }: { risk: DeliveryRisk; rows: Histor
   const stage = kind === "DELIVERY_FAILURE" && latest?.phase === "ROLLBACK_FAILED" ?
     latest : stepVersion && delivery?.steps[stepVersion - 1];
   const cleared = state === "CLEARED";
-  return <details data-risk-kind={kind} data-risk-state={state} className={styles.risk}
+  return <details ref={row} data-risk-kind={kind} data-risk-state={state} className={styles.risk}
     onToggle={e => { if (e.target === e.currentTarget) expand(e.currentTarget.open); }}>
     <summary>
       <span><strong>{t(kind)}</strong><small className={history.phase}>
@@ -181,7 +198,7 @@ function RiskRow({ risk, rows, at, session }: { risk: DeliveryRisk; rows: Histor
       <div className={styles.advice}>{state === "VERIFYING" ? t(kind === "DELIVERY_FAILURE" ? "rollingBack" : "confirm") :
         cleared ? t(kind === "STALLED" ? "resumed" : kind === "DELIVERY_FAILURE" ? "rolledBack" : "normal") :
         t(`actions.${kind}`)}</div>
-      <FollowUp risk={risk} session={session} />
+      <FollowUp risk={risk} session={session} selected={selected} />
       <h3>{t("proof", { count: rows.length })}</h3>
       <div>{rows.map((source, i) => <CheckEntry key={source.check.runId} row={source.check}
         marker={markers.get(source.check.runId)} source={source} inspect={inspect}

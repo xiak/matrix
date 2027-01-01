@@ -66,37 +66,45 @@ func RiskPermission(action string) iam.Action {
 // Follow-up is shared by the project. A filtered subset is fine for personal
 // metrics, but not for adjudicating a recovery on behalf of others. Rebuild
 // the exact complete window in the same transaction as the append.
-func (s RiskSelection) resolve(ctx context.Context, tx Transaction, prev CheckHistory, at time.Time) (domain.DeliveryRisk, error) {
-	var zero domain.DeliveryRisk
-	keys, err := tx.CheckIndex(ctx, CheckSelection{Window: s.Window, TerminalProjects: []devops.ResourceID{s.Project}}, CheckKey{}, domain.MaxCheckSamples+1)
+func (prev CheckHistory) completeRisks(ctx context.Context, tx Transaction, at time.Time) ([]domain.DeliveryRisk, error) {
+	keys, err := tx.CheckIndex(ctx, CheckSelection{Window: prev.Window, TerminalProjects: []devops.ResourceID{prev.Projects[0]}}, CheckKey{}, domain.MaxCheckSamples+1)
 	if err != nil {
-		return zero, err
+		return nil, err
 	}
-	if len(keys) != len(prev.Items) || len(keys) == 0 {
-		return zero, ErrStale
+	if len(keys) != len(prev.Items) {
+		return nil, ErrStale
 	}
 	ids := make([]devops.ResourceID, len(keys))
 	for i, k := range keys {
-		if k.ProjectID != s.Project || k.RunID != prev.Items[i].Check.RunID || k.PipelineID != prev.Items[i].Check.PipelineID {
-			return zero, ErrStale
+		if k.ProjectID != prev.Projects[0] || k.RunID != prev.Items[i].Check.RunID || k.PipelineID != prev.Items[i].Check.PipelineID {
+			return nil, ErrStale
 		}
 		ids[i] = k.RunID
 	}
 	rows, err := tx.CheckHistory(ctx, ids)
 	if err != nil {
-		return zero, err
+		return nil, err
 	}
 	if len(rows) != len(keys) {
-		return zero, ErrStale
+		return nil, ErrStale
 	}
-	fresh := CheckHistory{Scope: prev.Scope, Projects: prev.Projects, Window: s.Window, ObservedAt: at.UTC()}
+	fresh := CheckHistory{Scope: prev.Scope, Projects: prev.Projects, Window: prev.Window, ObservedAt: at.UTC()}
 	if err := fresh.reconcile(rows); err != nil {
+		return nil, err
+	}
+	if fresh.Digest != prev.Digest || fresh.Risks == nil || fresh.Risks.PolicyVersion != 1 {
+		return nil, ErrStale
+	}
+	return fresh.Risks.Items, nil
+}
+
+func (s RiskSelection) resolve(ctx context.Context, tx Transaction, prev CheckHistory, at time.Time) (domain.DeliveryRisk, error) {
+	var zero domain.DeliveryRisk
+	risks, err := prev.completeRisks(ctx, tx, at)
+	if err != nil {
 		return zero, err
 	}
-	if fresh.Digest != s.Digest || fresh.Risks == nil || fresh.Risks.PolicyVersion != 1 {
-		return zero, ErrStale
-	}
-	for _, r := range fresh.Risks.Items {
+	for _, r := range risks {
 		if r.Kind == s.Kind && r.RunIDs[0] == s.RunID && r.StepVersion == s.StepVersion {
 			return r, nil
 		}
@@ -104,36 +112,56 @@ func (s RiskSelection) resolve(ctx context.Context, tx Transaction, prev CheckHi
 	return zero, ErrStale
 }
 
-func (l Ledger) FollowRisk(ctx context.Context, a, pipelines port.Authorization, s RiskSelection, cmd *domain.RiskCommand, key string, authorize ProjectAuthorization) (RiskView, error) {
-	var empty, out RiskView
-	if !s.Valid() || authorize == nil || (cmd == nil) != (key == "") || cmd != nil && !cmd.Valid() {
-		return empty, domain.ErrInvalidRisk
-	}
+type riskAccess struct {
+	history               CheckHistory
+	grant, handle, review port.Authorization
+	canHandle, canReview  bool
+}
+
+func (l Ledger) riskAccess(ctx context.Context, a, pipelines port.Authorization, project devops.ResourceID, w domain.CheckWindow, authorize ProjectAuthorization) (riskAccess, error) {
+	var empty riskAccess
 	if a.Subject.Kind != devops.SubjectUser {
 		return empty, domain.ErrPublicationDenied
 	}
-	history, err := l.CheckHistory(ctx, a, pipelines, []devops.ResourceID{s.Project}, s.Window, authorize)
+	history, err := l.CheckHistory(ctx, a, pipelines, []devops.ResourceID{project}, w, authorize)
 	if err != nil {
 		return empty, err
 	}
-	grant, err := authorize.require(a, iam.ActionDevOpsRiskRead, iam.ResourceDevOpsProject, s.Project)
+	grant, err := authorize.require(a, iam.ActionDevOpsRiskRead, iam.ResourceDevOpsProject, project)
 	if err != nil {
 		return empty, err
 	}
-	if history.Status != "READY" || history.Digest != s.Digest {
+	if history.Status != "READY" {
 		return empty, ErrStale
 	}
-	handle, h, err := authorize.inspect(a, iam.ActionDevOpsRiskHandle, iam.ResourceDevOpsProject, s.Project)
+	handle, h, err := authorize.inspect(a, iam.ActionDevOpsRiskHandle, iam.ResourceDevOpsProject, project)
 	if err != nil {
 		return empty, err
 	}
-	review, v, err := authorize.inspect(a, iam.ActionDevOpsRiskReview, iam.ResourceDevOpsProject, s.Project)
+	review, v, err := authorize.inspect(a, iam.ActionDevOpsRiskReview, iam.ResourceDevOpsProject, project)
 	if err != nil {
 		return empty, err
 	}
 	if h && !sameReader(a, handle) || v && !sameReader(a, review) {
 		return empty, port.ErrAuthorizationUnavailable
 	}
+	return riskAccess{history, grant, handle, review, h, v}, nil
+}
+
+func (l Ledger) FollowRisk(ctx context.Context, a, pipelines port.Authorization, s RiskSelection, cmd *domain.RiskCommand, key string, authorize ProjectAuthorization) (RiskView, error) {
+	var empty, out RiskView
+	if !s.Valid() || authorize == nil || (cmd == nil) != (key == "") || cmd != nil && !cmd.Valid() {
+		return empty, domain.ErrInvalidRisk
+	}
+	access, err := l.riskAccess(ctx, a, pipelines, s.Project, s.Window, authorize)
+	if err != nil {
+		return empty, err
+	}
+	history, grant := access.history, access.grant
+	if history.Digest != s.Digest {
+		return empty, ErrStale
+	}
+	handle, review, h, v := access.handle, access.review, access.canHandle, access.canReview
 	var incoming RiskRecord
 	if cmd != nil {
 		ability, ok := handle, h
@@ -157,11 +185,12 @@ func (l Ledger) FollowRisk(ctx context.Context, a, pipelines port.Authorization,
 			return e
 		}
 		id := risk.Episode()
-		records, e := tx.RiskRecords(ctx, id)
+		byEpisode, e := tx.RiskRecords(ctx, []string{id})
 		if e != nil {
 			return e
 		}
 		out = RiskView{Viewer: a.Subject.ID, Scope: history.Scope, Project: s.Project, Digest: s.Digest, Risk: risk, ObservedAt: at.UTC()}
+		records := byEpisode[id]
 		events := make([]domain.RiskEvent, len(records))
 		for i, r := range records {
 			events[i] = r.Event
@@ -196,6 +225,106 @@ func (l Ledger) FollowRisk(ctx context.Context, a, pipelines port.Authorization,
 		}
 		out.RiskFollowUp = f
 		out.Actions = f.Actions(a.Subject.ID, risk, h, v)
+		return nil
+	})
+	if err != nil {
+		return empty, err
+	}
+	return out, nil
+}
+
+type RiskReminder struct {
+	ID       string              `json:"reminderId"`
+	Task     string              `json:"task"`
+	Version  int                 `json:"version"`
+	Read     bool                `json:"read"`
+	Pipeline devops.ResourceID   `json:"pipelineId"`
+	Binding  devops.ResourceID   `json:"repositoryBindingId"`
+	Risk     domain.DeliveryRisk `json:"risk"`
+}
+
+type RiskInbox struct {
+	Viewer     string               `json:"viewerId"`
+	Scope      devops.ResourceScope `json:"scope"`
+	Project    devops.ResourceID    `json:"projectId"`
+	Window     domain.CheckWindow   `json:"window"`
+	ObservedAt time.Time            `json:"observedAt"`
+	Items      []RiskReminder       `json:"items"`
+}
+
+// Evaluate with the viewer's current permissions. No worker impersonation,
+// persisted copy of the evidence, recipient list or background grants.
+func (l Ledger) RiskInbox(ctx context.Context, a, pipelines port.Authorization, project devops.ResourceID, w domain.CheckWindow, readID string, authorize ProjectAuthorization) (RiskInbox, error) {
+	var empty, out RiskInbox
+	if !w.Valid() || w.PipelineID != "" || devops.ValidateID("projectId", string(project)) != nil ||
+		readID != "" && devops.ValidateDigest("reminderId", readID) != nil {
+		return empty, domain.ErrInvalidRisk
+	}
+	access, err := l.riskAccess(ctx, a, pipelines, project, w, authorize)
+	if err != nil {
+		return empty, err
+	}
+	if !access.canHandle && !access.canReview {
+		return empty, domain.ErrPublicationDenied
+	}
+	err = l.Store.WithinMainline(ctx, access.grant, func(tx Transaction, at time.Time) error {
+		out = RiskInbox{Viewer: a.Subject.ID, Scope: access.history.Scope, Project: project, Window: w, ObservedAt: at.UTC(), Items: []RiskReminder{}}
+		risks, e := access.history.completeRisks(ctx, tx, at)
+		if e != nil {
+			return e
+		}
+		episodes := make([]string, len(risks))
+		for i, risk := range risks {
+			episodes[i] = risk.Episode()
+		}
+		records, e := tx.RiskRecords(ctx, episodes)
+		if e != nil {
+			return e
+		}
+		samples := make(map[devops.ResourceID]domain.CheckSample)
+		for _, item := range access.history.Items {
+			samples[item.Check.RunID] = item.Check
+		}
+		var ids []string
+		for i, risk := range risks {
+			log := records[episodes[i]]
+			events := make([]domain.RiskEvent, len(log))
+			for j, r := range log {
+				events[j] = r.Event
+			}
+			f, e := domain.RestoreRiskFollowUp(events, risk, at)
+			if e != nil {
+				return e
+			}
+			task, id := f.Reminder(string(a.TenantID), string(project), a.Subject.ID, risk, access.canHandle, access.canReview)
+			if task == "" {
+				continue
+			}
+			sample := samples[risk.RunIDs[0]]
+			ids = append(ids, id)
+			out.Items = append(out.Items, RiskReminder{ID: id, Task: task, Version: len(events), Pipeline: sample.PipelineID, Binding: sample.BindingID, Risk: risk})
+		}
+		if readID != "" {
+			if !slices.Contains(ids, readID) {
+				return ErrStale
+			}
+			if e := tx.ReadRiskReminder(ctx, readID, at); e != nil {
+				return e
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		receipts, e := tx.RiskReceipts(ctx, ids)
+		if e != nil {
+			return e
+		}
+		for i, item := range out.Items {
+			out.Items[i].Read = receipts[item.ID]
+		}
+		if readID != "" && !receipts[readID] {
+			return ErrStale
+		}
 		return nil
 	})
 	if err != nil {

@@ -16,6 +16,7 @@ import type { ReleaseSource } from "../repositories/softwareReleases";
 import PipelineConsole from "./PipelineConsole";
 import ProjectCreation from "./ProjectCreation";
 import { devOpsMenu, type DevOpsView } from "./devOpsMenu";
+import { RiskAlerts, RiskNotice, useRiskInbox, type RiskTarget } from "./RiskInbox";
 import { MyWork, type VisitRecord, type WorkView } from "./MyWork";
 import { DevOpsWorkspaceLoading } from "./DevOpsWorkspaceLoading";
 import { projectChanges, useChangeNavigation } from "./changeNavigation";
@@ -182,7 +183,12 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const [opening, setOpening] = useState(false);
   const pending = useRef(new Map<Collection, AbortController>());
 
+  const [reminder, targetRisk] = useState<RiskTarget>();
+  const inbox = useRiskInbox(routes, tenant, direct ? undefined : subjectId, credential, verified?.projects,
+    () => { invalidate("denied"); expire(credential); });
+
   function clearSelection() {
+    targetRisk(undefined);
     setExpectedReview(undefined);
     setChooseReview(false);
     remember(undefined);
@@ -371,6 +377,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   // A sidebar selection is a peer visit. Keep the verified project and the
   // pipeline selection, but do not reopen a previous editor on the way back.
   const leavePage = useCallback(() => {
+    targetRisk(undefined);
     showRun(false);
     setProjectList(initialProjectList);
     if (location) setProject(project);
@@ -488,7 +495,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (tab === "delivery-insights" && selected && verified) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <DeliveryInsights key={JSON.stringify([partition, selected.id])} project={selected} subjectId={subjectId} routes={routes} tenant={tenant}
+        <DeliveryInsights key={JSON.stringify([partition, selected.id])} project={selected}
+          inbox={inbox} target={reminder?.project === selected.id ? reminder : undefined} subjectId={subjectId} routes={routes} tenant={tenant}
           credential={credential} backLabel={backLabel} onBack={backToParent}
           onExpired={() => { invalidate("denied"); expire(credential); }} />
       </Suspense>;
@@ -583,6 +591,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     return <>
       {publishMenu && title && ["overview", "compose", "requirements", "project-changes"].includes(currentPage) &&
         <ContentPage.Heading title={title} scrollKey={currentPage} />}
+      {tab !== "delivery-insights" && <RiskNotice inbox={inbox} />}
       {detail}{policyDialog}
     </>;
   }
@@ -651,6 +660,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       <ContentPage.Heading key={destination} title={label && destination !== "project-review" ? label : t("myWork")} focus
         scrollKey={label ? "choose-" + destination : "my-work"} />
       {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
+      {!destination && <RiskAlerts inbox={inbox} visit={to => {
+        if (locked) return;
+        openPage("delivery-insights", to.project);
+        targetRisk(to);
+      }} />}
       {destination && label ? <>
         <PageHeader title={t("chooseFor", { label })} search={projectSearch} filters={projectFilters}
           refresh={{ label: reloadLabel, refreshing: readingResources, onClick: refresh }}
@@ -724,6 +738,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     <GitBranch aria-hidden />多仓流水线 · 交互样例
   </Button>;
   return <div className={styles.workspace} data-project-directory={projectState} data-project-home={projectHome || undefined}>
+    <RiskNotice inbox={inbox} />
     <PageHeader title={t(managing ? "manageProjects" : projectHome ? "projectWorkspace" : work ? "myWork" : `views.${view}`)}
       scrollKey={managing ? "devops-projects" : projectHome ? "project-home" : pageView} focus={managing}
       back={projectHome ? { label: t("backToProjects"), onClick: () => write({ tab: "projects" }) } : undefined}
