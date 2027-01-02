@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, GitBranch, GitPullRequest, ListChecks, RefreshCw, RotateCcw, SquareTerminal, Workflow } from "lucide-react";
 import { Alert, Badge, Button, Checkbox, CreateButton, Dialog, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, UserReference, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
+import type { TaskFromWorkflow } from "../repositories/workflowModels";
 import type { TaskMR, TaskOrigin } from "./changeNavigation";
 import type { taskPage } from "./devOpsMenu";
 import { deliveryClient, exactMR, type DeliveryRoutes, type TimingReference } from "../repositories/delivery";
@@ -31,6 +32,7 @@ type Props = {
   resumeTask?: string;
   resumeMR?: TaskMR;
   onMR?(taskId: string, mr: TaskMR): void;
+  fromWorkflow?: TaskFromWorkflow;
   fromRun?: TaskOrigin & { runId: string; pipelineId: string };
   clearResume?(): void;
   onRun?(pipelineId: string, runId: string, taskId: string): void;
@@ -79,6 +81,7 @@ export default function DevelopmentTasks(props: Props) {
   const [receipt, received] = useState<{ api: typeof api; instance: string; source: string; id: string }>();
   const [cursor, play] = useState<Playback | undefined>(() => {
     if (props.fromInbox?.nodeId && props.fromInbox.instanceId) return { instance: props.fromInbox.instanceId, node: props.fromInbox.nodeId };
+    if (props.fromWorkflow) return { instance: props.fromWorkflow.row.instanceId, node: props.fromWorkflow.node };
     if (props.fromRun) return { instance: props.fromRun.instanceId, node: props.fromRun.nodeId };
     if (props.fromDesk?.node && props.fromDesk.instance) return { instance: props.fromDesk.instance, node: props.fromDesk.node };
   });
@@ -103,7 +106,8 @@ export default function DevelopmentTasks(props: Props) {
   const scheduling = selection === "plan";
   const id = creating || scheduling ? undefined : selection;
   const from = props.requirement;
-  const { fromRun, fromDesk, fromInbox, resumeMR } = props;
+  const { fromRun, fromWorkflow, fromDesk, fromInbox, resumeMR } = props;
+  const inspecting = !!fromRun || !!fromWorkflow;
   const returnToSource = !!fromDesk && id === fromDesk.row.id || !!fromInbox && id === fromInbox.id;
   const submitted = notice === "tested";
   const load = useMemo(() => async (signal: AbortSignal) => {
@@ -139,6 +143,18 @@ export default function DevelopmentTasks(props: Props) {
         throw new HttpProblem(409, "TASK_CONTEXT_CHANGED");
       }
     }
+    if (fromWorkflow) {
+      const { row: source, task, trace, node } = fromWorkflow;
+      if (!row || row.id !== task.id || row.title !== task.title || row.instanceId !== task.instanceId ||
+          row.instanceId !== source.instanceId || row.bindingId !== source.repositoryBindingId ||
+          row.bindingDigest !== source.repositoryBindingDigest || row.mergeRequest !== source.mergeRequest ||
+          row.headCommit !== source.headCommit || row.baseCommit !== source.trustedBaseCommit ||
+          row.requirementId !== task.requirement?.id || row.requirementVersion !== task.requirement?.version ||
+          row.requirementTitle !== task.requirement?.title || !trace.graph.nodes.some(n => n.id === node) ||
+          !extendsTrace(trace, row.workflowTrace)) {
+        throw new HttpProblem(409, "TASK_CONTEXT_CHANGED");
+      }
+    }
     if (fromRun && (row?.id !== fromRun.id || !row.workflowTrace || row.instanceId !== fromRun.instanceId ||
         !row.runs?.some(run => run.nodeId === fromRun.nodeId && run.pipelineId === fromRun.pipelineId &&
           run.runId === fromRun.runId && run.check?.inputDigest === fromRun.inputDigest))) {
@@ -148,7 +164,7 @@ export default function DevelopmentTasks(props: Props) {
       throw new HttpProblem(409, "TASK_REQUIREMENT_CHANGED");
     }
     return data;
-  }, [api, id, testing, from, fromRun, fromDesk, fromInbox, resumeMR, submitted]);
+  }, [api, id, testing, from, fromRun, fromWorkflow, fromDesk, fromInbox, resumeMR, submitted]);
   const first = useProjectRead(load, onExpired, undefined, 0, revision);
   const [update, publish] = useState<{ source: typeof first; value: NonNullable<typeof first> }>();
   const result = first && update?.source === first ? update.value : first;
@@ -215,7 +231,7 @@ export default function DevelopmentTasks(props: Props) {
   const invalidLink = mrLink !== undefined && (!mrLink || site?.repositoryBindingId !== mrLink.binding ||
     site.bindingDigest !== mrLink.digest || !gitLabURL(site, mrLink.binding, { kind: "mr", iid: mrLink.number }));
   const names = useMemo(() => participantNames(t, page, page?.ownerId), [t, page]);
-  const canDevelop = !fromRun && !salesClosed && page?.canDevelop;
+  const canDevelop = !inspecting && !salesClosed && page?.canDevelop;
   const task = id && page ? page.items[0] : undefined;
   useEffect(() => () => { write.current?.abort(); write.current = undefined; }, [api]);
   useEffect(() => {
@@ -266,7 +282,7 @@ export default function DevelopmentTasks(props: Props) {
     refresh(v => v + 1);
   }
   async function change(cmd: TaskCommand | PlanCommand | TestCommand) {
-    if (write.current || fromRun || salesClosed || !page) return;
+    if (write.current || inspecting || salesClosed || !page) return;
     if ("mergeCommit" in cmd ? (cmd.action === "REQUEST" ? !page.canRequestTest : !testing) : !canDevelop) return;
     if ((cmd.action === "CREATE_ITERATION" || cmd.action === "SCHEDULE") && !page.canPlan) return;
     const controller = new AbortController();
@@ -371,7 +387,7 @@ export default function DevelopmentTasks(props: Props) {
     if (original && !cursor && props.onRun && (!overview || condition === "all")) props.onRun(pipelineId, runId, taskId);
     else show({ kind: "log", pipelineId, runId });
   };
-  const listBack = fromRun || returnToSource ? props.backLabel : testing ? qa("back") : overview ? t("returnView", { page: pageTitle }) : t("back");
+  const listBack = inspecting || returnToSource ? props.backLabel : testing ? qa("back") : overview ? t("returnView", { page: pageTitle }) : t("back");
   const linkedTask = reading?.kind === "requirement" && page?.items.find(row => row.id === reading.taskId);
   if (linkedTask && linkedTask.requirementId && linkedTask.requirementTitle && linkedTask.requirementVersion && linkedTask.latestRequirementVersion) {
     return <TaskRequirement tenant={tenant} project={project.id} credential={credential} routes={routes}
@@ -394,7 +410,7 @@ export default function DevelopmentTasks(props: Props) {
     }}>
     <PageHeader title={creating ? t("new") : scheduling ? t("plan") : task?.title ?? pageTitle} context={error === "denied" ? project.name : props.requirement?.title ?? project.name} focus
       scrollKey={selection ?? (testing ? "test-management" : "task-management")}
-      back={{ label: selection ? listBack : props.backLabel, disabled: busy, onClick: () => selection && !fromRun && !returnToSource ? navigate() : props.onBack() }}
+      back={{ label: selection ? listBack : props.backLabel, disabled: busy, onClick: () => selection && !inspecting && !returnToSource ? navigate() : props.onBack() }}
       search={!selection && page ? { ...search, invalid: invalidLink || number === null, placeholder: t("searchHint") } : undefined}
       refresh={!creating || error ? { action: "refresh-tasks", label: t("refresh"), disabled: busy, refreshing: !result,
         onClick: () => { fail(undefined); refresh(v => v + 1); } } : undefined}
@@ -498,7 +514,7 @@ export default function DevelopmentTasks(props: Props) {
             <ListChecks aria-hidden />{t("mrChecks")}</Button>}
           {!page.testing && !task.merge && <TaskMRStatus api={api} task={task} viewer={page.ownerId} onExpired={onExpired} invalidate={fail} />}
         </>}
-        rerun={!salesClosed && !testing && !fromRun && !busy && task.instanceId && !task.merge ? {
+        rerun={!salesClosed && !testing && !inspecting && !busy && task.instanceId && !task.merge ? {
           api, onExpired, invalidate: fail,
           receipt: receipt?.api === api && receipt.instance === task.instanceId ? receipt : undefined,
           accepted(source, id) {
@@ -509,9 +525,9 @@ export default function DevelopmentTasks(props: Props) {
         } : undefined}
         onRun={busy ? undefined : showLog}
         inspect={{ routes, credential, onExpired, invalidate: error => fail(error === "denied" ? "denied" : "changed") }}>
-        {task.defect && <DefectDetails task={task} page={page} busy={busy} closed={!canDevelop} change={change} visit={fromRun ? undefined : navigate} />}
+        {task.defect && <DefectDetails task={task} page={page} busy={busy} closed={!canDevelop} change={change} visit={inspecting ? undefined : navigate} />}
         {task.tests && <TestReview key={task.tests.events.length} page={page}
-          task={task} busy={busy} closed={salesClosed || !!fromRun} change={change} />}
+          task={task} busy={busy} closed={salesClosed || inspecting} change={change} />}
       </TaskDetails>}
     </>}
   </section>;

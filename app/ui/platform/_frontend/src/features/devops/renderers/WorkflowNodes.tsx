@@ -289,8 +289,8 @@ function SharedPipeline({ target, api, onExpired, close, create, inspect, return
     </Dialog>;
 }
 
-export function NodeMarket({ canModel, project, tenant, routes, credential, onExpired, onBack, onModel, backLabel }: {
-  backLabel?: string; canModel: boolean;
+export function NodeMarket({ subjectId, salesClosed, canModel, project, tenant, routes, credential, onExpired, onBack, onModel, backLabel }: {
+  backLabel?: string; canModel: boolean; subjectId?: string; salesClosed?: boolean;
   project: ResourceChoice; tenant: string; routes: DeliveryRoutes; credential: string;
   onExpired(): void; onBack(): void; onModel(target?: InvocationTarget): void;
 }) {
@@ -308,7 +308,7 @@ export function NodeMarket({ canModel, project, tenant, routes, credential, onEx
   const item = result?.data?.items.find(row => row.kind === kind);
   const targets = findTargets(result?.data?.pipelines ?? [], search.value);
   const target = targets.find(row => row === selected?.target);
-  if (target && caller?.target === target) return <WorkflowInstances {...{ project, tenant, routes, credential, onExpired }}
+  if (target && caller?.target === target) return <WorkflowInstances {...{ subjectId, salesClosed, project, tenant, routes, credential, onExpired }}
     fromInvocation={caller} backLabel={t("backCalls")} onBack={() => {
       openTarget({ target, returnTo: caller.call.runId });
       visit(undefined);

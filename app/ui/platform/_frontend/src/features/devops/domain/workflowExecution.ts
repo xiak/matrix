@@ -91,10 +91,12 @@ export function workflowFrame({ graph, events }: Pick<PlaybackTrace, "graph" | "
   return { state, steps } as const;
 }
 
-// Both snapshots have already been checked against the same task.
-export function extendsTrace(before?: WorkflowTrace, after?: WorkflowTrace) {
+// A task may have advanced since the caller read the instance. Its frozen
+// graph, targets and every already observed receipt must still match.
+export function extendsTrace(before?: PlaybackTrace, after?: WorkflowTrace) {
   if (!before) return true;
-  if (!after || before.start.id !== after.start.id || before.version !== after.version ||
+  if (!after || before.start.id !== after.start.id || before.start.workflowId !== after.start.workflowId ||
+      before.version !== after.version ||
       before.start.at !== after.start.at || before.start.revision !== after.start.revision ||
       before.start.digest !== after.start.digest || !sameDefinition(before.graph, after.graph) ||
       !Object.entries(before.start.targets).every(([id, pin]) => samePipelinePin(pin, after.start.targets[id]))) return false;

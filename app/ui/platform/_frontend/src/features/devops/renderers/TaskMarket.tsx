@@ -61,7 +61,7 @@ export default function TaskMarket({ nodesOnly, canModel, routes, tenant, projec
   const visible = result?.data?.filter(task => (filter === "ALL" || task.input === filter)
     && matches(task.id, t(`names.${task.id}`))) ?? [];
   const hasScript = result?.data?.some(task => task.execution === "REVIEWED_SCRIPT");
-  if (nodes && onModel) return <NodeMarket canModel={!!canModel && !salesClosed} backLabel={nodesOnly ? backLabel : undefined} {...{ routes, tenant, project, credential, onExpired, onModel }}
+  if (nodes && onModel) return <NodeMarket subjectId={subjectId} salesClosed={salesClosed} canModel={!!canModel && !salesClosed} backLabel={nodesOnly ? backLabel : undefined} {...{ routes, tenant, project, credential, onExpired, onModel }}
     onBack={() => { if (nodesOnly) return onBack(); browseNodes(false); requestAnimationFrame(() => marketButton.current?.focus()); }} />;
   if (view === "team") return <TeamTasks {...{ routes, tenant, credential, project, subjectId, salesClosed, onExpired }}
     onBack={() => show("teamBack")}

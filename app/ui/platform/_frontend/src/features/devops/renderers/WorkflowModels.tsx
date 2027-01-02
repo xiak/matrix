@@ -19,7 +19,7 @@ import styles from "./WorkflowModels.module.css";
 
 type Props = {
   project: ResourceChoice; credential: string; tenant: string; routes: DeliveryRoutes; salesClosed: boolean;
-  canModel: boolean; mayActivate: boolean; starter?: InvocationTarget; onStarted?(): void;
+  subjectId?: string; canModel: boolean; mayActivate: boolean; starter?: InvocationTarget; onStarted?(): void;
   pipelines: ResourceChoice[]; backLabel: string; onBack(): void; onJoint?(): void; onRefreshAccess(): void; onExpired(): void;
 };
 type Selection = { latest: ModelSummary; revision: number };
@@ -27,7 +27,7 @@ type Prompt = "new" | "discard" | "activate" | "fromTemplate";
 type Failure = "invalid" | "changed" | "denied" | "uncertain";
 const icons = { blank: FilePlus2, daily: GitBranch, release: Layers, hotfix: FastForward };
 
-export default function WorkflowModels({ canModel, mayActivate, starter, onStarted, project, tenant, routes, credential, pipelines, salesClosed, onExpired, backLabel, onBack, onJoint, onRefreshAccess }: Props) {
+export default function WorkflowModels({ subjectId, canModel, mayActivate, starter, onStarted, project, tenant, routes, credential, pipelines, salesClosed, onExpired, backLabel, onBack, onJoint, onRefreshAccess }: Props) {
   const t = useTranslations("WorkflowModels");
   const c = useTranslations("Collection");
   const api = useMemo(() => workflowModels(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
@@ -179,7 +179,7 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
   }
 
   if (history && current?.action === "ACTIVATE") {
-    return <WorkflowInstances project={project} tenant={tenant} credential={credential} routes={routes} activation={current}
+    return <WorkflowInstances subjectId={subjectId} salesClosed={salesClosed} project={project} tenant={tenant} credential={credential} routes={routes} activation={current}
       backLabel={instances("definition")} onExpired={onExpired}
       onBack={() => { returningFromHistory.current = true; openHistory(false); }} />;
   }

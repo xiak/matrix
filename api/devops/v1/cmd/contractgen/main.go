@@ -1574,7 +1574,7 @@ func deliverySchemas(s object) {
 		"runId": run, "inputDigest": digest, "outcome": enum("SUCCEEDED", "FAILED", "CANCELLED"), "reason": enum("CHANGE_SUPERSEDED", "WORKFLOW_CHANGED", "REVISION_CHANGED", "SALES_CLOSED", "JIRA_MOVE_UNAVAILABLE")},
 		"runId", "inputDigest", "outcome", "reason")
 	closed("WorkflowPlayback", object{"instanceId": instanceID, "graph": ref("WorkflowGraph"), "targets": object{"type": "object", "maxProperties": 32, "propertyNames": id, "additionalProperties": ref("PipelineRevisionReference")}, "events": list("WorkflowExecutionReceipt", 0, 67)})
-	closed("WorkflowHistory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowExecutionSummary", 0, 20), "playback": ref("WorkflowPlayback"), "gitLab": ref("GitLabWeb")}, "playback", "gitLab")
+	closed("WorkflowHistory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowExecutionSummary", 0, 20), "playback": ref("WorkflowPlayback"), "gitLab": ref("GitLabWeb"), "task": ref("WorkflowTask")}, "playback", "gitLab", "task")
 	closed("WorkflowDirectory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowSummary", 0, 16)})
 	closed("WorkflowComparison", object{"scope": ref("ResourceScope"), "projectId": id, "basis": enum("previous", "active"), "selected": ref("WorkflowSummary"), "baseline": ref("WorkflowDefinition")})
 	s["WorkflowRead"] = object{"oneOf": []any{ref("WorkflowDirectory"), ref("WorkflowDefinition"), ref("WorkflowComparison")}}
@@ -2315,6 +2315,7 @@ func deliverySchemas(s object) {
 	s["CheckIssue"].(object)["if"] = object{"required": []string{"mergeConflict"}}
 	s["CheckIssue"].(object)["then"] = object{"properties": object{"stage": object{"const": "FETCH"}, "reason": object{"const": "SOURCE_UNAVAILABLE"}}}
 	closed("RunTaskRequirement", object{"id": ref("RequirementID"), "title": title, "version": ref("RequirementVersion"), "latestVersion": ref("RequirementVersion")})
+	closed("WorkflowTask", object{"id": taskKey, "title": taskTitle, "instanceId": taskInstance, "requirement": ref("RunTaskRequirement")}, "requirement")
 	closed("RunTask", object{"id": taskKey, "title": taskTitle, "instanceId": taskInstance, "nodeId": id, "requirement": ref("RunTaskRequirement")}, "requirement")
 	closed("RunWorkflow", object{"instanceId": taskInstance, "nodeId": pattern("^[a-zA-Z][a-zA-Z0-9_-]{0,31}$"), "runId": run, "inputDigest": digest, "repositoryBindingDigest": digest})
 	closed("ProjectChangeDetail", object{"workflow": ref("RunWorkflow"), "task": ref("RunTask"), "scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget"), "gitLab": ref("GitLabWeb"), "issue": ref("CheckIssue")}, "delivery", "target", "gitLab", "issue", "task", "workflow")

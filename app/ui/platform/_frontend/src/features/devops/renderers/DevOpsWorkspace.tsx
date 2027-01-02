@@ -628,7 +628,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (taskView === "workflow-runs" && selected && !(position.byTask === true && position.project === project) && taskOrigin?.tab !== taskView) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <WorkflowInstances key={JSON.stringify([partition, project])} project={selected} routes={routes} tenant={tenant} credential={credential}
+        <WorkflowInstances subjectId={subjectId} salesClosed={salesClosed} key={JSON.stringify([partition, project])} project={selected} routes={routes} tenant={tenant} credential={credential}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           backLabel={backLabel} onBack={backToParent}
           onTasks={() => write({ tab: taskView, project, home: projectHome, byTask: true }, true)} />
@@ -729,7 +729,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       }
       const models = messages.WorkflowModels;
       if (releasePage === "compose") return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <WorkflowModels canModel={canModel} mayActivate={mayActivate} starter={starter?.project === selected.id && canModel ? starter.target : undefined}
+        <WorkflowModels subjectId={subjectId} canModel={canModel} mayActivate={mayActivate} starter={starter?.project === selected.id && canModel ? starter.target : undefined}
           onStarted={consumeStarter} key={project} project={selected} tenant={tenant} credential={credential} routes={routes}
           pipelines={pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}

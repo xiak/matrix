@@ -5787,6 +5787,42 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			}
 			return permit(a, k, id)
 		}
+		t.Run("workflow task follows exact authorized instance", func(t *testing.T) {
+			dir, err := readHistory(mainline.WorkflowSelection{}, "")
+			if err != nil || dir.Playback != nil {
+				t.Fatal("directory included playback", err)
+			}
+			history, err := readHistory(mainline.WorkflowSelection{Instance: running.Instance}, "")
+			if err != nil || history.Playback == nil || history.Playback.TaskCandidate != review.ID || len(history.Items) != 1 {
+				t.Fatal("missing candidate", err)
+			}
+			raw, err := json.Marshal(history)
+			if err != nil || strings.Contains(string(raw), review.ID) || strings.Contains(string(raw), "TaskCandidate") {
+				t.Fatal("private lookup exposed", err)
+			}
+			summary := history.Items[0]
+			find := func(item mainline.ExecutionSummary, auth runadmission.TaskAuthorization) *runadmission.WorkflowTask {
+				return tasks.TaskForInstance(ctx, project, actor, item.ID, history.Playback.TaskCandidate, item.Digest, item.Revision, auth)
+			}
+			if got := find(summary, permit); got == nil || !reflect.DeepEqual(*got, link.WorkflowTask) {
+				t.Fatal("task and assigned revision differ from original check", got)
+			}
+			withoutRequirement := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if a == iamv1.ActionDevOpsRequirementRead {
+					return port.Authorization{}, port.ErrPermissionDenied
+				}
+				return permit(a, k, id)
+			}
+			wrong, moved, changed := summary, summary, summary
+			wrong.ID = fresh.Start.ID
+			moved.Revision++
+			changed.Digest = "sha256:" + strings.Repeat("0", 64)
+			if find(wrong, permit) != nil || find(moved, permit) != nil || find(changed, permit) != nil ||
+				find(summary, withoutRequirement) != nil || find(summary, withoutSibling) != nil || find(summary, denied) != nil ||
+				find(summary, nil) != nil || provider.reviews != before {
+				t.Fatal("disclosed a mismatched task, ignored grants or contacted the source")
+			}
+		})
 		if res, err := tasks.Review(ctx, project, actor, review.ID, withoutSibling); !errors.Is(err, port.ErrPermissionDenied) || res.ID != "" || provider.reviews != before {
 			t.Fatal("queried GitLab without every run grant", err)
 		}
@@ -6641,7 +6677,7 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		key := mainline.WorkflowSelection{Instance: done.Start.ID}
 		detail, err := readHistory(key, "")
-		if err != nil || len(detail.Items) != 1 || detail.Items[0].Origin != "JIRA" || detail.Playback == nil || len(detail.Playback.Events) != 5 ||
+		if err != nil || len(detail.Items) != 1 || detail.Items[0].Origin != "JIRA" || detail.Playback == nil || detail.Playback.TaskCandidate != "" || len(detail.Playback.Events) != 5 ||
 			detail.Playback.Events[3].Kind != domain.WorkflowClaimed || detail.Playback.Events[4].Kind != domain.WorkflowTransitioned {
 			t.Fatal("ticket history without a task", err)
 		}

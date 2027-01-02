@@ -2,10 +2,10 @@
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { GitPullRequest, History, Network, Workflow } from "lucide-react";
+import { GitPullRequest, History, ListChecks, Network, Workflow } from "lucide-react";
 import { Alert, Badge, Button, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
 import { deliveryClient, type DeliveryRoutes, type ProjectChange } from "../repositories/delivery";
-import { workflowModels, type SharedInvocation, type WorkflowExecution, type WorkflowModel } from "../repositories/workflowModels";
+import { workflowModels, type SharedInvocation, type TaskFromWorkflow, type WorkflowExecution, type WorkflowModel } from "../repositories/workflowModels";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { runMarkers } from "./DeliveryWorkbench";
@@ -14,12 +14,14 @@ import { TaskWorkflow, type Playback } from "./TaskWorkflow";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./DevelopmentTasks.module.css";
 
+const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
 const Evidence = lazy(() => import("./WorkflowRun").then(m => ({ default: m.PipelineEvidence })));
 type Access = {
   routes: DeliveryRoutes; project: ResourceChoice; credential: string; tenant: string; onExpired(): void;
 };
 type Detail = Awaited<ReturnType<ReturnType<typeof workflowModels>["instance"]>> & { focus?: string };
 type Props = Access & {
+  subjectId?: string; salesClosed?: boolean;
   fromInvocation?: SharedInvocation; fromCheck?: ProjectChange; activation?: WorkflowModel; onTasks?(): void; backLabel: string; onBack(): void;
 };
 
@@ -51,9 +53,11 @@ function ChildRun({ access, row, runId, inputDigest, pipelineId, pipelineDigest,
   </div>;
 }
 
-function Instance({ detail, access }: { detail: Detail; access: Access }) {
+function Instance({ detail, access, inspect, restore }: {
+  detail: Detail; access: Access; inspect(source: TaskFromWorkflow): void; restore?: React.RefObject<HTMLButtonElement | null>;
+}) {
   const t = useTranslations("WorkflowInstances");
-  const { row, trace, site } = detail;
+  const { row, trace, site, task } = detail;
   const [cursor, move] = useState<Playback>(() => ({
     instance: row.instanceId, node: detail.focus ?? trace.events.at(-1)?.nodeId ?? trace.graph.nodes.find(n => !n.needs.length)!.id
   }));
@@ -70,6 +74,14 @@ function Instance({ detail, access }: { detail: Detail; access: Access }) {
       <UtcTimestamp value={row.startedAt} />
       {t("instance")} <Table.Identifier value={row.instanceId} />
     </div>
+    {task && cursor.through === undefined && <div className={styles.inline}>
+      <ListChecks aria-hidden /><span>{t("task")}</span>
+      <Table.PrimaryAction ref={restore} data-action="open-instance-task"
+        onClick={() => inspect({ row, trace, task, node: cursor.node })}>{task.title}</Table.PrimaryAction>
+      {task.requirement && <span className={styles.requirement}>{t("requirement", {
+        title: task.requirement.title, version: task.requirement.version
+      })}</span>}
+    </div>}
     <TaskWorkflow trace={trace} cursor={cursor} change={move} site={site}
       execution={{ jira: row.origin === "JIRA", run: (pipelineId, runId, inputDigest) =>
         <ChildRun key={runId} access={access} row={row} pipelineId={pipelineId} runId={runId}
@@ -78,7 +90,7 @@ function Instance({ detail, access }: { detail: Detail; access: Access }) {
   </article>;
 }
 
-export default function WorkflowInstances({ fromInvocation, fromCheck, activation, onTasks, backLabel, onBack, ...access }: Props) {
+export default function WorkflowInstances({ subjectId, salesClosed, fromInvocation, fromCheck, activation, onTasks, backLabel, onBack, ...access }: Props) {
   const t = useTranslations("WorkflowInstances");
   const task = useTranslations("DevelopmentTasks");
   const c = useTranslations("Collection");
@@ -103,7 +115,17 @@ export default function WorkflowInstances({ fromInvocation, fromCheck, activatio
     };
   }, [api, selected, activation, fromCheck, fromInvocation, tenant, credential, routes, project.id]);
   const directory = useProjectRead(!inspecting ? list : undefined, onExpired, undefined, 0, reload);
-  const detail = useProjectRead<Detail>(retrieve, onExpired, undefined, 0, reload);
+  // Suspend the caller while inspecting a task. A return always re-reads
+  // the original entry (including any change or market authorization).
+  const [visit, setVisit] = useState<{ request: typeof retrieve; subjectId?: string } & (
+    { task: TaskFromWorkflow } | { resume: Playback }
+  )>();
+  const current = visit && visit.request === retrieve && visit.subjectId === subjectId ? visit : undefined;
+  const reading = current && "task" in current ? current.task : undefined;
+  const detail = useProjectRead<Detail>(reading ? undefined : retrieve, onExpired, undefined, 0, reload);
+  const resume = current && "resume" in current && current.resume.instance === detail?.data?.row.instanceId &&
+    detail.data.trace.graph.nodes.some(n => n.id === current.resume.node) ? current.resume : undefined;
+  const taskLink = useRef<HTMLButtonElement>(null);
   const result = inspecting ? detail : directory;
   const header = useRef<HTMLElement>(null);
   const anchor = useRef<string | undefined>(undefined);
@@ -111,15 +133,23 @@ export default function WorkflowInstances({ fromInvocation, fromCheck, activatio
   const loading = !result;
   useEffect(() => {
     if (!loading) {
-      const target = origin.current ?? header.current;
+      const target = taskLink.current ?? origin.current ?? header.current;
       target?.focus({ preventScroll: true });
       target?.scrollIntoView?.({ block: "nearest" });
     }
   }, [selected, loading]);
   function open(row: WorkflowExecution) {
+    setVisit(undefined);
     anchor.current = row.instanceId;
     select(row);
   }
+  if (reading) return <Suspense fallback={<Spinner />}>
+    <DevelopmentTasks {...access} subjectId={subjectId} salesClosed={!!salesClosed} fromWorkflow={reading}
+      resumeTask={reading.task.id} backLabel={t("returnInstance")} onBack={() => {
+        setVisit({ request: retrieve, subjectId, resume: { instance: reading.row.instanceId, node: reading.node } });
+        refresh(n => n + 1);
+      }} />
+  </Suspense>;
   const title = activation ? activation.name + " · v" + activation.version : t("title");
   const rows = directory?.data ?? [];
   const markers = runMarkers(rows.map(row => ({ runId: row.instanceId })), () => "history");
@@ -141,7 +171,9 @@ export default function WorkflowInstances({ fromInvocation, fromCheck, activatio
         onClick: () => { if (selected && detail?.error) select(undefined); refresh(n => n + 1); } }}
       actions={!inspecting && onTasks && <Button variant="secondary" data-action="instances-by-task" onClick={onTasks}>
         <History aria-hidden />{t("tasks")}</Button>} />
-    {inspecting ? error || (detail?.data ? <Instance detail={detail.data} access={access} /> : <Spinner />) :
+    {inspecting ? error || (detail?.data ? <Instance
+      detail={resume ? { ...detail.data, focus: resume.node } : detail.data} access={access}
+      restore={resume ? taskLink : undefined} inspect={source => setVisit({ request: retrieve, subjectId, task: source })} /> : <Spinner />) :
       <DirectoryTable aria-label={t("title")} columns={columns} loading={loading} error={error}
         page={paginate(filtered)} note={t("window")} empty={search.value.trim() ? empty :
           { title: t("empty"), description: t("hint"), icon: <Workflow aria-hidden /> }}>

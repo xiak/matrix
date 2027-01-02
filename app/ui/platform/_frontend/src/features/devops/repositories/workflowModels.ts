@@ -2,7 +2,7 @@ import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequ
 import { activationIssue, draftIssue, samePipelinePin, eventNode, validPipelinePin, type InvocationTarget, groups, nodeCodes, nodeKinds, sameDefinition, subjects, validName, type Definition, type Subject, type NodeKind } from "../domain/workflowModel";
 import { workflowFrame, type PlaybackTrace } from "../domain/workflowExecution";
 import type { GitLabWeb } from "./repositoryBindings";
-import { pipelineID, validReference, type ChangeEvidence, type DeliveryRoutes } from "./delivery";
+import { pipelineID, validAssignment, validReference, validWorkflowTask, type WorkflowTask, type ChangeEvidence, type DeliveryRoutes } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
 
 export type Invocation = {
@@ -88,7 +88,8 @@ export type WorkflowExecution = Pin & {
   origin: "MERGE_REQUEST" | "JIRA"; state: "RUNNING" | "SUCCEEDED" | "FAILED"; eventCount: number;
   repositoryBindingId?: string; repositoryBindingDigest?: string; mergeRequest?: number; headCommit?: string; trustedBaseCommit?: string;
 };
-type History = Scope & { items: WorkflowExecution[]; playback?: Pick<PlaybackTrace, "graph" | "events"> & {
+export type TaskFromWorkflow = { row: WorkflowExecution; trace: PlaybackTrace; task: WorkflowTask; node: string };
+type History = Scope & { task?: WorkflowTask; items: WorkflowExecution[]; playback?: Pick<PlaybackTrace, "graph" | "events"> & {
   instanceId: string; targets: PlaybackTrace["start"]["targets"] }; gitLab?: GitLabWeb };
 
 function executionTime(instant: string) {
@@ -188,7 +189,11 @@ export function workflowModels(tenant: string, project: string, credential: stri
     const site = body.gitLab;
     if (site && (!row.repositoryBindingId || site.repositoryBindingId !== row.repositoryBindingId ||
         site.bindingDigest !== row.repositoryBindingDigest)) invalid();
-    return { row, trace: playback(row, body.playback, activation), site };
+    // An optional task link cannot invalidate an independently authorized replay.
+    const link = body.task;
+    const task = row.origin === "MERGE_REQUEST" && link && validWorkflowTask(link) && link.instanceId === id &&
+      (link.requirement === undefined || validAssignment(link.requirement)) ? link : undefined;
+    return { row, trace: playback(row, body.playback, activation), site, task };
   }
   function invokedNode(detail: Awaited<ReturnType<typeof readInstance>>, source: {
     nodeId: string; runId: string; inputDigest: string; pipelineId: string; revisionDigest: string; repositoryBindingId: string;

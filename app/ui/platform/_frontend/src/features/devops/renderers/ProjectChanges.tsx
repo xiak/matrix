@@ -59,7 +59,7 @@ export default function ProjectChanges(props: Props) {
   return <ChangeList {...props} restoreRef={restoreRef} />;
 }
 
-function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork, fromTask, fromTaskMR }: Props & { restoreRef: { current?: string } }) {
+function ChangeList({ restoreRef, subjectId, salesClosed, restorePipeline, restoreRelated, view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork, fromTask, fromTaskMR }: Props & { restoreRef: { current?: string } }) {
   const t = useTranslations("ProjectChanges");
   const workspace = useTranslations("ProjectWorkspace");
   const title = fromTaskMR ? t("taskMRTitle", { mr: location.filters.q })
@@ -196,7 +196,7 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
   if (selection?.workflow && owner && (!view || ["project-changes", "quality", "pipeline-runs", "logs"].includes(view))) {
     if (!result) return <Spinner />;
     if (selected && (!selected.replayOfRunId || replay)) return <Suspense fallback={<Spinner />}>
-      <WorkflowInstances key={selection.runId} project={owner} routes={routes} tenant={tenant} credential={credential}
+      <WorkflowInstances subjectId={subjectId} salesClosed={salesClosed} key={selection.runId} project={owner} routes={routes} tenant={tenant} credential={credential}
         onExpired={onExpired} fromCheck={selected} backLabel={labels("returnTo", { page: replay ? t("originalTitle") : title })}
         onBack={() => visit({ ...location, selection: { ...selection, workflow: undefined } }, true)} />
     </Suspense>;

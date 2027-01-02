@@ -231,14 +231,24 @@ export function validCheckIssue(state: ChangeFlow["checkState"], issue?: CheckIs
 }
 
 export type TaskPointer = { id: string; nodeId: string; instanceId: string };
-export function validTaskPointer(value: TaskPointer) {
-  return !!value && valid(/^task-[a-f0-9]{32}$/, value.id) && valid(/^instance-[a-f0-9]{64}$/, value.instanceId) &&
-    valid(pipelineID, value.nodeId);
+function instanceTask(value: Pick<TaskPointer, "id" | "instanceId">) {
+  return !!value && valid(/^task-[a-f0-9]{32}$/, value.id) && valid(/^instance-[a-f0-9]{64}$/, value.instanceId);
 }
-type RunTask = TaskPointer & {
+export function validTaskPointer(value: TaskPointer) {
+  return instanceTask(value) && valid(pipelineID, value.nodeId);
+}
+export type WorkflowTask = Pick<TaskPointer, "id" | "instanceId"> & {
   title: string;
   requirement?: { id: string; title: string; version: number; latestVersion: number };
 };
+type RunTask = WorkflowTask & { nodeId: string };
+export function validWorkflowTask(task: WorkflowTask) {
+  return instanceTask(task) && typeof task.title === "string" && !!task.title.trim() && [...task.title].length <= 120;
+}
+export function validAssignment(assigned: NonNullable<WorkflowTask["requirement"]>) {
+  return !!assigned && validRequirementId(assigned.id) && validText("title", assigned.title) &&
+    positive(assigned.version) && positive(assigned.latestVersion) && assigned.latestVersion >= assigned.version;
+}
 type RunWorkflow = Pick<TaskPointer, "instanceId" | "nodeId"> & {
   runId: string; inputDigest: string; repositoryBindingDigest: string;
 };
@@ -366,17 +376,14 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
     checkFlow(flow, delivery, target);
     if (detail.issue !== undefined && !validCheckIssue(flow.checkState, detail.issue)) reject();
     const task = detail.task;
-    if (task !== undefined && (flow.replayOfRunId || !validTaskPointer(task) || typeof task.title !== "string" ||
-        !task.title.trim() || [...task.title].length > 120)) delete detail.task;
+    if (task !== undefined && (flow.replayOfRunId || !validWorkflowTask(task) || !valid(pipelineID, task.nodeId))) delete detail.task;
     const parent = detail.workflow;
     if (parent !== undefined && (!parent || flow.replayOfRunId || Object.keys(parent).length !== 5 ||
         parent.runId !== flow.runId || parent.inputDigest !== inputDigest || !valid(digest, parent.repositoryBindingDigest) ||
         !valid(/^instance-[a-f0-9]{64}$/, parent.instanceId) || !valid(/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/, parent.nodeId) ||
         detail.task && (parent.nodeId !== detail.task.nodeId || parent.instanceId !== detail.task.instanceId))) delete detail.workflow;
     const assigned = detail.task?.requirement;
-    if (detail.task && assigned !== undefined && (!assigned || !validRequirementId(assigned.id) ||
-        !validText("title", assigned.title) || !positive(assigned.version) || !positive(assigned.latestVersion) ||
-        assigned.latestVersion < assigned.version)) delete detail.task.requirement;
+    if (detail.task && assigned !== undefined && !validAssignment(assigned)) delete detail.task.requirement;
     if (detail.gitLab && (detail.gitLab.repositoryBindingId !== detail.repositoryBindingId ||
         typeof detail.gitLab.repositoryPath !== "string")) delete detail.gitLab;
     return detail;

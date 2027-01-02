@@ -291,10 +291,12 @@ type ExecutionReceipt struct {
 }
 
 type ExecutionPlayback struct {
-	Instance string                                                 `json:"instanceId"`
-	Graph    domain.WorkflowGraph                                   `json:"graph"`
-	Targets  map[devops.ResourceID]devops.PipelineRevisionReference `json:"targets"`
-	Events   []ExecutionReceipt                                     `json:"events"`
+	// An MR branch is a lookup hint, never an authorization or a public task link.
+	TaskCandidate string                                                 `json:"-"`
+	Instance      string                                                 `json:"instanceId"`
+	Graph         domain.WorkflowGraph                                   `json:"graph"`
+	Targets       map[devops.ResourceID]devops.PipelineRevisionReference `json:"targets"`
+	Events        []ExecutionReceipt                                     `json:"events"`
 }
 
 type WorkflowHistory struct {
@@ -407,6 +409,9 @@ func (l Ledger) WorkflowHistory(ctx context.Context, project devops.ResourceID, 
 			detail := &ExecutionPlayback{Instance: start.ID, Graph: i.ExecutionGraph(), Targets: start.Targets, Events: make([]ExecutionReceipt, 0, len(i.Events))}
 			for _, e := range i.Events {
 				detail.Events = append(detail.Events, ExecutionReceipt{Sequence: e.Sequence, Node: e.Node, At: e.At, Kind: e.Kind, Reason: e.Reason, Run: e.Run, Input: e.Input, Outcome: e.Outcome})
+			}
+			if origin == "MERGE_REQUEST" {
+				detail.TaskCandidate = domain.CandidateTaskID(trigger.Branch)
 			}
 			result.Playback = detail
 		}

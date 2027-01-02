@@ -158,18 +158,26 @@ func (v *handler) workflowInstances(w http.ResponseWriter, r *http.Request) {
 		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
 		return
 	}
-	result, err := v.config.Mainline.WorkflowHistory(r.Context(), project, a, selection, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+	related := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
 		return v.authorizeRelated(r, a, action, kind, id)
-	})
+	}
+	result, err := v.config.Mainline.WorkflowHistory(r.Context(), project, a, selection, related)
 	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
 		writeAuthorizationError(w, requestID(r), err)
 		return
 	}
-	if err == nil && result.Playback != nil && result.Items[0].Binding != "" {
+	response := struct {
+		mainline.WorkflowHistory
+		Task *runadmission.WorkflowTask `json:"task,omitempty"`
+	}{WorkflowHistory: result}
+	if err == nil && result.Playback != nil && len(result.Items) == 1 && result.Items[0].Binding != "" {
 		item := result.Items[0]
-		result.GitLab = v.gitLabWeb(r, a, project, item.Binding, item.BindingDigest)
+		response.GitLab = v.gitLabWeb(r, a, project, item.Binding, item.BindingDigest)
+		if hint := result.Playback.TaskCandidate; hint != "" && item.Origin == "MERGE_REQUEST" && selection.Instance == item.ID {
+			response.Task = v.config.Development.TaskForInstance(r.Context(), project, a, item.ID, hint, item.Digest, item.Revision, related)
+		}
 	}
-	writeDelivery(w, r, result, err)
+	writeDelivery(w, r, response, err)
 }
 
 func (v *handler) workflowDefinitions(w http.ResponseWriter, r *http.Request) {

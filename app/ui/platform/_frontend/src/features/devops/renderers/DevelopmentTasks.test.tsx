@@ -10,6 +10,7 @@ import { gitLabURL } from "../repositories/repositoryBindings";
 import { developmentTasks, type Task } from "../repositories/developmentTasks";
 import DevelopmentTasks from "./DevelopmentTasks";
 import ProjectDesk from "./ProjectDesk";
+import WorkflowInstances from "./WorkflowInstances";
 import { projectActions } from "../repositories/provisioning";
 
 const id = "task-" + "4".repeat(32);
@@ -1263,6 +1264,82 @@ function ChangeHistory() {
     directory={{ projects: [props.project], connections: [], pipelines: [] }} onRelated={() => {}}
     visit={next => { if (next) update(next); }} />;
 }
+
+function instanceVisit() {
+  const row = { instanceId: trace.start.id, workflowId: done.workflowId, name: page.workflowName, version: trace.version,
+    revision: trace.start.revision, digest, startedAt: trace.start.at, origin: "MERGE_REQUEST", state: done.workflowState,
+    eventCount: trace.events.length, repositoryBindingId: done.bindingId, repositoryBindingDigest: digest,
+    mergeRequest: done.mergeRequest, headCommit: done.headCommit, trustedBaseCommit: done.baseCommit };
+  const list = { scope: page.scope, projectId: page.projectId, items: [row] };
+  const playback = { instanceId: trace.start.id, graph: trace.graph, targets: trace.start.targets, events: trace.events };
+  const task = { id, title: done.title, instanceId: trace.start.id };
+  const control = { hint: task as unknown, source: done, denied: false };
+  const read = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method && init.method !== "GET") throw new Error("unexpected write");
+    if (url.endsWith("/workflow-instances")) return Response.json(list);
+    if (url.endsWith("/workflow-instances?id=" + row.instanceId)) return Response.json({ ...list, playback, task: control.hint });
+    if (url.endsWith("/development-tasks?id=" + id)) return control.denied ? new Response(null, { status: 403 }) :
+      Response.json({ ...page, items: [control.source] });
+    throw new Error("unexpected read");
+  });
+  vi.stubGlobal("fetch", read);
+  render(<LocaleProvider><WorkflowInstances {...props} /></LocaleProvider>);
+  return { read, task, control };
+}
+
+it("visits the exact task from the latest instance and rechecks its grants on every return", async () => {
+  const { read, control } = instanceVisit();
+  await press("open-instance");
+  await waitFor(() => expect(button("open-instance-task")?.textContent).toContain(done.title));
+  fireEvent.click(document.querySelector("[data-workflow-step='0']")!);
+  expect(button("open-instance-task")).toBeNull();
+  expect(document.body.textContent).not.toContain(done.title);
+  fireEvent.click(document.querySelector("[data-workflow-step='2']")!);
+  expect(read.mock.calls.some(([url]) => url.includes("development-tasks"))).toBe(false);
+  await press("open-instance-task");
+  await waitFor(() => expect(document.querySelector("[data-task-detail] [data-task-check=unit]")).toBeTruthy());
+  expect(document.querySelector("[data-instance-detail]")).toBeNull();
+  await press("back");
+  await waitFor(() => expect(button("open-instance-task")).toBe(document.activeElement));
+  control.denied = true;
+  await press("open-instance-task");
+  await waitFor(() => expect(document.querySelector('[role="alert"]')).toBeTruthy());
+  expect(document.querySelector("[data-task-detail],[data-instance-detail]")).toBeNull();
+  expect(document.body.textContent).not.toContain(done.title);
+  control.hint = undefined;
+  await press("back");
+  await waitFor(() => expect(document.querySelector("[data-instance-detail]")).toBeTruthy());
+  expect(button("open-instance-task")).toBeNull();
+  expect(read.mock.calls.filter(([path]) => path.includes("workflow-instances?id="))).toHaveLength(3);
+  expect(read.mock.calls.every(([, init]) => !init.method || init.method === "GET")).toBe(true);
+});
+
+it("drops cross-instance and invalid assignment hints without losing the workflow graph", async () => {
+  const { task, control } = instanceVisit();
+  control.hint = { ...task, instanceId: "instance-" + "b".repeat(64) };
+  await press("open-instance");
+  await waitFor(() => expect(document.querySelector("[data-instance-detail]")).toBeTruthy());
+  expect(button("open-instance-task")).toBeNull();
+  control.hint = { ...task, requirement: { id: "address", title: "Address", version: 2, latestVersion: 1 } };
+  await press("refresh-instances");
+  await waitFor(() => expect(document.querySelector("[data-instance-detail]")).toBeTruthy());
+  expect(button("open-instance-task")).toBeNull();
+});
+
+it.each(["revision", "invocation", "requirement"] as const)("rejects a changed %s before disclosing a linked task", async key => {
+  const { task, control } = instanceVisit();
+  if (key === "requirement") control.hint = { ...task, requirement: { id: "address", title: "Address", version: 1, latestVersion: 2 } };
+  if (key === "revision") control.source = { ...done, workflowTrace: { ...trace, start: { ...trace.start, revision: 4 } } };
+  if (key === "invocation") {
+    const runId = "pipeline-run-" + "8".repeat(48);
+    control.source = { ...done, runs: [{ ...check, runId }], workflowTrace: { ...trace, events: trace.events.map(e => ({ ...e, runId })) } };
+  }
+  await press("open-instance");
+  await press("open-instance-task");
+  await waitFor(() => expect(document.querySelector('[role="alert"]')).toBeTruthy());
+  expect(document.querySelector("[data-task-detail],[data-instance-detail]")).toBeNull();
+  expect(document.body.textContent).not.toContain(done.title);
+});
 
 it("opens the invoking node from a change and restores the selected run with fresh grants", async () => {
   const reads: string[] = [];

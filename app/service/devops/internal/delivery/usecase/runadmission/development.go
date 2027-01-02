@@ -320,8 +320,6 @@ func latestTasks(rows []DevelopmentRecord) []DevelopmentRecord {
 	return tasks
 }
 
-// RunTask is an optional navigation target for an already authorized check.
-// Never expose the existence of a task on denial, drift or missing evidence.
 // RunTaskRequirement identifies the version assigned to the task. It is
 // independent of the changes explicitly admitted to a requirement revision.
 type RunTaskRequirement struct {
@@ -331,12 +329,17 @@ type RunTaskRequirement struct {
 	LatestVersion uint64 `json:"latestVersion"`
 }
 
-type RunTask struct {
+// WorkflowTask is optional even when the caller can read the entire workflow.
+type WorkflowTask struct {
 	Requirement *RunTaskRequirement `json:"requirement,omitempty"`
 	ID          string              `json:"id"`
 	Title       string              `json:"title"`
 	Instance    string              `json:"instanceId"`
-	Node        string              `json:"nodeId"`
+}
+
+type RunTask struct {
+	WorkflowTask
+	Node string `json:"nodeId"`
 }
 
 func (s *Development) TaskForRun(ctx context.Context, p devops.ResourceID, a port.Authorization, run, pipeline devops.ResourceID, input string, auth TaskAuthorization) *RunTask {
@@ -354,11 +357,38 @@ func (s *Development) TaskForRun(ctx context.Context, p devops.ResourceID, a por
 		instance, id, e = t.TaskInvocation(ctx, p, run)
 		return e
 	})
-	if err != nil || instance == "" || !domain.ValidDevelopmentID(id) {
+	if err != nil {
 		return nil
 	}
-	// Reuse the task's reader for current route membership, assignment,
-	// immutable trigger and graph checks, and grants on every sibling run.
+	d := s.taskForExecution(ctx, p, a, instance, id, auth)
+	if d == nil {
+		return nil
+	}
+	for _, check := range d.Runs {
+		if check.Run == run && check.Pipeline == pipeline && check.Check != nil && check.Check.Input == input {
+			return &RunTask{WorkflowTask: d.workflowTask(), Node: check.Node}
+		}
+	}
+	return nil
+}
+
+// TaskForInstance also works for a workflow blocked before its first invocation.
+func (s *Development) TaskForInstance(ctx context.Context, p devops.ResourceID, a port.Authorization, instance, candidate, digest string, revision uint64, auth TaskAuthorization) *WorkflowTask {
+	d := s.taskForExecution(ctx, p, a, instance, candidate, auth)
+	if d == nil || d.Trace.Start.Digest != digest || d.Trace.Start.Revision != revision {
+		return nil
+	}
+	link := d.workflowTask()
+	return &link
+}
+
+func (s *Development) taskForExecution(ctx context.Context, p devops.ResourceID, a port.Authorization, instance, id string, auth TaskAuthorization) *DevelopmentView {
+	if s == nil || !domain.ValidWorkflowInstanceID(instance) || !domain.ValidDevelopmentID(id) || auth == nil ||
+		port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, p) != nil {
+		return nil
+	}
+	// Reuse the task reader for assignment, the frozen trigger and graph,
+	// and grants on every sibling run. Never probe the source provider.
 	x, err := s.access(ctx, p, a, auth, false)
 	if err != nil {
 		return nil
@@ -367,28 +397,29 @@ func (s *Development) TaskForRun(ctx context.Context, p devops.ResourceID, a por
 	if err != nil || len(page.Items) != 1 {
 		return nil
 	}
-	d := page.Items[0]
-	if d.ID != id || d.Instance != instance {
+	d := &page.Items[0]
+	if d.ID != id || d.Instance != instance || d.Trace == nil || d.Trace.Start.ID != instance {
 		return nil
 	}
-	for _, check := range d.Runs {
-		if check.Run == run && check.Pipeline == pipeline && check.Check != nil && check.Check.Input == input {
-			link := &RunTask{ID: id, Title: d.Title, Instance: instance, Node: check.Node}
-			if d.Requirement != "" {
-				if !domain.ValidRequirementID(d.Requirement) || !domain.ValidRequirementTitle(d.RequirementTitle) ||
-					d.RequirementVersion == 0 || d.LatestRequirementVersion < d.RequirementVersion ||
-					d.LatestRequirementVersion > devops.MaximumContractInteger {
-					return nil
-				}
-				if _, err := grant(a, auth, iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, p); err != nil {
-					return nil
-				}
-				link.Requirement = &RunTaskRequirement{ID: d.Requirement, Version: d.RequirementVersion, Title: d.RequirementTitle, LatestVersion: d.LatestRequirementVersion}
-			}
-			return link
+	if d.Requirement != "" {
+		if !domain.ValidRequirementID(d.Requirement) || !domain.ValidRequirementTitle(d.RequirementTitle) ||
+			d.RequirementVersion == 0 || d.LatestRequirementVersion < d.RequirementVersion ||
+			d.LatestRequirementVersion > devops.MaximumContractInteger {
+			return nil
+		}
+		if _, err := grant(a, auth, iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, p); err != nil {
+			return nil
 		}
 	}
-	return nil
+	return d
+}
+
+func (d *DevelopmentView) workflowTask() WorkflowTask {
+	link := WorkflowTask{ID: d.ID, Title: d.Title, Instance: d.Instance}
+	if d.Requirement != "" {
+		link.Requirement = &RunTaskRequirement{ID: d.Requirement, Version: d.RequirementVersion, Title: d.RequirementTitle, LatestVersion: d.LatestRequirementVersion}
+	}
+	return link
 }
 
 func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Authorization, id string, auth TaskAuthorization) (DevelopmentPage, error) {
