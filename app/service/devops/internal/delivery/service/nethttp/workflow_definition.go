@@ -93,14 +93,24 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 		writeAuthorizationError(w, requestID(r), err)
 		return
 	}
-	if summary, ok := result.(runadmission.TaskOverview); ok && err == nil && summary.Work != nil && len(summary.Work.Items) > 0 {
-		row := summary.Work.Items[0]
-		summary.Work.GitLab = v.gitLabWeb(r, a, project, row.Binding, row.BindingDigest)
-	}
-	if page, ok := result.(runadmission.DevelopmentPage); ok && err == nil && len(page.Items) > 0 {
-		row := page.Items[0]
-		page.GitLab = v.gitLabWeb(r, a, project, row.Binding, row.BindingDigest)
-		result = page
+	if err == nil && !write {
+		names, _ := v.authorizer.(port.ProjectActors)
+		credential := r.Header.Get("Authorization")
+		switch view := result.(type) {
+		case runadmission.TaskOverview:
+			if view.Work != nil && len(view.Work.Items) > 0 {
+				row := view.Work.Items[0]
+				view.Work.GitLab = v.gitLabWeb(r, a, project, row.Binding, row.BindingDigest)
+				view.Work.Actors = v.config.Development.WorkActors(r.Context(), names, credential, a, view)
+			}
+		case runadmission.DevelopmentPage:
+			if len(view.Items) > 0 {
+				row := view.Items[0]
+				view.GitLab = v.gitLabWeb(r, a, project, row.Binding, row.BindingDigest)
+			}
+			view.Actors = v.config.Development.PageActors(r.Context(), names, credential, a, view)
+			result = view
+		}
 	}
 	writeDelivery(w, r, result, err)
 }

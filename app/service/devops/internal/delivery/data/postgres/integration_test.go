@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -5039,6 +5041,12 @@ func (c historyClock) WithinMainline(ctx context.Context, a port.Authorization, 
 	return c.Repository.WithinMainline(ctx, a, func(tx mainline.Transaction, _ time.Time) error { return fn(tx, c.at) })
 }
 
+type developmentNames func(iamv1.ResolveProjectActorsRequest) iamv1.ProjectActors
+
+func (f developmentNames) ResolveProjectActors(_ context.Context, _ string, q iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error) {
+	return f(q), nil
+}
+
 type developmentProvider struct {
 	head     string
 	merged   *domain.TaskMerge
@@ -5277,13 +5285,13 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		route := domain.DevelopmentRoute{Tenant: tenant, Project: project, Owner: actor.Subject.ID, Source: source, Repository: "151", Workflow: active.ID, Digest: active.Digest}
 		provider := &developmentProvider{fail: true, number: 23}
 		restart := func() *runadmission.Development {
-			live, err := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{route}, provider, provider)
+			live, err := runadmission.NewDevelopment(admission, []runadmission.TaskRoute{{DevelopmentRoute: route}}, provider, provider)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return live
 		}
-		if _, err := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{route, route}, provider, provider); err == nil {
+		if _, err := runadmission.NewDevelopment(admission, []runadmission.TaskRoute{{DevelopmentRoute: route}, {DevelopmentRoute: route}}, provider, provider); err == nil {
 			t.Fatal("ambiguous grant")
 		}
 		tasks := restart()
@@ -5538,7 +5546,7 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		lead.CanPlan = true
 		peer := route
 		peer.Owner = another.Subject.ID
-		team, e := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{lead, peer}, provider, provider)
+		team, e := runadmission.NewDevelopment(admission, []runadmission.TaskRoute{{DevelopmentRoute: lead}, {DevelopmentRoute: peer}}, provider, provider)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -5547,8 +5555,52 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			d.Subject = another.Subject
 			return d, nil
 		}
+		t.Run("private route or live project read supplies evidence but never identity", func(t *testing.T) {
+			directory := []runadmission.TaskRoute{{DevelopmentRoute: lead}, {DevelopmentRoute: peer, ProjectReadDecisionID: "private-read"}}
+			if _, err := runadmission.NewDevelopment(admission, []runadmission.TaskRoute{{DevelopmentRoute: peer, ProjectReadDecisionID: "bad id"}}, provider, provider); err == nil {
+				t.Fatal("accepted nonreceipt")
+			}
+			expected := "private-read"
+			lookup := developmentNames(func(q iamv1.ResolveProjectActorsRequest) iamv1.ProjectActors {
+				if q.ViewerDecisionID != actor.DecisionID || !slices.Contains(q.DecisionIDs, expected) || q.ProjectID != string(project) {
+					t.Fatal(q)
+				}
+				return iamv1.ProjectActors{TenantID: iamv1.AccountID(tenant), ProjectID: q.ProjectID, ViewerDecisionID: q.ViewerDecisionID,
+					Actors: []iamv1.ProjectActor{{ID: peer.Owner, Username: "peer-login", DecisionID: expected}}}
+			})
+			readNames := func(live *runadmission.Development) {
+				p, e := live.Read(ctx, project, actor, "", permit)
+				if e != nil || !p.CanDevelop || !slices.Contains(p.Assignees, peer.Owner) {
+					t.Fatal(e)
+				}
+				p.Actors = live.PageActors(ctx, lookup, "Bearer viewer", actor, p)
+				encoded, e := json.Marshal(p)
+				if e != nil || len(p.Actors) != 1 || p.Actors[0].ID != peer.Owner || p.Actors[0].Username != "peer-login" ||
+					bytes.Contains(encoded, []byte("projectReadDecisionId")) || bytes.Contains(encoded, []byte(expected)) {
+					t.Fatal("unverified or leaked receipt", e)
+				}
+			}
+			live, e := runadmission.NewDevelopment(admission, directory, provider, provider)
+			if e != nil {
+				t.Fatal(e)
+			}
+			readNames(live)
+			viewer := another
+			viewer.DecisionID = "peer-visit"
+			if _, e := live.Read(ctx, project, viewer, "", asPeer); e != nil {
+				t.Fatal(e)
+			}
+			expected = viewer.DecisionID
+			readNames(live)
+			readNamesAfterRestart, e := runadmission.NewDevelopment(admission, directory, provider, provider)
+			if e != nil {
+				t.Fatal(e)
+			}
+			expected = "private-read"
+			readNames(readNamesAfterRestart)
+		})
 		peer.CanTest = true
-		qa, e := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{lead, peer}, provider, provider)
+		qa, e := runadmission.NewDevelopment(admission, []runadmission.TaskRoute{{DevelopmentRoute: lead}, {DevelopmentRoute: peer}}, provider, provider)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -5866,7 +5918,7 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			return grant, nil
 		}
 		withQA := func() *runadmission.Development {
-			u, e := runadmission.NewDevelopment(admission, []domain.DevelopmentRoute{lead, developer, peer}, provider, provider)
+			u, e := runadmission.NewDevelopment(admission, []runadmission.TaskRoute{{DevelopmentRoute: lead}, {DevelopmentRoute: developer}, {DevelopmentRoute: peer}}, provider, provider)
 			if e != nil {
 				t.Fatal(e)
 			}

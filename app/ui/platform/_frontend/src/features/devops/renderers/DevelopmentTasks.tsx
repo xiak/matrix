@@ -9,7 +9,7 @@ import type { TaskOrigin } from "./changeNavigation";
 import type { taskPage } from "./devOpsMenu";
 import { deliveryClient, type DeliveryRoutes, type TimingReference } from "../repositories/delivery";
 import type { ResourceChoice, WorkTarget } from "../repositories/provisioning";
-import { severities, type Severity, developmentTasks, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage, type WorkflowVerdict } from "../repositories/developmentTasks";
+import { severities, type Severity, developmentTasks, participantIds, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage, type WorkflowVerdict } from "../repositories/developmentTasks";
 import { requirementsClient, type RequirementSummary } from "../repositories/requirements";
 import { GitLabLink } from "./GitLabLink";
 import { TaskWorkflow, type Playback } from "./TaskWorkflow";
@@ -175,6 +175,7 @@ export default function DevelopmentTasks(props: Props) {
   const { search, matches, empty } = useDirectorySearch("task-search", t("search"), reset);
   const error = problem ?? result?.error;
   const page = error === "denied" || error === "changed" ? undefined : result?.data;
+  const names = useMemo(() => participantNames(t, page, page?.ownerId), [t, page]);
   const canDevelop = !fromRun && !salesClosed && page?.canDevelop;
   const task = id && page ? page.items[0] : undefined;
   useEffect(() => () => { write.current?.abort(); write.current = undefined; }, [api]);
@@ -282,7 +283,7 @@ export default function DevelopmentTasks(props: Props) {
   const scheduled = page?.plan.requirements.find(r => r.requirementId === link?.id);
   const stale = !!scheduled && !sameContent(link, scheduled.requirementVersion);
   const placement = stale ? undefined : page?.plan.iterations.find(i => i.id === scheduled?.iterationId);
-  const valid = !stale && title.trim() && [...title.trim()].length <= 120;
+  const valid = !stale && (!assignee || page?.assigneeIds.includes(assignee)) && title.trim() && [...title.trim()].length <= 120;
   const rows = page?.items.filter(row => (view !== "my-tasks" || row.ownerId === page.ownerId) && (!instances || row.state === "IN_REVIEW") && (!props.requirement ||
     row.requirementId === props.requirement.id && sameContent(props.requirement, row.requirementVersion))) ?? [];
   const defects = new Map<string, Task>();
@@ -304,7 +305,7 @@ export default function DevelopmentTasks(props: Props) {
   const summary = useWorkflowStates(api, page, scope, onExpired);
   const checking = !!scope && !summary;
   const current = filtered.filter(row => matchesOwner(row) && (!filter || page && filter === (plannedIteration(page, row)?.id ?? "backlog")) &&
-    matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, row.sourceBranch, row.requirementId ?? "", row.requirementTitle ?? "", row.workflowId, summary?.data?.get(row.id)?.instanceId ?? "",
+    matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, names.get(row.ownerId)?.label ?? "", row.sourceBranch, row.requirementId ?? "", row.requirementTitle ?? "", row.workflowId, summary?.data?.get(row.id)?.instanceId ?? "",
       row.mergeRequest ? "!" + row.mergeRequest : ""));
   const selected = overview && condition !== "all" ? current.filter(row =>
     !checking && category(row, summary?.data) === condition) : current;
@@ -370,9 +371,8 @@ export default function DevelopmentTasks(props: Props) {
     {page && !selection && iterations && <IterationSchedule page={page} rows={rows} filter={filter} states={states}
       select={value => { filterBy(value); reset(); }} />}
     {page && !selection && !testing && !iterations && (progress || page.plan.iterations.length > 0) && <div className={styles.inline}>
-      {progress && <div className={styles.filter}><Select name="owner-filter" aria-label={t("owner")} value={owner}
-        options={[{ value: "", label: desk("allOwners") }, ...assigned.map(value => ({ value, label: value }))]}
-        onValueChange={value => { selectOwner(value); reset(); }} /></div>}
+      {progress && <div className={styles.filter}><PeopleSelect name="owner-filter" value={owner} names={names} ids={assigned} all={desk("allOwners")}
+        select={value => { selectOwner(value); reset(); }} /></div>}
       {page.plan.iterations.length > 0 && <div className={styles.filter}>
         <Select name="iteration-filter" aria-label={t("iteration")} value={filter}
           options={[{ value: "", label: t("anyIteration") }, { value: "backlog", label: t("backlog") },
@@ -404,7 +404,7 @@ export default function DevelopmentTasks(props: Props) {
           {row.requirementId ? requirementLink(row) : "—"}
           <span className={styles.iteration}>{page && plannedIteration(page, row)?.title || t("backlog")}</span>
         </td>
-        <td {...columns.cell("assignee")}><Participant id={row.ownerId} viewer={page?.ownerId} label={t("owner")} /></td>
+        <td {...columns.cell("assignee")}><Participant id={row.ownerId} names={names} label={t("owner")} /></td>
         <td {...columns.cell("mr")}>{row.mergeRequest ? <span className={styles.verdict}>
           <GitLabLink site={page?.gitLab} binding={row.bindingId} target={{ kind: "mr", iid: row.mergeRequest }}>!{row.mergeRequest}</GitLabLink>
           <Verdict value={states?.get(row.id)} unknown={!!summary && !row.merge && !states?.has(row.id)}
@@ -433,9 +433,8 @@ export default function DevelopmentTasks(props: Props) {
           disabled={busy} placeholder={t("placeholder")} onChange={e => name(e.currentTarget.value)} /></FormField>
         {!props.requirement && <RequirementChoice {...props} busy={busy} value={link} pick={associate} />}
         {link && <span role="status">{stale ? t("stale") : placement?.title ?? t("backlog")}</span>}
-        <FormField label={t("owner")}><Select name="task-owner" value={assignee || page.ownerId}
-          disabled={busy || page.assigneeIds.length === 1} options={page.assigneeIds.map(id => ({ value: id, label: id }))}
-          onValueChange={assign} /></FormField>
+        <FormField label={t("owner")}><PeopleSelect name="task-owner" value={assignee || page.ownerId}
+          disabled={busy || page.assigneeIds.length === 1} ids={page.assigneeIds} names={names} select={assign} /></FormField>
         <Context page={page} />
       </form>}
       {task && page && <TaskDetails key={task.id} playback={{ cursor, play }} page={page} task={task} linked={requirementLink(task)}
@@ -578,10 +577,50 @@ export function Verdict({ value, unknown, inspect }: { value?: WorkflowVerdict; 
   </>;
 }
 
-export function Participant({ id, viewer, label }: { id: string; viewer?: string; label: string }) {
+type Person = { label: string; description?: string };
+type Names = ReadonlyMap<string, Person>;
+
+export function participantNames(t: ReturnType<typeof useTranslations<"DevelopmentTasks">>,
+  view: Parameters<typeof participantIds>[0] | undefined, viewer?: string) {
+  const names = new Map<string, Person>();
+  if (!view) return names;
+  const ids = participantIds(view);
+  const verified = new Map(view.actors?.map(person => [person.id, person.username]));
+  const grouped = new Map<string, string[]>();
+  for (const id of ids) {
+    const username = verified.get(id);
+    if (id === viewer) names.set(id, { label: username ? t("myAccount", { name: username }) : t("me") });
+    else if (username) names.set(id, { label: username });
+    else if (/^principal-[a-f0-9]{32}$/.test(id)) {
+      const tail = id.slice(-8);
+      if (!grouped.has(tail)) grouped.set(tail, []);
+      grouped.get(tail)!.push(id);
+    } else names.set(id, { label: id });
+  }
+  // Keep even a long shared suffix distinguishable in a narrow picker.
+  for (const [tail, group] of grouped) {
+    group.sort().forEach((id, i) => names.set(id, {
+      label: t("member", { id: group.length === 1 ? tail : (i + 1) + "·…" + tail.slice(-5) }), description: id
+    }));
+  }
+  return names;
+}
+
+export function Participant({ id, names, label }: { id: string; names: Names; label: string }) {
+  return <UserReference wrap label={label} userId={id} username={names.get(id)?.label ?? id} />;
+}
+
+function PeopleSelect({ name, ids, names, value, all, disabled, select }: {
+  name: string; ids: string[]; names: Names; value: string; all?: string; disabled?: boolean; select(value: string): void;
+}) {
   const t = useTranslations("DevelopmentTasks");
-  if (id !== viewer && !/^principal-[a-f0-9]{32}$/.test(id)) return <bdi>{id}</bdi>;
-  return <UserReference label={label} userId={id} username={id === viewer ? t("me") : t("member", { id: id.slice(-8) })} />;
+  const c = useTranslations("Collection");
+  const options = ids.map(id => ({ value: id, ...(names.get(id) ?? { label: id }) }));
+  if (all) options.unshift({ value: "", label: all, description: undefined });
+  return <Select name={name} value={value} options={options} disabled={disabled}
+    aria-label={all ? t("owner") : undefined} onValueChange={select}
+    filter={ids.length > 5 ? { label: t("findMember"), name: name + "-search",
+      clear: c("clearSearch"), empty: c("noMatchingItems") } : undefined} />;
 }
 
 function Context({ page }: { page: TaskPage }) {
@@ -662,6 +701,7 @@ export function TaskDetails({ task, page, children, onRun, inspect, linked, play
   const issue = useTranslations("CheckIssue");
   const desk = useTranslations("ProjectWorkspace");
   const t = useTranslations("DevelopmentTasks");
+  const names = participantNames(t, page, page.ownerId);
   const trace = task.workflowTrace;
   const cursor = trace && playback?.cursor;
   const replay = trace && cursor && cursor.instance === trace.start.id && trace.graph.nodes.some(n => n.id === cursor.node) &&
@@ -669,8 +709,8 @@ export function TaskDetails({ task, page, children, onRun, inspect, linked, play
   const runs = !replay ? task.runs : replay.through === undefined ? task.runs?.filter(run => run.nodeId === replay.node) : undefined;
   return <div data-task-detail={task.id} className={styles.detail}>
     <div className={styles.inline}><Badge status={tone(task.merge ? "MERGED" : task.state)}>{t(task.merge ? "MERGED" : task.state)}</Badge>
-      <span className={styles.person}>{t("owner")}<Participant label={t("owner")} viewer={page.ownerId} id={task.ownerId} /></span>
-      {task.assignedBy && <span className={styles.person}>{t("assignedBy")}<Participant label={t("assignedBy")} viewer={page.ownerId} id={task.assignedBy} /></span>}
+      <span className={styles.person}>{t("owner")}<Participant label={t("owner")} names={names} id={task.ownerId} /></span>
+      {task.assignedBy && <span className={styles.person}>{t("assignedBy")}<Participant label={t("assignedBy")} names={names} id={task.assignedBy} /></span>}
       <span>{plannedIteration(page, task)?.title ?? t("backlog")}</span>
       <Table.Identifier value={task.id} />
       {task.requirementId && <span>{t("requirement")} · {linked ?? <RequirementLink task={task} />}</span>}
@@ -819,6 +859,7 @@ function DefectDetails({ page, task, busy, closed, change, visit }: {
   change(cmd: TaskCommand): void; visit?(id: string): void;
 }) {
   const t = useTranslations("TaskTesting");
+  const names = participantNames(useTranslations("DevelopmentTasks"), page, page.ownerId);
   const { defect, repair, merge, tests, requirementId, requirementVersion } = task;
   const [name, edit] = useState(() => repair ? task.title :
     [...(t("prefix") + " · " + task.title)].slice(0, 120).join("").trim());
@@ -843,9 +884,9 @@ function DefectDetails({ page, task, busy, closed, change, visit }: {
       <div className={styles.inline}>
         <span>{t("repairFrom")} · MR !{repair.failedMR}</span>
         <Table.Identifier value={repair.failedCommit} />
-        <span>{t("reported", { name: repair.reporterId })}</span>
+        <span>{t("reported", { name: names.get(repair.reporterId)?.label ?? repair.reporterId })}</span>
       </div>
-      {failure?.severity ? <details><summary>{t("reported", { name: repair.reporterId })}</summary>
+      {failure?.severity ? <details><summary>{t("reported", { name: names.get(repair.reporterId)?.label ?? repair.reporterId })}</summary>
         <div className={styles.note}>{repair.note}</div></details> : <div className={styles.note}>{repair.note}</div>}
     </>}
     {defect.status === "CLOSED" && <small>{t("resolved")}</small>}
@@ -862,8 +903,8 @@ function DefectDetails({ page, task, busy, closed, change, visit }: {
         <div className={styles.dates}>
           <FormField label={t("fixTitle")}><Input name="repair-title" value={name} required maxLength={120}
             disabled={busy} onChange={e => edit(e.currentTarget.value)} /></FormField>
-          <FormField label={t("fixOwner")}><Select name="repair-owner" value={owner}
-            disabled={busy || people.length === 1} options={people.map(id => ({ value: id, label: id }))} onValueChange={assign} /></FormField>
+          <FormField label={t("fixOwner")}><PeopleSelect name="repair-owner" value={owner}
+            disabled={busy || people.length === 1} ids={people} names={names} select={assign} /></FormField>
         </div>
         <div><Button type="submit" data-action="create-repair" loading={busy} disabled={busy || !valid}>{t("createFix")}</Button></div>
       </form>)}
@@ -877,27 +918,28 @@ function TestReview({ page, task, busy, closed, change }: {
   const [note, edit] = useState("");
   const [report, file] = useState(false);
   const [severity, level] = useState<Severity>("MAJOR");
+  const names = participantNames(useTranslations("DevelopmentTasks"), page, page.ownerId);
   const [reviewer, assign] = useState(page.reviewerIds?.[0] ?? "");
   const { tests, testStatus: status, requirementId, requirementVersion, merge } = task;
   if (!tests || !status || !merge || !requirementId || !requirementVersion) return null;
   const request = page.canRequestTest && !page.testing && task.ownerId === page.ownerId && (status === "AVAILABLE" || status === "RETURNED");
   const decide = page.testing && status === "PENDING" && page.ownerId === task.testReviewerId;
   const allowed = !closed && (request || decide);
-  const valid = !busy && validTestNote(note.trim()) && (decide || reviewer !== "");
+  const valid = !busy && validTestNote(note.trim()) && (decide || page.reviewerIds?.includes(reviewer));
   function send(action: TestCommand["action"]) {
     if (!valid || !requirementId || !requirementVersion || !merge || !tests) return;
     change({ action, ...(action === "RETURN" && report ? { severity } : {}), id: task.id, requirementId, requirementVersion, mergeCommit: merge.mergeCommit,
       expectedVersion: tests.events.length, reviewerId: decide ? page.ownerId : reviewer, note: note.trim() });
   }
   const history = tests.events.map(e => <li key={e.expectedVersion} data-test-event={e.action}>
-    <div className={styles.inline}><strong>{t(e.severity ? "file" : e.action)}</strong><bdi>{e.actorId}</bdi>
-      {e.action === "REQUEST" && <><ArrowRight aria-hidden /><bdi>{e.reviewerId}</bdi></>}
+    <div className={styles.inline}><strong>{t(e.severity ? "file" : e.action)}</strong><Participant id={e.actorId} label={t(e.action)} names={names} />
+      {e.action === "REQUEST" && <><ArrowRight aria-hidden /><Participant id={e.reviewerId} label={t("reviewer")} names={names} /></>}
       <UtcTimestamp value={e.recordedAt} precision="minute" /></div>
     {!e.severity && <div className={styles.note}>{e.note}</div>}
   </li>);
   return <section className={styles.block} data-task-testing={status} aria-label={t("heading")}>
     <div className={styles.inline}><h3>{t("heading")}</h3><TestBadge status={status} />
-      {task.testReviewerId && <span>{t("assigned", { reviewer: task.testReviewerId })}</span>}</div>
+      {task.testReviewerId && <span>{t("assigned", { reviewer: names.get(task.testReviewerId)?.label ?? task.testReviewerId })}</span>}</div>
     <div className={styles.inline}>{task.mergeRequest && <span>MR !{task.mergeRequest}</span>}
       <span>{t("candidate")}</span><Table.Identifier value={merge.mergeCommit} /></div>
     <div className={styles.note}><strong>{t("criteria")}</strong>{tests.criteria}</div>
@@ -907,8 +949,8 @@ function TestReview({ page, task, busy, closed, change }: {
     {allowed && (tests.events.length >= 64 ? <span role="status">{t("limit")}</span> :
       request && !page.reviewerIds?.length ? <span role="status">{t("noReviewer")}</span> :
       <div className={styles.fields}>
-        {request && <FormField label={t("reviewer")}><Select name="test-reviewer" value={reviewer}
-          disabled={busy} options={(page.reviewerIds ?? []).map(id => ({ value: id, label: id }))} onValueChange={assign} /></FormField>}
+        {request && <FormField label={t("reviewer")}><PeopleSelect name="test-reviewer" value={reviewer}
+          disabled={busy} ids={page.reviewerIds ?? []} names={names} select={assign} /></FormField>}
         {decide && <Checkbox checked={report} disabled={busy} name="report-defect"
           onChange={e => file(e.currentTarget.checked)}><span>{t("codeChange")}</span></Checkbox>}
         {report && <FormField label={t("severity")}><Select name="defect-severity" value={severity} disabled={busy}

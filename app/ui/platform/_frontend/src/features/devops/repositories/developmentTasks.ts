@@ -82,13 +82,16 @@ export type Task = RequirementLink & {
 export type TaskCommand = { action: "CREATE"; title: string; assigneeId?: string; expectedPlanVersion?: number;
   fixFor?: string; returnVersion?: number; failedCommit?: string } & RequirementLink |
   { action: "START"; id: string; expectedVersion: 1 } | { action: "SUBMIT"; id: string; expectedVersion: 3 };
+type TaskActor = { id: string; username: string };
 export type TaskPage = {
+  actors?: TaskActor[];
   gitLab?: import("./repositoryBindings").GitLabWeb;
   testing?: true; reviewerIds?: string[];
   scope: { tenantId: string }; projectId: string; ownerId: string; repositoryPath: string; targetBranch: string;
   workflowName: string; plan: Plan; canPlan: boolean; canDevelop: boolean; canRequestTest: boolean; assigneeIds: string[]; items: Task[];
 };
 type WorkPreview = {
+  actors?: TaskActor[];
   gitLab?: TaskPage["gitLab"];
   canPlan: boolean; todo: number; developing: number; inReview: number; merged: number; passed: number; items: Task[];
 };
@@ -101,6 +104,42 @@ const sha = (s?: string) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s) &&
 const text = (s: string) => typeof s === "string" && !!s && s === s.trim() && !/[\p{Cc}]/u.test(s);
 const identifier = (s: string) => text(s) && pipelineID.test(s);
 const positive = (n?: number) => Number.isSafeInteger(n) && (n ?? 0) > 0;
+
+// Resolve display names only for identities independently present on this read.
+// In particular an overview has no assignee picker or test history.
+export function participantIds(view: TaskPage | WorkPreview) {
+  const ids = new Set<string>();
+  for (const item of view.items) {
+    ids.add(item.ownerId);
+    if (!("assigneeIds" in view)) continue;
+    if (item.assignedBy) ids.add(item.assignedBy);
+    if (item.testReviewerId) ids.add(item.testReviewerId);
+    if (item.repair) ids.add(item.repair.reporterId);
+    for (const event of item.tests?.events ?? []) {
+      ids.add(event.actorId);
+      ids.add(event.reviewerId);
+    }
+  }
+  if ("assigneeIds" in view) {
+    if (view.canDevelop) for (const id of view.assigneeIds) ids.add(id);
+    if (view.canRequestTest) for (const id of view.reviewerIds ?? []) ids.add(id);
+  }
+  return ids;
+}
+
+function checkActors(view: TaskPage | WorkPreview) {
+  const actors = view.actors;
+  if (actors === undefined) return;
+  const allowed = participantIds(view);
+  const seen = new Set<string>();
+  // Optional identity evidence must never break the underlying authorized task.
+  if (!Array.isArray(actors) || actors.length > 256 || actors.some(actor => {
+    if (!actor || !allowed.delete(actor.id) || typeof actor.username !== "string" ||
+      !/^[a-z][a-z0-9._-]{2,63}$/.test(actor.username) || seen.has(actor.username)) return true;
+    seen.add(actor.username);
+    return false;
+  })) delete view.actors;
+}
 
 export function plannedIteration(page: TaskPage, link?: RequirementLink) {
   const item = page.plan.requirements.find(r => r.requirementId === link?.requirementId && r.requirementVersion === link.requirementVersion);
@@ -358,6 +397,9 @@ export function developmentTasks(tenant: string, project: string, owner: string 
       }
       if (work.gitLab && (!first || work.gitLab.repositoryBindingId !== first.bindingId ||
         work.gitLab.bindingDigest !== first.bindingDigest || work.gitLab.repositoryPath !== first.repositoryPath)) delete work.gitLab;
+      // Ignore data shaped like picker grants on the owner-only preview.
+      if ("assigneeIds" in work || "reviewerIds" in work) invalid();
+      checkActors(work);
       return body;
     },
     async workflowStates(signal: AbortSignal, page: Pick<TaskPage, "scope" | "projectId" | "ownerId" | "testing" | "items">, ids: string[]) {
@@ -419,6 +461,8 @@ export function developmentTasks(tenant: string, project: string, owner: string 
           !Array.isArray(ids) || ids.length > 255 || new Set(ids).size !== ids.length ||
           ids.some(v => !text(v) || [...v].length > 128 || v === row.ownerId || v === row.assignedBy || row.repair && v !== row.repair.reporterId)) invalid();
       }
+      if (!body.canRequestTest) delete body.reviewerIds;
+      checkActors(body);
       return body;
     },
     async test(signal: AbortSignal, cmd: TestCommand, key: string, actorId: string) {

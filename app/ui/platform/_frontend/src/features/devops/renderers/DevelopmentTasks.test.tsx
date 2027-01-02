@@ -141,7 +141,7 @@ function deskPage(detail: unknown, checks: unknown[] = [verdict]) {
     if (path.endsWith("/workspace")) return Response.json({ scope: page.scope, projectId: "shop", viewerId: "user", actions: [projectActions.RequirementRead] });
     if (path.endsWith("/requirements")) return Response.json({ scope: page.scope, projectId: "shop", items: [] });
     if (path.endsWith("?view=overview")) return allowed ? Response.json({ ...overviewOwner,
-      work: { ...recent, gitLab: site, canPlan: true, todo: 1, items: [todo, mr] } }) : new Response(null, { status: 403 });
+      work: { ...recent, gitLab: site, canPlan: true, todo: 1, items: [todo, mr], actors: [{ id: "peer", username: "peer.name" }] } }) : new Response(null, { status: 403 });
     if (path.endsWith("?checks=" + id)) return Response.json({ ...overviewOwner, items: checks });
     if (path.endsWith("?id=" + id)) return Response.json({ ...page, items: [detail] });
     throw new Error(path);
@@ -155,6 +155,7 @@ it("prioritizes an interrupted check, opens its exact node and reauthorizes on r
   const { read, revoke } = deskPage(failedRun);
   await screen.findByText(mr.title);
   expect(document.querySelector("[data-work-task]")?.getAttribute("data-work-task")).toBe(id);
+  expect(screen.getByText("peer.name")).toBeTruthy();
   expect(document.querySelector("[data-count=merged] dd")?.textContent).toBe("3");
   expect(document.querySelector("[data-count=passed] dd")?.textContent).toBe("2");
   expect(document.querySelector("[data-overview=project-progress]")).toBeTruthy();
@@ -564,6 +565,103 @@ it("finds tasks created before the delivery links and both reviews without inclu
   expect(screen.queryByText(older.title)).toBeNull();
 });
 
+it("filters assignees by login and sends only the selected principal ID", async () => {
+  const peer = "principal-" + "a".repeat(32);
+  const ids = ["user", peer, "other", "four", "five", "six"];
+  const actors = [{ id: "user", username: "lead.su" }, { id: peer, username: "kai.zhou" }];
+  const commands: unknown[] = [];
+  const read = vi.fn(async (path: string, init: RequestInit) => {
+    expect(path).not.toContain("/users");
+    if (path.endsWith("/requirements")) return Response.json({ ...page, items: [] });
+    if (init.method === "POST") {
+      commands.push(JSON.parse(String(init.body)));
+      return Response.json({ ...draft, ownerId: peer, assignedBy: "user" });
+    }
+    return Response.json({ ...page, canPlan: true, assigneeIds: ids, actors,
+      items: commands.length ? [{ ...draft, ownerId: peer, assignedBy: "user" }] : [] });
+  });
+  vi.stubGlobal("fetch", read);
+  render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
+  await press("create-task");
+  const title = await screen.findByRole("textbox");
+  fireEvent.change(title, { target: { value: draft.title } });
+  const owner = screen.getByRole("combobox", { name: /负责人/ });
+  expect(owner?.textContent).toContain("lead.su");
+  fireEvent.click(owner!);
+  const query = await waitFor(() => {
+    const el = document.querySelector("input[name=task-owner-search]");
+    expect(el).toBeTruthy();
+    return el!;
+  });
+  const before = read.mock.calls.length;
+  fireEvent.change(query, { target: { value: "KAI.ZH" } });
+  expect(document.querySelectorAll('[role=option]')).toHaveLength(1);
+  expect(document.querySelector('[role=option]')?.getAttribute("data-value")).toBe(peer);
+  expect(document.querySelector('[role=option]')?.textContent).toBe("kai.zhou");
+  fireEvent.change(query, { target: { value: peer } });
+  fireEvent.click(document.querySelector('[role=option]')!);
+  expect(owner?.textContent).toBe("kai.zhou");
+  expect(read.mock.calls).toHaveLength(before);
+  fireEvent.submit(title.closest("form")!);
+  await waitFor(() => expect(commands).toEqual([{ action: "CREATE", title: draft.title, assigneeId: peer }]));
+  expect(await screen.findByText("kai.zhou")).toBeTruthy();
+});
+
+it("refreshes actor labels separately from assignments, and removes them on revocation", async () => {
+  const peer = "principal-" + "b".repeat(32);
+  let login = "shao.zhou";
+  const assisted = { ...draft, ownerId: peer, assignedBy: "user" };
+  vi.stubGlobal("fetch", async () => login === "revoked" ? new Response(null, { status: 403 }) :
+    Response.json({ ...page, canPlan: true, assigneeIds: ["user", peer], items: [assisted],
+      actors: login ? [{ id: peer, username: login }] : undefined }));
+  render(<LocaleProvider><DevelopmentTasks {...props} view="project-progress" /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(login, { selector: "bdi" }));
+  await waitFor(() => expect(screen.getByRole("dialog").textContent).toContain(peer));
+  expect(document.querySelector("[data-task-detail]")).toBeNull();
+  login = "ling.wu";
+  await press("refresh-tasks");
+  await screen.findByText(login, { selector: "bdi" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText("shao.zhou")).toBeNull();
+  expect(document.querySelector('select[name=owner-filter]')?.textContent).toContain(login);
+  login = "";
+  await press("refresh-tasks");
+  await waitFor(() => expect(document.querySelector("[data-development-task]")?.textContent).toContain("bbbbbbbb"));
+  expect(screen.queryByText("ling.wu")).toBeNull();
+  login = "revoked";
+  await press("refresh-tasks");
+  await screen.findByRole("alert");
+  expect(document.querySelector("[data-development-task]")).toBeNull();
+});
+
+it("distinguishes unverified members sharing 31 trailing characters without inventing a login", async () => {
+  const members = ["a", "b"].map(letter => "principal-" + letter + "e".repeat(31));
+  vi.stubGlobal("fetch", async (path: string) => Response.json(path.endsWith("/requirements") ? { ...page, items: [] } :
+    { ...page, canPlan: true, assigneeIds: ["user", ...members], items: [] }));
+  render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
+  await press("create-task");
+  await screen.findByRole("textbox");
+  fireEvent.click(screen.getByRole("combobox", { name: /负责人/ }));
+  const labels = (await screen.findAllByRole("option")).filter(o => members.includes(o.dataset.value!))
+    .map(o => o.querySelector("span")?.firstChild?.textContent);
+  expect(new Set(labels).size).toBe(2);
+  expect(labels.every(l => l && l.length < 20)).toBe(true);
+});
+
+it.each([
+  [{ id: "user", username: "valid" }, { id: "other", username: "injected" }],
+  [{ id: "user", username: "first" }, { id: "user", username: "second" }],
+  [{ id: "user", username: "user@external.example" }], [{ id: "user", username: 100 }], [null], "forged"
+].map(actors => ({ actors })))("drops invalid optional display evidence without losing the task %#", async ({ actors }) => {
+  vi.stubGlobal("fetch", async () => Response.json({ ...page, items: [draft], actors, work: { ...recent, actors } }));
+  const api = developmentTasks("tenant", "shop", "user", "test", installedRoutes);
+  const signal = new AbortController().signal;
+  const read = await api.read(signal);
+  expect(read.actors).toBeUndefined();
+  expect(read.items[0]?.ownerId).toBe("user");
+  expect((await api.overview(signal)).work?.actors).toBeUndefined();
+});
+
 it("keeps an assignee's task in the same directory and prevents the planner starting their branch", async () => {
   const assisted = { ...draft, ...linked, ownerId: "member", assignedBy: "user" };
   vi.stubGlobal("fetch", async () => Response.json({ ...page, plan: scheduled, canPlan: true,
@@ -670,13 +768,15 @@ it("requests QA from the merged task and follows the same immutable merge after 
       return Response.json({ ...page, event: sent });
     }
     return Response.json({ ...page, ...(url.includes("?id=") ? keys.length ?
-      { items: [reviewTask] } : { reviewerIds: ["qa"], items: [merged] } :
+      { items: [reviewTask], actors: [{ id: "qa", username: "qa.chen" }] } :
+      { reviewerIds: ["qa"], items: [merged], actors: [{ id: "qa", username: "qa.chen" }] } :
       { items: [{ ...mr, ...linked, ...available, merge: merged.merge }] }) });
   });
   render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
   fireEvent.click(await screen.findByText(draft.title));
   const note = await screen.findByRole("textbox");
   expect(button("request-testing")?.disabled).toBe(true);
+  expect(document.querySelector("select[name=test-reviewer]")?.textContent).toBe("qa.chen");
   fireEvent.change(note, { target: { value: request.note } });
   await press("request-testing");
   await screen.findByRole("alert");
@@ -684,6 +784,7 @@ it("requests QA from the merged task and follows the same immutable merge after 
   await waitFor(() => expect(document.querySelector('[data-task-testing="PENDING"]')).toBeTruthy());
   expect(keys[0]).toBeTruthy();
   expect(keys).toEqual([keys[0], keys[0]]);
+  expect(document.querySelector("[data-test-event=REQUEST]")?.textContent).toContain("qa.chen");
   expect(button("pass-testing")).toBeNull();
 });
 

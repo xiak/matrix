@@ -297,7 +297,7 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		var routes []domain.DevelopmentRoute
+		var routes []runadmission.TaskRoute
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if !json.Valid(data) || decoder.Decode(&routes) != nil {

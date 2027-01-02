@@ -2,15 +2,135 @@ package runadmission
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	auditv1 "github.com/xiak/matrix/api/audit/v1"
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
+	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 )
+
+type taskActorLookup func(iam.ResolveProjectActorsRequest) (iam.ProjectActors, error)
+
+func (f taskActorLookup) ResolveProjectActors(ctx context.Context, credential string, q iam.ResolveProjectActorsRequest) (iam.ProjectActors, error) {
+	deadline, ok := ctx.Deadline()
+	if credential != "Bearer viewer" || !ok || time.Until(deadline) > 500*time.Millisecond {
+		return iam.ProjectActors{}, errors.New("expected a time-bounded viewer query")
+	}
+	return f(q)
+}
+
+func TestTaskNamesFollowAuthorizedRowsCandidatesAndExactIAMDecisions(t *testing.T) {
+	a := port.Authorization{TenantID: "tenant", Subject: devopsv1.SubjectRef{Kind: devopsv1.SubjectUser, ID: "viewer"},
+		Action: iam.ActionDevOpsProjectRead, Resource: iam.ResourceReference{Kind: iam.ResourceDevOpsProject, ID: "shop"},
+		DecisionID: "viewer-read", RequestID: "request", CorrelationID: "trace"}
+	s := &Development{receipts: map[taskMember]string{
+		{"outside", "shop", "worker"}: "foreign", {"tenant", "other", "worker"}: "other-project",
+	}}
+	for _, id := range []string{"worker", "viewer", "qa", "candidate", "previous", "outside-list", "unrelated"} {
+		s.receipts[taskMember{"tenant", "shop", id}] = id + "-read"
+	}
+	row := DevelopmentView{DevelopmentTask: domain.DevelopmentTask{DevelopmentRoute: domain.DevelopmentRoute{Tenant: "tenant", Project: "shop", Owner: "worker"}, AssignedBy: "viewer"},
+		TestReviewer: "qa", Tests: &domain.TaskVerification{Events: []domain.TaskTestEvent{{TaskTestCommand: domain.TaskTestCommand{Reviewer: "previous"}, Actor: "worker"}}}}
+	page := DevelopmentPage{Scope: devopsv1.ResourceScope{TenantID: "tenant"}, Project: "shop", Owner: "viewer", CanDevelop: true, Assignees: []string{"viewer", "worker", "candidate", "missing"}, Items: []DevelopmentView{row}}
+	var requests [][]string
+	lookup := taskActorLookup(func(q iam.ResolveProjectActorsRequest) (iam.ProjectActors, error) {
+		if iam.ValidateResolveProjectActorsRequest(q) != nil || q.ProjectID != "shop" || q.ViewerDecisionID != a.DecisionID {
+			t.Fatalf("scope drift: %+v", q)
+		}
+		requests = append(requests, q.DecisionIDs)
+		result := iam.ProjectActors{TenantID: "tenant", ProjectID: "shop", ViewerDecisionID: a.DecisionID, Actors: []iam.ProjectActor{}}
+		for _, decision := range q.DecisionIDs {
+			id := strings.TrimSuffix(decision, "-read")
+			result.Actors = append(result.Actors, iam.ProjectActor{ID: id, Username: "name-" + id, DecisionID: decision})
+		}
+		slices.Reverse(result.Actors)
+		return result, nil
+	})
+	read := func() []port.ProjectActor { return s.PageActors(t.Context(), lookup, "Bearer viewer", a, page) }
+	actors := read()
+	if len(requests) != 2 || len(actors) != 5 || !slices.Equal(requests[0], []string{"worker-read", "viewer-read", "qa-read", "previous-read"}) || !slices.Equal(requests[1], []string{"candidate-read"}) ||
+		actors[0] != (port.ProjectActor{ID: "worker", Username: "name-worker"}) {
+		t.Fatal(requests, actors)
+	}
+	page.Actors = actors
+	raw, _ := json.Marshal(page)
+	if strings.Contains(string(raw), "-read") || strings.Contains(string(raw), "Bearer viewer") {
+		t.Fatal("private receipt escaped")
+	}
+	requests = nil
+	work := TaskOverview{Scope: page.Scope, Owner: page.Owner, Project: page.Project, Work: summarizeWork(page)}
+	if got := s.WorkActors(t.Context(), lookup, "Bearer viewer", a, work); len(got) != 1 || got[0] != actors[0] || len(requests) != 1 || !slices.Equal(requests[0], []string{"worker-read"}) {
+		t.Fatal(requests, got)
+	}
+	page.CanDevelop = false
+	if len(read()) != 4 {
+		t.Fatal("unused picker leaked after revocation")
+	}
+	page.Items = nil
+	page.Reviewers = []string{"qa", "candidate"}
+	if len(read()) != 0 {
+		t.Fatal("reviewer picker leaked without permission to request a test")
+	}
+	page.CanRequestTest = true
+	if got := read(); len(got) != 2 || got[0].ID != "qa" {
+		t.Fatal(got)
+	}
+	requests = nil
+	page.Reviewers = nil
+	if len(read()) != 0 {
+		t.Fatal("empty view")
+	}
+	page.CanDevelop = true
+	page.Owner = "other"
+	if len(read()) != 0 {
+		t.Fatal("wrong viewer")
+	}
+	page.Owner = "viewer"
+	page.Project = "other"
+	if len(read()) != 0 {
+		t.Fatal("wrong project")
+	}
+	page.Project = "shop"
+	page.Scope.TenantID = "outside"
+	if len(read()) != 0 || len(requests) != 0 {
+		t.Fatal(requests)
+	}
+	page.Scope.TenantID = "tenant"
+	page.Assignees = []string{"worker"}
+	for _, kind := range []string{"substitution", "drift", "late", "no-login", "duplicate", "renamed"} {
+		lookup = func(q iam.ResolveProjectActorsRequest) (iam.ProjectActors, error) {
+			result := iam.ProjectActors{TenantID: "tenant", ProjectID: "shop", ViewerDecisionID: a.DecisionID, Actors: []iam.ProjectActor{{ID: "worker", Username: "renamed", DecisionID: "worker-read"}}}
+			switch kind {
+			case "substitution":
+				result.Actors[0].ID = "viewer"
+			case "drift":
+				result.ProjectID = "another"
+			case "late":
+				return result, context.DeadlineExceeded
+			case "no-login":
+				result.Actors[0].Username = ""
+			case "duplicate":
+				result.Actors = append(result.Actors, result.Actors[0])
+			}
+			return result, nil
+		}
+		got := read()
+		if kind == "renamed" {
+			if len(got) != 1 || got[0].Username != "renamed" {
+				t.Fatal(got)
+			}
+		} else if len(got) != 0 {
+			t.Fatal(kind, got)
+		}
+	}
+}
 
 func TestProjectOverviewCountsAllVisibleWorkButBoundsTheOpenPreview(t *testing.T) {
 	page := DevelopmentPage{CanPlan: true}

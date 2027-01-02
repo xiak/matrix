@@ -9,7 +9,7 @@ import { projectActions, projectWorkspace, setupClient, type ResourceChoice } fr
 import { repositoryBindingsClient } from "../repositories/repositoryBindings";
 import { registrationClient } from "../repositories/registration";
 import { developmentTasks, type Task } from "../repositories/developmentTasks";
-import DevelopmentTasks, { Participant, Verdict, type DeskTask } from "./DevelopmentTasks";
+import DevelopmentTasks, { Participant, participantNames, Verdict, type DeskTask } from "./DevelopmentTasks";
 import { GitLabLink } from "./GitLabLink";
 import { requirementsClient } from "../repositories/requirements";
 import type { ProjectPage, Destination } from "./devOpsMenu";
@@ -128,6 +128,7 @@ function ProjectWork({ routes, tenant, project, credential, subjectId, revision,
   return <Read result={result}>{({ work, pendingTests, states, rows }) => {
     if (!work) return null;
     const queue = review && pendingTests !== undefined;
+    const names = participantNames(task, work, subjectId);
     const target = work.canPlan ? "project-progress" : "my-tasks";
     const title = t(work.canPlan ? "assignedWork" : "ownedWork");
     const active = work.todo + work.developing + work.inReview;
@@ -159,7 +160,7 @@ function ProjectWork({ routes, tenant, project, credential, subjectId, revision,
                 }} onClick={visit}>{row.title}</Table.PrimaryAction>
                 {row.requirementTitle && <span className={styles.parent}>{row.requirementTitle}</span>}
               </td>
-              <td {...columns.cell("owner")}><Participant id={row.ownerId} label={task("owner")} viewer={subjectId} /></td>
+              <td {...columns.cell("owner")}><Participant id={row.ownerId} label={task("owner")} names={names} /></td>
               <td {...columns.cell("mr")}>{row.mergeRequest ? <span className={styles.review}>
                 <GitLabLink site={work.gitLab} binding={row.bindingId} target={{ kind: "mr", iid: row.mergeRequest }}>!{row.mergeRequest}</GitLabLink>
                 <Verdict value={value} unknown={!value} inspect={(node, instance) => select({ row, node, instance })} />

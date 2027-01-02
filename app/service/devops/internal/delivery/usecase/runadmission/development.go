@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -45,26 +46,43 @@ type DevelopmentGit interface {
 	Prepare(context.Context, devops.SourceConnection, domain.DevelopmentTask) (string, string, error)
 	Apply(context.Context, devops.SourceConnection, domain.DevelopmentTask) (string, uint64, error)
 }
+
+// TaskRoute is private operator input. A project read receipt can identify a
+// member before their first visit to this replica. It is never task content.
+type TaskRoute struct {
+	domain.DevelopmentRoute
+	ProjectReadDecisionID string `json:"projectReadDecisionId,omitempty"`
+}
+
+type taskMember struct {
+	tenant  devops.TenantID
+	project devops.ResourceID
+	owner   string
+}
+
 type Development struct {
+	mu        sync.RWMutex
+	receipts  map[taskMember]string
 	admission *Usecase
 	routes    []domain.DevelopmentRoute
 	git       DevelopmentGit
 	reader    MergeRequestReader
 }
 
-func NewDevelopment(u *Usecase, routes []domain.DevelopmentRoute, git DevelopmentGit, reader MergeRequestReader) (*Development, error) {
+func NewDevelopment(u *Usecase, routes []TaskRoute, git DevelopmentGit, reader MergeRequestReader) (*Development, error) {
 	if u == nil || git == nil || reader == nil || len(routes) == 0 || len(routes) > 256 {
 		return nil, ErrInvalidArgument
 	}
-	seen := map[[3]string]bool{}
+	s := &Development{admission: u, git: git, reader: reader, receipts: make(map[taskMember]string, len(routes))}
 	for _, r := range routes {
-		k := [3]string{string(r.Tenant), string(r.Project), r.Owner}
-		if !r.Valid() || seen[k] {
+		k := taskMember{r.Tenant, r.Project, r.Owner}
+		if _, seen := s.receipts[k]; seen || !r.Valid() || r.ProjectReadDecisionID != "" && iam.ValidateID("decisionId", r.ProjectReadDecisionID) != nil {
 			return nil, ErrInvalidArgument
 		}
-		seen[k] = true
+		s.receipts[k] = r.ProjectReadDecisionID
+		s.routes = append(s.routes, r.DevelopmentRoute)
 	}
-	return &Development{u, append([]domain.DevelopmentRoute(nil), routes...), git, reader}, nil
+	return s, nil
 }
 
 // The pipeline's actual state and its acknowledgment by the workflow are
@@ -131,6 +149,7 @@ type DevelopmentView struct {
 	Runs         []DevelopmentRun         `json:"runs,omitempty"`
 }
 type DevelopmentPage struct {
+	Actors         []port.ProjectActor    `json:"actors,omitempty"`
 	GitLab         *devops.GitLabWeb      `json:"gitLab,omitempty"`
 	Testing        bool                   `json:"testing,omitempty"`
 	Reviewers      []string               `json:"reviewerIds,omitempty"`
@@ -233,6 +252,11 @@ func (s *Development) access(ctx context.Context, p devops.ResourceID, a port.Au
 			return x, err
 		}
 	}
+	// Remember only the project read receipt of a configured member. IAM
+	// rechecks it for each viewer. No names, grants or sessions are cached.
+	s.mu.Lock()
+	s.receipts[taskMember{r.Tenant, p, r.Owner}] = a.DecisionID
+	s.mu.Unlock()
 	return x, nil
 }
 
@@ -352,6 +376,92 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 		page.Reviewers = nil
 	}
 	return page, nil
+}
+
+// PageActors resolves only people already visible in the authorized response.
+// Never call IAM while holding the route lock or a delivery transaction.
+func (s *Development) PageActors(ctx context.Context, names port.ProjectActors, credential string, a port.Authorization, page DevelopmentPage) []port.ProjectActor {
+	if s == nil || names == nil || page.Owner != a.Subject.ID || page.Scope.TenantID != a.TenantID ||
+		port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, page.Project) != nil {
+		return nil
+	}
+	allowed := make(map[string]bool)
+	var ids []string
+	add := func(id string) {
+		if id != "" && !allowed[id] {
+			allowed[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for _, row := range page.Items {
+		if row.Tenant != a.TenantID || row.Project != page.Project {
+			return nil
+		}
+		add(row.Owner)
+		add(row.AssignedBy)
+		add(row.TestReviewer)
+		add(row.Repair.Reporter)
+		if row.Tests != nil {
+			for _, e := range row.Tests.Events {
+				add(e.Actor)
+				add(e.Reviewer)
+			}
+		}
+	}
+	if page.CanRequestTest {
+		for _, id := range page.Reviewers {
+			add(id)
+		}
+	}
+	if page.CanDevelop {
+		for _, id := range page.Assignees {
+			add(id)
+		}
+	}
+	return s.actorNames(ctx, names, credential, a, ids)
+}
+
+// The project preview has no picker or test history. Resolve the owners of
+// its open rows only, even if the viewer can also assign tasks.
+func (s *Development) WorkActors(ctx context.Context, names port.ProjectActors, credential string, a port.Authorization, summary TaskOverview) []port.ProjectActor {
+	if s == nil || names == nil || summary.Work == nil || summary.Owner != a.Subject.ID || summary.Scope.TenantID != a.TenantID ||
+		port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, summary.Project) != nil {
+		return nil
+	}
+	var ids []string
+	for _, row := range summary.Work.Items {
+		if row.Tenant != a.TenantID || row.Project != summary.Project {
+			return nil
+		}
+		if !slices.Contains(ids, row.Owner) {
+			ids = append(ids, row.Owner)
+		}
+	}
+	return s.actorNames(ctx, names, credential, a, ids)
+}
+
+func (s *Development) actorNames(ctx context.Context, names port.ProjectActors, credential string, a port.Authorization, ids []string) []port.ProjectActor {
+	evidence := make(map[string]string)
+	var participants []string
+	s.mu.RLock()
+	for _, id := range ids {
+		decision := s.receipts[taskMember{a.TenantID, devops.ResourceID(a.Resource.ID), id}]
+		if decision != "" {
+			evidence[id] = decision
+			participants = append(participants, id)
+		}
+	}
+	s.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	var actors []port.ProjectActor
+	for batch := range slices.Chunk(participants, 4) {
+		if ctx.Err() != nil {
+			break
+		}
+		actors = append(actors, a.ProjectActorNames(ctx, names, credential, evidence, batch...)...)
+	}
+	return actors
 }
 
 // PersonalTasks reads only the actor's ongoing work. A project grant and
@@ -502,14 +612,15 @@ type TaskOverview struct {
 }
 
 type DevelopmentWork struct {
-	GitLab     *devops.GitLabWeb `json:"gitLab,omitempty"`
-	CanPlan    bool              `json:"canPlan"`
-	Todo       int               `json:"todo"`
-	Developing int               `json:"developing"`
-	InReview   int               `json:"inReview"`
-	Merged     int               `json:"merged"`
-	Passed     int               `json:"passed"`
-	Items      []DevelopmentView `json:"items"`
+	Actors     []port.ProjectActor `json:"actors,omitempty"`
+	GitLab     *devops.GitLabWeb   `json:"gitLab,omitempty"`
+	CanPlan    bool                `json:"canPlan"`
+	Todo       int                 `json:"todo"`
+	Developing int                 `json:"developing"`
+	InReview   int                 `json:"inReview"`
+	Merged     int                 `json:"merged"`
+	Passed     int                 `json:"passed"`
+	Items      []DevelopmentView   `json:"items"`
 }
 
 // The directory is already restricted to the owner's tasks and eligible

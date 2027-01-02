@@ -20,7 +20,7 @@ type SoftwareReleaseRecord struct {
 }
 type SoftwareReleaseView struct {
 	domain.SoftwareRelease
-	Actors []ReleaseActor `json:"actors,omitempty"`
+	Actors []port.ProjectActor `json:"actors,omitempty"`
 }
 type SoftwareReleasePage struct {
 	Scope    devops.ResourceScope            `json:"scope"`
@@ -192,7 +192,7 @@ func (l Ledger) SoftwareRelease(ctx context.Context, credential string, project,
 	if l.Actors != nil && len(rec.Decisions) > 0 {
 		ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer cancel()
-		out.Actors = l.projectActors(ctx, credential, a, map[string]string{out.Author: rec.AuthorDecision, out.Actor: rec.Decisions[0]}, out.Author, out.Actor)
+		out.Actors = a.ProjectActorNames(ctx, l.Actors, credential, map[string]string{out.Author: rec.AuthorDecision, out.Actor: rec.Decisions[0]}, out.Author, out.Actor)
 	}
 	return out, nil
 }
