@@ -3110,6 +3110,9 @@
     "name": "Title"
   },
   "ProjectChanges": {
+    "issueLoading": "Checking the cause",
+    "issueDenied": "You do not have access to the cause of this check.",
+    "issueUnavailable": "The cause of this check is unavailable. Refresh to try again.",
     "backToRepositories": "Back to repositories",
     "scopeRepository": "Repository",
     "clearRepository": "Clear repository filter",

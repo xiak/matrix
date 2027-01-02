@@ -11,6 +11,8 @@ export type ChangeSelection = CheckPosition & { task?: TaskOrigin; pipelineId: s
 export type ChangeLocation = {
   project: string; mode: "changes" | "pipeline"; filters: ChangeFilters;
   cursors: string[];
+  fromWork?: true;
+  pipelineFrom?: "project-changes" | "quality" | "pipeline-runs";
   // Undefined only on first entry. Null deliberately leaves the detail pane empty.
   selection?: ChangeSelection | null;
 };
@@ -41,7 +43,12 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
   if (selection?.replay !== undefined && (!validPosition(selection.replay) || selection.replay.runId === selection.runId)) return;
   if (selection?.task !== undefined && (value.mode !== "changes" || !validTaskPointer(selection.task) ||
       typeof selection.task.inputDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(selection.task.inputDigest))) return;
-  if (value.mode === "pipeline" && !selection) return;
+  if (value.fromWork !== undefined && (value.fromWork !== true || !filters.pipelineId ||
+      !/^pipeline-run-[a-f0-9]{48}$/.test(filters.q) || filters.status || filters.repositoryBindingId || value.cursors.length ||
+      (selection && (selection.pipelineId !== filters.pipelineId || (selection.replay ?? selection).runId !== filters.q)))) return;
+  if (value.mode === "pipeline") {
+    if (!selection || !["project-changes", "quality", "pipeline-runs"].includes(value.pipelineFrom ?? "")) return;
+  } else if (value.pipelineFrom !== undefined) return;
   return value;
 }
 
@@ -56,12 +63,14 @@ function readEntry(owner: string | undefined, pages?: ReadonlySet<string>): Entr
   if (typeof window === "undefined") return { position: {} };
   const location = restore(owner);
   const tab = new URLSearchParams(window.location.search).get("tab");
-  if (!pages || !tab || !pages.has(tab)) return { position: {}, location };
+  if (!pages) return { position: {}, location };
+  if (!tab || !pages.has(tab)) return { position: {} };
   const saved = window.history.state?.matrixWorkspace;
   const value: Position | undefined = owner && saved?.owner === owner ? saved.position : undefined;
   if (value && tabOf(value) === tab && (!value.tab || pages.has(value.tab)) &&
       (!value.project || typeof value.project === "string" && pipelineID.test(value.project))) {
-    return { position: value, location: changePage(value.tab) && value.project === location?.project ? location : undefined };
+    return { position: value, location: changePage(value.tab) && value.project === location?.project &&
+      (location?.mode !== "pipeline" || tab === "pipeline-runs") ? location : undefined };
   }
   return { position: { tab } };
 }
@@ -107,9 +116,10 @@ export function useChangeNavigation(owner: string | undefined, pages: ReadonlySe
     setEntry({ position, location });
   }, [owner, pages, workspace]);
   const visit = useCallback<Visit>((next, push = false) => {
-    write(next ? { project: next.project, tab: next.mode === "changes" ? changePage(entry.position.tab) ?? "project-changes" : undefined,
+    write(next ? { project: next.project, tab: next.mode === "pipeline" ? "pipeline-runs" :
+      entry.location?.pipelineFrom ?? changePage(entry.position.tab) ?? "project-changes",
       home: entry.position.home, task: next.project === entry.position.project &&
         entry.position.task?.run === next.filters.q && next.selection?.runId === next.filters.q ? entry.position.task : undefined } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
-  }, [entry.position.home, entry.position.project, entry.position.tab, entry.position.task, write]);
+  }, [entry.location?.pipelineFrom, entry.position.home, entry.position.project, entry.position.tab, entry.position.task, write]);
   return { ...entry, visit, write };
 }

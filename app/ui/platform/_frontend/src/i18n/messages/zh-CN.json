@@ -3110,6 +3110,9 @@
     "name": "需求标题"
   },
   "ProjectChanges": {
+    "issueLoading": "正在核对检查原因",
+    "issueDenied": "当前账号无权查看这次检查的具体原因。",
+    "issueUnavailable": "暂时无法核对这次检查的原因，请刷新后重试。",
     "backToRepositories": "返回代码仓库",
     "scopeRepository": "仓库",
     "clearRepository": "清除仓库筛选",

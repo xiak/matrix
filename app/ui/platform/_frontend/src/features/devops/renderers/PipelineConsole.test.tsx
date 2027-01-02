@@ -8530,6 +8530,87 @@ it("cancels a late SBOM on close and removes untrusted details when download byt
   expect(screen.queryByText("example.test/box")).toBeNull();
 });
 
+it("keeps pipeline review scoped and returns through the exact original to the off-page rerun stage", async () => {
+  const read = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([retryRow], cursor);
+    if (path.endsWith("/" + replayId + "?pipelineId=orders")) return Response.json(failed);
+    if (path.endsWith("/" + replayId + "/original?pipelineId=orders")) return Response.json(archive);
+    if (path === "pipelines/orders/delivery?view=workbench") return Response.json(paired);
+    throw new Error("unexpected request");
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  selectStage("BUILD");
+  fireEvent.click(projectAction("original-check"));
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  selectStage("DEPLOY");
+  const start = read.mock.calls.length;
+  fireEvent.click(projectAction("open-pipeline"));
+  await screen.findByRole("button", { name: /回滚部署|Roll back deployment/ });
+  expect(selectedRun()).toBe(runId);
+  expect(document.querySelector("[data-stage=DEPLOY][aria-pressed=true]")).toBeTruthy();
+  expect(document.querySelector("select[name=pipeline]")).toBeNull();
+  expect(screen.queryByRole("button", { name: /管理执行器池|Manage executor pool/ })).toBeNull();
+  expect(read.mock.calls.slice(start).map(([url]) => url.split("/v1/")[1])).toEqual(["pipelines/orders/delivery?view=workbench"]);
+  fireEvent.click(document.querySelector(`button[data-run-id="${replayId}"]`)!);
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  fireEvent.click(screen.getByRole("button", { name: /刷新|Refresh/ }));
+  expect(selectedRun()).toBeUndefined();
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  fireEvent.click(screen.getByRole("button", { name: /返回原检查|Back to Original check/i }));
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(document.activeElement).toBe(projectAction("open-pipeline"));
+  expect(document.querySelector("[data-stage=DEPLOY][aria-pressed=true]")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /返回重跑|Back to rerun/ }));
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(document.querySelector("[data-stage=BUILD][aria-pressed=true]")).toBeTruthy();
+  expect(document.activeElement).toBe(projectAction("original-check"));
+});
+
+it("reauthorizes the selected pipeline failure and discards denied, changed and late causes", async () => {
+  const evidence = { ...failed, issue: { stage: "FETCH", reason: "SOURCE_UNAVAILABLE" } };
+  let lookup = () => Promise.resolve(Response.json(evidence));
+  const read = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([retryRow]);
+    if (path.endsWith("/" + replayId + "?pipelineId=orders")) return lookup();
+    if (path === "pipelines/orders/delivery?view=workbench") return Response.json({
+      ...paired, checks: [{ ...paired.checks[0], state: "FAILED" }], flows: [failed.flow, paired.flows[1]] });
+    throw new Error("unexpected request");
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  const issue = () => document.querySelector("[data-check-issue=SOURCE_UNAVAILABLE]");
+  expect(issue()).toBeTruthy();
+  fireEvent.click(projectAction("open-pipeline"));
+  expect(issue()).toBeNull();
+  await waitFor(() => expect(issue()).toBeTruthy());
+  expect(read.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(2);
+  expect(JSON.stringify(window.history.state)).not.toContain("SOURCE_UNAVAILABLE");
+  const refresh = () => fireEvent.click(screen.getByRole("button", { name: /刷新|Refresh/ }));
+  lookup = async () => Response.json({}, { status: 403 });
+  refresh();
+  expect(issue()).toBeNull();
+  await screen.findByText(/当前账号无权查看这次检查|access to the cause/);
+  expect(selectedRun()).toBe(replayId);
+  lookup = async () => Response.json({ ...evidence, flow: { ...failed.flow, updatedAt: "2026-12-20T01:02:03.000001Z" } });
+  refresh();
+  await screen.findByText(/记录已变化|record has changed/i);
+  expect(issue()).toBeNull();
+  let resolve!: (value: Response) => void;
+  const waiting = new Promise<Response>(done => { resolve = done; });
+  lookup = () => waiting;
+  refresh();
+  await screen.findByText(/正在核对检查原因|Checking the cause/);
+  await waitFor(() => expect(read.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(5));
+  fireEvent.click(document.querySelector(`button[data-run-id="${runId}"]`)!);
+  await act(async () => { resolve(Response.json(evidence)); await waiting; });
+  expect(selectedRun()).toBe(runId);
+  expect(issue()).toBeNull();
+  expect(read.mock.calls.some(([url]) => url.includes("/logs"))).toBe(false);
+});
+
 it("reads one exact historical run, preserves selection and rechecks the latest pipeline before any rollback", async () => {
   const calls = changesAPI((path) => {
     if (path === "projects/sales/changes") return listPage([retryRow, archiveRow]);

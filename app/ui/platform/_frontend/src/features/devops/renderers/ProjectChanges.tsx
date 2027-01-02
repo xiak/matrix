@@ -26,6 +26,7 @@ type Props = {
   location: ChangeLocation; visit: Visit; backLabel: string; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
   onCreateRelease?(source: ReleaseSource): void;
   subjectId?: string; salesClosed?: boolean; fromWork?: boolean; fromTask?: boolean;
+  restorePipeline?(button: HTMLButtonElement, runId: string): void;
 };
 type Client = ReturnType<typeof deliveryClient>;
 const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
@@ -55,7 +56,7 @@ export default function ProjectChanges(props: Props) {
   return <ChangeList {...props} restoreRef={restoreRef} />;
 }
 
-function ChangeList({ restoreRef, view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork, fromTask }: Props & { restoreRef: { current?: string } }) {
+function ChangeList({ restoreRef, restorePipeline, view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork, fromTask }: Props & { restoreRef: { current?: string } }) {
   const t = useTranslations("ProjectChanges");
   const workspace = useTranslations("ProjectWorkspace");
   const title = view && view !== "project-changes" ? workspace(`pages.${view}`) : t("title");
@@ -221,7 +222,7 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
               next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
           </div>}
           {selected && selection ? <Evidence view={view} fromTask={taskLog} key={selection.runId} anchor={selected}
-            marker={markers.get(selection.runId)} location={location} visit={visit} restoreRef={restoreRef}
+            marker={markers.get(selection.runId)} location={location} visit={visit} restoreRef={restoreRef} restorePipeline={restorePipeline}
             openOriginal={!replay && selected.replayOfRunId ? openOriginal : undefined}
             listed={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId)} onCreateRelease={onCreateRelease}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
@@ -234,8 +235,8 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
   </section>;
 }
 
-function Evidence({ view, fromTask, openOriginal, anchor, restoreRef, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
-  Pick<Props, "view" | "fromTask" | "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
+function Evidence({ view, restorePipeline, fromTask, openOriginal, anchor, restoreRef, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
+  Pick<Props, "view" | "restorePipeline" | "fromTask" | "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
   { anchor: ProjectChange; restoreRef: { current?: string }; marker?: string; openOriginal?(): void; client: Client; listed: boolean }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
@@ -319,7 +320,8 @@ function Evidence({ view, fromTask, openOriginal, anchor, restoreRef, marker, lo
               label={releases("create")} onClick={() => onCreateRelease(source)} />}
           </>,
           choose: (stage) => visit({ ...location, selection: { ...selection, pipelineId, runId: flow.runId, stage } }),
-          openPipeline: listed ? () => visit({ ...location, mode: "pipeline" }, true) : undefined }} />}
+          restorePipeline, openPipeline: listed ? () => visit({ ...location, mode: "pipeline",
+            pipelineFrom: view === "quality" || view === "pipeline-runs" ? view : "project-changes" }, true) : undefined }} />}
     {open === "supply" && <SupplyChainDialog routes={routes} credential={credential} evidence={result.data}
       onExpired={onExpired} close={() => setOpen(undefined)} invalidate={invalidate} />}
     {timingDialog}

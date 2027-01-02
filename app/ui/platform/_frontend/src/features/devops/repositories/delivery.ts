@@ -210,8 +210,11 @@ export type CheckIssue = {
 
 // A negative verification may be reported successfully and settle at REPORT.
 // The stage alone never identifies the failure.
+export function needsCheckIssue(state: ChangeFlow["checkState"]) {
+  return ["FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"].includes(state);
+}
 export function validCheckIssue(state: ChangeFlow["checkState"], issue?: CheckIssue) {
-  if (issue === undefined) return !["FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"].includes(state);
+  if (issue === undefined) return !needsCheckIssue(state);
   if (!issue || !Object.hasOwn(checkReasons, state) || !(checkReasons[state] as readonly string[]).includes(issue.reason)) return false;
   const { stage, reason, mergeConflict } = issue;
   if (mergeConflict !== undefined && !(mergeConflict === true && stage === "FETCH" && reason === "SOURCE_UNAVAILABLE")) return false;
@@ -352,6 +355,12 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       flow.revisionDigest === row.revisionDigest && flow.replayOfRunId === row.replayOfRunId &&
       instant(row.startedAt) === instant(flow.startedAt);
   }
+  async function runEvidence(row: WorkbenchRun, signal: AbortSignal) {
+    if (row.scope.tenantId !== tenant) reject();
+    const detail = await readChange(row.projectId, row.pipelineId, row.flow.runId, signal);
+    if (!matchesRun(detail.flow, row.flow)) reject();
+    return detail;
+  }
   return {
     async timeline(id: string, project: string, signal: AbortSignal) {
       if (!tenant || !pipelineID.test(id) || !pipelineID.test(project)) reject();
@@ -429,11 +438,16 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
           !matchesRun(detail.flow, row)) throw new HttpProblem(409, "TASK_CHECK_CHANGED");
       return detail;
     },
-    async runEvidence(row: WorkbenchRun, signal: AbortSignal) {
-      if (row.scope.tenantId !== tenant) reject();
-      const detail = await readChange(row.projectId, row.pipelineId, row.flow.runId, signal);
-      if (!matchesRun(detail.flow, row.flow)) reject();
-      return detail;
+    runEvidence,
+    async runIssue(row: WorkbenchRun, signal: AbortSignal) {
+      const detail = await runEvidence(row, signal);
+      const { flow } = row;
+      if (detail.flow.checkState !== flow.checkState || instant(detail.flow.updatedAt) !== instant(flow.updatedAt) ||
+          (detail.flow.completedAt && instant(detail.flow.completedAt)) !== (flow.completedAt && instant(flow.completedAt))) {
+        throw new HttpProblem(409, "CHECK_CHANGED");
+      }
+      if (!detail.issue) reject();
+      return detail.issue;
     },
     async releaseEvidence(project: string, member: { pipelineId: string; runId?: string; mergeCommit?: string; manifestDigest?: string },
       signal: AbortSignal) {

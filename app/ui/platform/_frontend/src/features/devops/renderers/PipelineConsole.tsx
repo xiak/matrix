@@ -29,11 +29,13 @@ type Props = {
   commandSlot?: HTMLDivElement | null; sample?: ReactNode;
   restoring?: boolean;
   pipelinesPending?: boolean;
-  entry?: ChangeSelection;
   initialPipeline?: string; onPipeline?(pipelineId: string): void;
   view?: "overview" | "pipelines" | "environments"; routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory; project: string; canCreate: boolean;
-  hosting: boolean; canProvision: boolean; salesClosed: boolean; onCreated: (value: Timeline) => void;
-};
+  hosting: boolean; canProvision: boolean; salesClosed: boolean;
+} & (
+  | { entry: ChangeSelection; entryBack: { label: string; onClick(): void }; onCreated?: never }
+  | { entry?: never; entryBack?: never; onCreated(value: Timeline): void }
+);
 
 export default function PipelineConsole(props: Props) {
   return <Workspace key={JSON.stringify([props.tenant, props.credential, props.routes.devops, props.project])} {...props} />;
@@ -41,11 +43,14 @@ export default function PipelineConsole(props: Props) {
 
 type Notice = "changed" | "denied" | "unavailable" | "invalid" | "missing";
 
-function Workspace({ view = "overview", commandSlot, sample, restoring, pipelinesPending, routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, initialPipeline, onPipeline }: Props) {
+function Workspace({ view = "overview", commandSlot, sample, restoring, pipelinesPending, routes, tenant, credential, directory, project, canCreate, hosting, canProvision, salesClosed, onCreated, entry, entryBack, initialPipeline, onPipeline }: Props) {
   const t = useTranslations("PipelineConsole");
   const locale = useLocale();
   const expire = useExpireEffectiveCredential();
-  const client = deliveryClient(tenant, credential, routes);
+  const client = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
+  const readIssue = useMemo(() => entry && ((flow: WorkbenchRun["flow"], signal: AbortSignal) =>
+    client.runIssue({ scope: { tenantId: tenant }, projectId: project, pipelineId: entry.pipelineId, flow }, signal)),
+  [client, tenant, project, entry]);
   const [creating, setCreating] = useState<"create" | "manage">();
   const createButton = useRef<HTMLButtonElement>(null);
   const manageButton = useRef<HTMLButtonElement>(null);
@@ -100,6 +105,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     setOperation("read");
     setNotice(undefined);
     if (result?.pipelineId !== selected) { setResult(undefined); setExpanded(undefined); }
+    if (entry) inspect(undefined);
     try {
       const page = await client.timeline(selected, project, request.signal);
       if (!request.signal.aborted) setResult(page);
@@ -183,7 +189,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     backLabel={t("returnTo", { page: t(view === "overview" ? "projectWorkspace" : `views.${view}`) })}
     hosting={hosting} canProvision={canProvision} salesClosed={salesClosed} manage={creating === "manage"}
     tenant={tenant} credential={credential} onClose={() => setCreating(undefined)}
-    onReady={(value) => { onCreated(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />;
+    onReady={(value) => { onCreated?.(value); setQuery(value.pipelineId); setCreating(undefined); setResult(value); }} />;
   const pipelines = directory.pipelines.filter((p) => p.projectId === project);
   const environments = view === "environments";
   const slot = result?.executor;
@@ -201,7 +207,10 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
   const hint = (environments || !pipelinesPending) && <Typography.Text tone="muted">{t(environments ? "environmentHint" :
     pipelines.length ? "scope" : canCreate ? "firstPipeline" : "noPipeline")}</Typography.Text>;
   return <Card variant="plain" className={styles.panel} aria-label={t("title")} aria-busy={pending || !!restoring}>
-    {view === "overview" ? <div className={styles.header}>
+    {entry ? <PageHeader title={pipelines.find(item => item.id === entry.pipelineId)?.name ?? entry.pipelineId}
+      back={entryBack} context={<bdi>{directory.projects.find(item => item.id === project)?.name} · {entry.pipelineId}</bdi>}
+      actions={<RefreshButton label={t("refresh")} refreshing={operation === "read"} disabled={pending}
+        onClick={() => void load(entry.pipelineId)} />} /> : view === "overview" ? <div className={styles.header}>
       {pipelines.length > 0 ? <form className={styles.lookup} onSubmit={(e) => { e.preventDefault(); if (!pending && !restoring) void load(); }}>
         <FormField label={t("pipeline")}><NativeSelect className={styles.select} name="pipeline" required disabled={restoring} value={query}
           onChange={(e) => { clear(); setQuery(e.currentTarget.value); }}>
@@ -252,7 +261,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
     {pending && (result ? <LoadingNotice label={t("loading")} /> : <Card.Loading label={t("loading")} />)}
     {notice && <Alert status="warning">{t(notice)}</Alert>}
     {result && <Suspense fallback={<Card.Loading label={t("loading")} />}>
-      <div className={styles.context}>
+      {!entry && <div className={styles.context}>
         <strong>{result.projectId} / {result.pipelineId}</strong>
         {result.deploymentHeld ? <Badge status="info">{t("JOINT_RELEASE_PENDING")}</Badge> :
           result.deliveries[0]?.phase !== "BUILT" && result.deliveries[0]?.phase !== "PUBLISHING" && (!slot || slot.ready) &&
@@ -281,8 +290,8 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
             <span className={styles.compact}>{slot.command.paused ? t("resumeShort") : t("pauseShort")}</span>
           </Button>
         </section>}
-      </div>
-      {slot && result.enrollment && showConfig && <div className={styles.config}>
+      </div>}
+      {!entry && slot && result.enrollment && showConfig && <div className={styles.config}>
         <div className={styles.binding}><code>go build {slot.command.package || "."}</code><span>→ Zot · {result.enrollment.destination.repository}</span>
           {result.enrollment.target && <span>→ {result.enrollment.target.applicationId} / {result.enrollment.target.deploymentId} / {result.enrollment.target.component}</span>}
           <time dateTime={slot.lastSeen}>{t("heartbeat")} {date(slot.lastSeen)}</time></div>
@@ -290,14 +299,14 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
         <Typography.Text tone="muted">{slot.command.paused ? t("pauseHint") : slot.ready ? t("nextMR") : t("refreshHint")}</Typography.Text>
       </div>}
       <DeliveryWorkbench key={result.pipelineId} timeline={result} pending={pending}
-        entry={entry?.pipelineId === result.pipelineId ? entry : undefined}
+        entry={entry} readIssue={readIssue}
         inspectRun={flow => inspect({ scope: { tenantId: tenant }, projectId: project, pipelineId: result.pipelineId, flow })}
         onRollback={restore} readLog={client.log} onExpired={() => { clear(); expire(credential); }} />
       {inspection && !pending && result.flows.includes(inspection.flow) && <Suspense fallback={null}>
         <ChangeTimingDialog routes={routes} credential={credential} evidence={inspection} close={() => inspect(undefined)}
           onExpired={() => { clear(); expire(credential); }} invalidate={error => { clear(); setNotice(error); }} />
       </Suspense>}
-      <h3><Boxes aria-hidden />{t("artifacts")}</h3>
+      {!entry && <><h3><Boxes aria-hidden />{t("artifacts")}</h3>
       {!result.artifacts.length && <p>{t("noArtifact")}</p>}
       {result.artifacts.map((version) => <details key={version.id}>
         <summary><strong>{version.input.destination.repository}</strong> · <code>{version.manifestDigest.slice(0, 23)}</code></summary>
@@ -307,7 +316,7 @@ function Workspace({ view = "overview", commandSlot, sample, restoring, pipeline
           <dt>{t("run")}</dt><dd>{version.input.runId}</dd>
           <dt>{t("version")}</dt><dd>{version.id}</dd>
         </dl>
-      </details>)}
+      </details>)}</>}
     </Suspense>}
   </Card>;
 }
