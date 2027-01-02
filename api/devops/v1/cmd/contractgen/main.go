@@ -2282,7 +2282,8 @@ func deliverySchemas(s object) {
 	closed("CheckIssue", object{"stage": ref("PipelineRunStage"), "reason": enum("SOURCE_UNAVAILABLE", "COMMIT_MISMATCH", "EXECUTOR_UNAVAILABLE", "VERIFICATION_FAILED", "DEADLINE_EXCEEDED", "REPORT_UNAVAILABLE", "REPORT_CONFLICT", "CANCELLED", "EXTERNAL_EFFECT_UNCERTAIN", "RECONCILIATION_EXHAUSTED"), "mergeConflict": object{"const": true}}, "mergeConflict")
 	s["CheckIssue"].(object)["if"] = object{"required": []string{"mergeConflict"}}
 	s["CheckIssue"].(object)["then"] = object{"properties": object{"stage": object{"const": "FETCH"}, "reason": object{"const": "SOURCE_UNAVAILABLE"}}}
-	closed("RunTask", object{"id": taskKey, "title": taskTitle, "instanceId": taskInstance, "nodeId": id})
+	closed("RunTaskRequirement", object{"id": ref("RequirementID"), "title": title, "version": ref("RequirementVersion"), "latestVersion": ref("RequirementVersion")})
+	closed("RunTask", object{"id": taskKey, "title": taskTitle, "instanceId": taskInstance, "nodeId": id, "requirement": ref("RunTaskRequirement")}, "requirement")
 	closed("ProjectChangeDetail", object{"task": ref("RunTask"), "scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget"), "gitLab": ref("GitLabWeb"), "issue": ref("CheckIssue")}, "delivery", "target", "gitLab", "issue", "task")
 	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
 	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")

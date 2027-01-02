@@ -7,7 +7,7 @@ export function changePage(tab?: string) {
 }
 export type TaskOrigin = TaskPointer & { inputDigest: string };
 type CheckPosition = { runId: string; stage?: typeof stages[number] };
-export type ChangeSelection = CheckPosition & { task?: TaskOrigin; pipelineId: string; replay?: CheckPosition };
+export type ChangeSelection = CheckPosition & { task?: TaskOrigin; relatedInput?: string; pipelineId: string; replay?: CheckPosition };
 export type ChangeLocation = {
   project: string; mode: "changes" | "pipeline"; filters: ChangeFilters;
   cursors: string[];
@@ -41,6 +41,8 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
     /^pipeline-run-[a-f0-9]{48}$/.test(item.runId) && (item.stage === undefined || stages.includes(item.stage));
   if (selection != null && (!id(selection.pipelineId) || !validPosition(selection))) return;
   if (selection?.replay !== undefined && (!validPosition(selection.replay) || selection.replay.runId === selection.runId)) return;
+  if (selection?.relatedInput !== undefined && (value.mode !== "changes" || selection.task !== undefined ||
+      typeof selection.relatedInput !== "string" || !/^sha256:[a-f0-9]{64}$/.test(selection.relatedInput))) return;
   if (selection?.task !== undefined && (value.mode !== "changes" || !validTaskPointer(selection.task) ||
       typeof selection.task.inputDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(selection.task.inputDigest))) return;
   if (value.fromWork !== undefined && (value.fromWork !== true || !filters.pipelineId ||

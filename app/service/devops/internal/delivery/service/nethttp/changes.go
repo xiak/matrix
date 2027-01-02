@@ -102,7 +102,7 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 		if detail.Flow.ReplayOf == "" && v.config.Development != nil {
 			response.Task = v.config.Development.TaskForRun(r.Context(), project, a, detail.Flow.RunID, filter.Pipeline, detail.InputDigest, related)
 		}
-		if original {
+		if original || response.Task != nil {
 			// GitLab and task lookups may have outlived either read grant.
 			for _, grant := range []port.Authorization{a, pipeline, current} {
 				if _, e = related(grant.Action, grant.Resource.Kind, devops.ResourceID(grant.Resource.ID)); e != nil {
@@ -110,9 +110,11 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if _, e = related(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, detail.Flow.RunID); e != nil {
-				writeAuthorizationError(w, requestID(r), e)
-				return
+			if original {
+				if _, e = related(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, detail.Flow.RunID); e != nil {
+					writeAuthorizationError(w, requestID(r), e)
+					return
+				}
 			}
 		}
 		writeDelivery(w, r, response, nil)

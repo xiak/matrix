@@ -5492,6 +5492,18 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if link == nil || link.ID != review.ID || link.Title != review.Title || link.Instance != running.Instance || link.Node != invoked.Node {
 			t.Fatal("missing exact task", link)
 		}
+		if link.Requirement == nil || link.Requirement.ID != "address" || link.Requirement.Title != "Address" ||
+			link.Requirement.Version != 1 || link.Requirement.LatestVersion != 1 {
+			t.Fatal("run lost the task's requirement revision", link.Requirement)
+		}
+		if tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, invoked.Check.Input, func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if a == iamv1.ActionDevOpsRequirementRead {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}
+			return permit(a, k, id)
+		}) != nil {
+			t.Fatal("disclosed a task without requirement access")
+		}
 		if tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, invoked.Check.Input, denied) != nil ||
 			tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, "different", permit) != nil ||
 			tasks.TaskForRun(ctx, project, actor, invoked.Run, "other-pipeline", invoked.Check.Input, permit) != nil {
@@ -6245,6 +6257,11 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		if g := gate(); g.Status != "STALE" || g.Total != 0 || g.Revision != 2 {
 			t.Fatal(g)
+		}
+		if link := tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, invoked.Check.Input, permit); link == nil ||
+			link.Requirement == nil || link.Requirement.ID != "address" || link.Requirement.Title != "Address" ||
+			link.Requirement.Version != 1 || link.Requirement.LatestVersion != 2 {
+			t.Fatal("run followed a replacement requirement instead of its frozen version", link)
 		}
 		if v := read(actor, permit, original.ID); v.Defect.Status != "STALE" || v.RequirementTitle != "Address" || v.RequirementVersion != 1 || v.LatestRequirementVersion != 2 {
 			t.Fatal("repair lost its original requirement")

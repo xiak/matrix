@@ -322,11 +322,21 @@ func latestTasks(rows []DevelopmentRecord) []DevelopmentRecord {
 
 // RunTask is an optional navigation target for an already authorized check.
 // Never expose the existence of a task on denial, drift or missing evidence.
+// RunTaskRequirement identifies the version assigned to the task. It is
+// independent of the changes explicitly admitted to a requirement revision.
+type RunTaskRequirement struct {
+	ID            string `json:"id"`
+	Version       uint64 `json:"version"`
+	Title         string `json:"title"`
+	LatestVersion uint64 `json:"latestVersion"`
+}
+
 type RunTask struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Instance string `json:"instanceId"`
-	Node     string `json:"nodeId"`
+	Requirement *RunTaskRequirement `json:"requirement,omitempty"`
+	ID          string              `json:"id"`
+	Title       string              `json:"title"`
+	Instance    string              `json:"instanceId"`
+	Node        string              `json:"nodeId"`
 }
 
 func (s *Development) TaskForRun(ctx context.Context, p devops.ResourceID, a port.Authorization, run, pipeline devops.ResourceID, input string, auth TaskAuthorization) *RunTask {
@@ -363,7 +373,19 @@ func (s *Development) TaskForRun(ctx context.Context, p devops.ResourceID, a por
 	}
 	for _, check := range d.Runs {
 		if check.Run == run && check.Pipeline == pipeline && check.Check != nil && check.Check.Input == input {
-			return &RunTask{ID: id, Title: d.Title, Instance: instance, Node: check.Node}
+			link := &RunTask{ID: id, Title: d.Title, Instance: instance, Node: check.Node}
+			if d.Requirement != "" {
+				if !domain.ValidRequirementID(d.Requirement) || !domain.ValidRequirementTitle(d.RequirementTitle) ||
+					d.RequirementVersion == 0 || d.LatestRequirementVersion < d.RequirementVersion ||
+					d.LatestRequirementVersion > devops.MaximumContractInteger {
+					return nil
+				}
+				if _, err := grant(a, auth, iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, p); err != nil {
+					return nil
+				}
+				link.Requirement = &RunTaskRequirement{ID: d.Requirement, Version: d.RequirementVersion, Title: d.RequirementTitle, LatestVersion: d.LatestRequirementVersion}
+			}
+			return link
 		}
 	}
 	return nil

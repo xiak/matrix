@@ -1,3 +1,4 @@
+import { validRequirementId, validText } from "../domain/requirement";
 import { HttpProblem, requestJSON, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import { checkLogPage, followRunLog, followsLogPosition, logFilter, type LogHistory, type LogNode, type LogPage, type LogPair, type LogPosition } from "./runLogStream";
 
@@ -234,7 +235,11 @@ export function validTaskPointer(value: TaskPointer) {
   return !!value && valid(/^task-[a-f0-9]{32}$/, value.id) && valid(/^instance-[a-f0-9]{64}$/, value.instanceId) &&
     valid(pipelineID, value.nodeId);
 }
-export type ChangeEvidence = ChangeScope & { task?: TaskPointer & { title: string }; issue?: CheckIssue; gitLab?: import("./repositoryBindings").GitLabWeb } & Pick<ProjectChange, "pipelineId" | "repositoryBindingId" | "inputDigest"> &
+type RunTask = TaskPointer & {
+  title: string;
+  requirement?: { id: string; title: string; version: number; latestVersion: number };
+};
+export type ChangeEvidence = ChangeScope & { task?: RunTask; issue?: CheckIssue; gitLab?: import("./repositoryBindings").GitLabWeb } & Pick<ProjectChange, "pipelineId" | "repositoryBindingId" | "inputDigest"> &
   { flow: ChangeFlow; delivery?: Delivery; target?: Target };
 
 export const validSearch = (q: string) => /^[\x20-\x7e]{0,96}$/.test(q);
@@ -344,6 +349,10 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
     const task = detail.task;
     if (task !== undefined && (flow.replayOfRunId || !validTaskPointer(task) || typeof task.title !== "string" ||
         !task.title.trim() || [...task.title].length > 120)) delete detail.task;
+    const assigned = detail.task?.requirement;
+    if (detail.task && assigned !== undefined && (!assigned || !validRequirementId(assigned.id) ||
+        !validText("title", assigned.title) || !positive(assigned.version) || !positive(assigned.latestVersion) ||
+        assigned.latestVersion < assigned.version)) delete detail.task.requirement;
     if (detail.gitLab && (detail.gitLab.repositoryBindingId !== detail.repositoryBindingId ||
         typeof detail.gitLab.repositoryPath !== "string")) delete detail.gitLab;
     return detail;

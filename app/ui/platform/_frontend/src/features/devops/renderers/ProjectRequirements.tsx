@@ -15,7 +15,7 @@ import {
   requirementsClient, type Requirement, type RequirementCommand, type RequirementPage, type RequirementDelivery
 } from "../repositories/requirements";
 import { DirectoryFooter, DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
-import { ChangeDetails, Details, State } from "./RequirementDetails";
+import { ChangeDetails, Details, State, TaskRequirement } from "./RequirementDetails";
 import { IntegrationReviewDialog } from "./IntegrationReviewDialog";
 import { ReleaseDutyDialog } from "./ReleaseDutyDialog";
 import { ReleaseIntegrationDialog } from "./ReleaseIntegrationDialog";
@@ -30,11 +30,12 @@ import styles from "./ProjectRequirements.module.css";
 
 const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
 
+type RelatedRun = ChangeReference & { replayId?: string };
 type Props = {
   calendar?: boolean; jiraAccess?: boolean;
   grants?: ReadonlySet<ProjectAction>; onRefreshGrants?(): void;
   entry?: Selection & { release: string };
-  routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; linked?: ChangeReference;
+  routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; linked?: RelatedRun;
   subjectId?: string; salesClosed: boolean; backLabel?: string; onBack(): void; onExpired(): void;
 };
 type Selection = { id: string; version?: number; latest: number };
@@ -83,6 +84,8 @@ export function TaskGateSummary({ gate, accepted, missingChanges, alongsideDeliv
 export default function ProjectRequirements({ entry, grants, onRefreshGrants, calendar, jiraAccess, routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("Requirements");
   const [selection, open] = useState<Selection | "new" | undefined>(entry);
+  const [assigned, showAssigned] = useState(false);
+  const returnToAssignment = useRef(false);
   const [jira, showJira] = useState(false);
   const [pages, browse] = useState<string[]>([]);
   const [position, remember] = useState<CursorPosition>();
@@ -92,7 +95,7 @@ export default function ProjectRequirements({ entry, grants, onRefreshGrants, ca
   const header = useRef<HTMLElement>(null);
   const client = useMemo(() => requirementsClient(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
   const delivery = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
-  const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); remember(undefined); update({}); }, []);
+  const onDenied = useCallback(() => { deny(true); showAssigned(false); open(undefined); browse([]); remember(undefined); update({}); }, []);
   const source = { delivery, project: project.id, onExpired, onDenied, routes, credential, tenant, grants, onRefreshGrants };
   const manageTeam = mayChange(source, "SAVE") && !!grants?.has(projectActions.ReleaseActivate);
   const after = pages.at(-1);
@@ -101,9 +104,33 @@ export default function ProjectRequirements({ entry, grants, onRefreshGrants, ca
   const result = useProjectRead<RequirementPage>(read, onExpired, ({ error }) => {
     if (error === "denied") onDenied();
   }, 0, revision);
+  // The query above contains only revisions that explicitly include this
+  // run. Resolve the task through the admitted check, never by MR or commit.
+  const assignment = useMemo(() => !linked || !result?.data ? undefined : async (signal: AbortSignal) => {
+    const check = await delivery.change(project.id, { pipelineId: linked.pipelineId, inputDigest: linked.inputDigest,
+      runId: linked.replayId ?? linked.runId }, signal);
+    const { flow, pipelineId, inputDigest, repositoryBindingId } = check;
+    if (linked.replayId && flow.replayOfRunId !== linked.runId) throw new HttpProblem(409, "ORIGINAL_CHECK_CHANGED");
+    const origin = flow.replayOfRunId ? await delivery.originalChange(project.id,
+      { ...flow, pipelineId, inputDigest, repositoryBindingId }, signal) : check;
+    const task = origin.task;
+    return task?.requirement ? { title: task.title, link: task.requirement, runId: origin.flow.runId } : null;
+  }, [linked, result, delivery, project.id]);
+  const origin = useProjectRead(assignment, onExpired);
   useEffect(() => {
-    if (!selection) header.current?.focus({ preventScroll: true });
-  }, [selection, denied]);
+    if (!selection && !assigned) header.current?.focus({ preventScroll: true });
+  }, [selection, denied, assigned]);
+  useEffect(() => {
+    if (!linked || selection || assigned) return;
+    const refresh = () => reload(value => value + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [linked, selection, assigned]);
+
+  if (assigned && origin?.data) return <TaskRequirement tenant={tenant} project={project.id} credential={credential}
+    routes={routes} link={{ ...origin.data.link, latest: origin.data.link.latestVersion }}
+    backLabel={t("backRelated")} onExpired={onExpired} onDenied={onDenied}
+    onBack={() => { returnToAssignment.current = true; showAssigned(false); reload(value => value + 1); }} />;
 
   if (jiraAccess) return <section ref={header} tabIndex={-1} className={styles.workspace} data-jira-project={project.id}>
     <PageHeader title={t("jira.title")} context={project.name} back={{ label: backLabel ?? t("back"), onClick: onBack }} />
@@ -112,9 +139,9 @@ export default function ProjectRequirements({ entry, grants, onRefreshGrants, ca
   </section>;
 
   return <section ref={header} tabIndex={-1} data-project-requirements={project.id}
-    aria-label={t("title")} className={styles.workspace}>
-    {!selection && <PageHeader title={t("title")} context={project.name}
-      back={{ label: linked ? t("backChanges") : backLabel ?? t("back"), onClick: onBack }}
+    aria-label={t(linked ? "related" : "title")} className={styles.workspace}>
+    {!selection && <PageHeader title={t(linked ? "related" : "title")} context={project.name}
+      back={{ label: backLabel ?? t("back"), onClick: onBack }}
       refresh={entry ? undefined : { action: "refresh-requirements", label: t("refresh"), refreshing: !!read && !result,
         onClick: () => { deny(false); onRefreshGrants?.(); reload(revision + 1); } }}
       actions={!entry && !denied && !linked && <>
@@ -123,7 +150,27 @@ export default function ProjectRequirements({ entry, grants, onRefreshGrants, ca
       </>} />}
     {jira && !selection && !denied && <JiraAccess manageTeam={manageTeam} key={project.id} client={client} salesClosed={salesClosed} subject={subjectId}
       expired={onExpired} close={() => showJira(false)} />}
-    {denied ? <Alert status="warning">{t("denied")}</Alert> :
+    {!selection && linked && !denied && <>
+      <div className={`${styles.row} ${styles.linked}`}><GitPullRequest aria-hidden /><bdi>{linked.pipelineId}</bdi>
+        <Table.Identifier value={linked.runId} /></div>
+      {assignment && (!origin ? <Spinner /> : origin.error ? <Alert role="alert" status="warning">{t("assignmentUnavailable")}</Alert> :
+        origin.data && <section className={styles.taskGate} data-assignment-run={origin.data.runId}>
+          <div className={styles.row}>
+            <strong>{t(origin.data.runId === linked.runId ? "assignedRequirement" : "originalRequirement")}</strong>
+            <Table.PrimaryAction data-action="assigned-requirement" ref={button => {
+              if (button && returnToAssignment.current) { returnToAssignment.current = false; button.focus(); }
+            }} onClick={() => showAssigned(true)}>
+              {origin.data.link.title} · v{origin.data.link.version}
+            </Table.PrimaryAction>
+            {origin.data.link.latestVersion > origin.data.link.version && <Badge>{t("latestRevision", { version: origin.data.link.latestVersion })}</Badge>}
+          </div>
+          <p>{t("sourceTask", { title: origin.data.title })}</p>
+          {origin.data.runId !== linked.runId && <div className={styles.row}>
+            <span>{t("originalRun")}</span><Table.Identifier value={origin.data.runId} />
+          </div>}
+        </section>)}
+    </>}
+    {denied ? <Alert status="warning" role="alert">{t("denied")}</Alert> :
       !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} result={result} pages={pages}
         initial={position} remember={remember} browse={browse} open={open} view={view} update={update} search={(release) => {
           update({ calendar: view.calendar, release });
@@ -162,10 +209,12 @@ function Directory({ client, source, linked, result, pages, browse, initial, rem
     updated: { label: t("updatedAt"), shape: "date" }
   });
   const error = result?.error && <Alert status="warning">{t(result.error)}</Alert>;
-  const empty = { icon: <FileText />, title: t(view.release ? "noRelease" : linked ? "noRelated" : "empty") };
+  if (linked && !view.release && !pages.length && result?.data && !result.data.items.length) {
+    return <p data-included-requirements="0">{t("noRelated")}</p>;
+  }
+  const empty = { icon: <FileText />, title: t(view.release ? "noRelease" : "empty") };
   return <>
-    {linked && <div className={`${styles.row} ${styles.linked}`}><GitPullRequest aria-hidden />{t("related")} · {linked.pipelineId} ·
-      <Table.Identifier value={linked.runId} /></div>}
+    {linked && result?.data && <strong>{t("includedRequirements")}</strong>}
     <ScheduleTools view={view} update={update} search={release => { reset(); search(release); }}
       baseline={!linked && result?.data ? () => showBaseline(true) : undefined}
       duty={!linked && result?.data ? () => showDuty(true) : undefined}

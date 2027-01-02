@@ -214,6 +214,7 @@ type ProjectReview = {
   choose?: (stage: Stage["key"]) => void;
   openPipeline?: () => void;
   restorePipeline?(button: HTMLButtonElement, runId: string): void;
+  restoreRelated?(button: HTMLButtonElement, runId: string): void;
   related?: () => void;
   changeActions?: ReactNode;
 };
@@ -358,7 +359,8 @@ export function RunDetails(props: DetailProps) {
       {!props.review && <Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
         disabled={pending} onClick={() => props.inspectRun(flow)}>{timing("graph")}</Button>}
       {(review?.related || review?.changeActions) && <div className={styles.changeActions}>
-        {review.related && <Button data-action="related-requirements" size="small" variant="secondary"
+        {review.related && <Button ref={button => { if (button) review.restoreRelated?.(button, flow.runId); }}
+          data-action="related-requirements" size="small" variant="secondary"
           onClick={review.related}>{changes("related")}</Button>}
         {review.changeActions}
       </div>}

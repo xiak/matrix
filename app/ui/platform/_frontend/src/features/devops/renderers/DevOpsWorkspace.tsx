@@ -12,7 +12,7 @@ import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSe
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { useProjectRead } from "./useProjectRead";
 import { projectActions, projectWorkspace, validWorkTarget, setupClient, type Directory, type ResourceChoice } from "../repositories/provisioning";
-import { type ChangeReference, type DeliveryRoutes, installedRoutes, pipelineID } from "../repositories/delivery";
+import { type DeliveryRoutes, installedRoutes, pipelineID } from "../repositories/delivery";
 import type { ReviewLink } from "../repositories/releaseFlow";
 import type { ReleaseSource } from "../repositories/softwareReleases";
 import PipelineConsole from "./PipelineConsole";
@@ -96,7 +96,12 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     pages, () => leavePage());
   const [distribution, setDistribution] = useState<{ project: string; source: ReleaseSource }>();
   const [picked, remember] = useState<{ project: string; pipelineId: string }>();
-  const [planning, setPlanning] = useState<{ project: string; linked: ChangeReference }>();
+  const planning = useMemo(() => {
+    const selected = location?.selection;
+    if (!selected?.relatedInput || location?.mode !== "changes") return;
+    return { project: location.project, linked: { pipelineId: selected.pipelineId, runId: selected.runId,
+      inputDigest: selected.relatedInput, replayId: selected.replay?.runId } };
+  }, [location]);
   const composer = useTranslations("ReleaseFlow");
   const [reviewPage, setReleasePage] = useState<"review" | "joint" | "work-release" | ReviewLink>();
   const releasePage = reviewPage ?? (position.tab === "compose" ? "compose" : undefined);
@@ -143,6 +148,16 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const [currentProject, setProject] = useState(history.position);
   const project = location?.project ?? position.project ?? currentProject ?? "";
   const pipelineEntry = location?.mode === "pipeline" ? location.selection : undefined;
+  const relatedReturn = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (planning) relatedReturn.current = planning.linked.runId;
+    else if (location?.selection?.runId !== relatedReturn.current) relatedReturn.current = undefined;
+  }, [planning, location]);
+  const restoreRelated = useCallback((button: HTMLButtonElement, runId: string) => {
+    if (relatedReturn.current !== runId) return;
+    relatedReturn.current = undefined;
+    button.focus();
+  }, []);
   const pipelineReturn = useRef<string>(undefined);
   useLayoutEffect(() => {
     if (pipelineEntry) pipelineReturn.current = pipelineEntry.runId;
@@ -239,7 +254,6 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setChooseReview(false);
     remember(undefined);
     setDistribution(undefined);
-    setPlanning(undefined);
     setReleasePage(undefined);
     setAdding(false);
     focusAfterBack.current = undefined;
@@ -434,7 +448,6 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setChooseReview(false);
     setExpectedReview(undefined);
     setDistribution(undefined);
-    setPlanning(undefined);
     setReleasePage(undefined);
     setSwitching(false);
     setAdding(false);
@@ -633,10 +646,16 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if ((tab === "requirements" || tab === "release-calendar" || tab === "jira" || planning?.project === project) && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ProjectRequirements calendar={tab === "release-calendar"} jiraAccess={tab === "jira"} key={project + "/" + tab} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
+        <ProjectRequirements calendar={tab === "release-calendar"} jiraAccess={tab === "jira"} key={project + "/" + tab + "/" + (planning?.linked.runId ?? "")}
+          backLabel={planning ? t("returnTo", { page: location?.selection?.replay ? changes("originalTitle") :
+            deskLabels(`pages.${evidence ?? "project-changes"}`) }) : backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           subjectId={subjectId} salesClosed={salesClosed} linked={planning?.linked}
           grants={grants?.data} onRefreshGrants={() => refreshGrants(n => n + 1)}
-          onBack={() => { if (planning) setPlanning(undefined); else { focusAfterBack.current = "requirements"; backToParent(); } }}
+          onBack={() => {
+            if (planning && location?.selection) {
+              visit({ ...location, selection: { ...location.selection, relatedInput: undefined } }, true);
+            } else { focusAfterBack.current = "requirements"; backToParent(); }
+          }}
           onExpired={() => expire(credential)} />
       </Suspense>;
     }
@@ -659,7 +678,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           backLabel={fromTask ? taskLabels("returnTask") : repository ? changes("backToRepositories") : backLabel} routes={routes} tenant={tenant} credential={credential} directory={verified}
           fromTask={!!fromTask} fromWork={location?.fromWork} restorePipeline={restorePipeline}
           onCreateRelease={salesClosed || !pipelinesReady ? undefined : source => setDistribution({ project, source })}
-          onRelated={({ pipelineId, runId, inputDigest }) => setPlanning({ project, linked: { pipelineId, runId, inputDigest } })}
+          restoreRelated={restoreRelated} onRelated={({ pipelineId, runId, inputDigest }) => {
+            if (location?.selection && location.selection.runId === runId && location.selection.pipelineId === pipelineId) {
+              visit({ ...location, selection: { ...location.selection, relatedInput: inputDigest } }, true);
+            }
+          }}
           location={location ?? projectChanges(project)} visit={visit} onBack={back} onExpired={() => expire(credential)} />
       </Suspense>;
     }

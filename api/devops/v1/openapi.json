@@ -15588,6 +15588,9 @@
           "nodeId": {
             "$ref": "#/components/schemas/ResourceID"
           },
+          "requirement": {
+            "$ref": "#/components/schemas/RunTaskRequirement"
+          },
           "title": {
             "maxLength": 120,
             "minLength": 1,
@@ -15599,6 +15602,32 @@
           "instanceId",
           "nodeId",
           "title"
+        ],
+        "type": "object"
+      },
+      "RunTaskRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "latestVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "id",
+          "latestVersion",
+          "title",
+          "version"
         ],
         "type": "object"
       },
