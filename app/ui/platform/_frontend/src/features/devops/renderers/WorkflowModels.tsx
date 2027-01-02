@@ -19,14 +19,14 @@ import styles from "./WorkflowModels.module.css";
 type Props = {
   project: ResourceChoice; credential: string; tenant: string; routes: DeliveryRoutes; salesClosed: boolean;
   canModel: boolean; mayActivate: boolean; starter?: InvocationTarget; onStarted?(): void;
-  pipelines: ResourceChoice[]; backLabel: string; onBack(): void; onJoint(): void; onExpired(): void;
+  pipelines: ResourceChoice[]; backLabel: string; onBack(): void; onJoint?(): void; onRefreshAccess(): void; onExpired(): void;
 };
 type Selection = { latest: ModelSummary; revision: number };
 type Prompt = "new" | "discard" | "activate" | "fromTemplate";
 type Failure = "invalid" | "changed" | "denied" | "uncertain";
 const icons = { blank: FilePlus2, daily: GitBranch, release: Layers, hotfix: FastForward };
 
-export default function WorkflowModels({ canModel, mayActivate, starter, onStarted, project, tenant, routes, credential, pipelines, salesClosed, onExpired, backLabel, onBack, onJoint }: Props) {
+export default function WorkflowModels({ canModel, mayActivate, starter, onStarted, project, tenant, routes, credential, pipelines, salesClosed, onExpired, backLabel, onBack, onJoint, onRefreshAccess }: Props) {
   const t = useTranslations("WorkflowModels");
   const c = useTranslations("Collection");
   const api = useMemo(() => workflowModels(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
@@ -180,10 +180,10 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
     <PageHeader ref={header} title={directory ? t("library") : current?.name ?? t(selected ? "details" : "new")}
       context={project.name} back={{ label: comparing ? t("diff.back") : directory ? backLabel : t("back"), disabled: busy, onClick: leave }}
       refresh={directory ? { action: "refresh-models", label: t("refresh"), disabled: waiting, refreshing: waiting,
-        onClick: () => { retainTools(tools); reset(); remember(undefined); navigate(); } } : undefined}
+        onClick: () => { retainTools(tools); reset(); remember(undefined); onRefreshAccess(); navigate(); } } : undefined}
       search={directory && tools.search ? { ...search, disabled: waiting } : undefined}
       actions={directory ? <>
-        <Button variant="secondary" data-action="joint-release" onClick={onJoint}>{t("joint")}</Button>
+        {onJoint && <Button variant="secondary" data-action="joint-release" onClick={onJoint}>{t("joint")}</Button>}
         {canModel && tools.create && <CreateButton data-action="new-model" label={t("new")} disabled={!creatable}
           aria-haspopup="dialog" onClick={() => ask("new")} />}
       </> : value && !comparing && !salesClosed && <>
@@ -196,7 +196,7 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
       </>} />
     {directory ? <DirectoryTable aria-label={t("library")} columns={columns} page={paginate(list?.data?.filter(item =>
       matches(item.name, item.id, t(`subjects.${item.subject}`))) ?? [])} loading={waiting} error={error} note={t(full ? "full" : "scope")}
-      empty={search.value.trim() ? empty : { title: t("empty"), icon: <Workflow aria-hidden />, description: t("start") }}>
+      empty={search.value.trim() ? empty : { title: t("empty"), icon: <Workflow aria-hidden />, description: t(creatable ? "start" : "visibility") }}>
       {row => <Table.Row key={row.id} data-model-id={row.id} className={styles.row}
         detailLabel={c("rowDetails", { name: row.name })}
         onClick={event => { if (!(event.target as HTMLElement).closest("button")) navigate(row); }}>

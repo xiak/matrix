@@ -722,7 +722,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           onStarted={consumeStarter} key={project} project={selected} tenant={tenant} credential={credential} routes={routes}
           pipelines={pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
-          onJoint={() => setReleasePage("joint")} onBack={backToParent} backLabel={backLabel} />
+          onRefreshAccess={() => {
+            refreshGrants(n => n + 1);
+            if (!direct && !pending.current.has("pipelines")) retry("pipelines");
+          }}
+          onJoint={pipelinesReady ? () => setReleasePage("joint") : undefined} onBack={backToParent} backLabel={backLabel} />
       </Suspense>;
       if (releasePage !== "review" && !pipelinesReady) return;
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>

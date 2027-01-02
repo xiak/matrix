@@ -34,7 +34,7 @@ const project = { id: "shop", name: "Shop" };
 const scope = { scope: { tenantId: "tenant" }, projectId: project.id };
 const onExpired = vi.fn();
 const props = { tenant: "tenant", project, credential: "reader", routes: installedRoutes, salesClosed: false,
-  canModel: true, mayActivate: true, onExpired, pipelines: [], onBack: vi.fn(), backLabel: "Projects", onJoint: vi.fn() };
+  canModel: true, mayActivate: true, onExpired, pipelines: [], onBack: vi.fn(), backLabel: "Projects", onJoint: vi.fn(), onRefreshAccess: vi.fn() };
 const root = installedRoutes.devops + "projects/shop/";
 const number = (name: string, maximum: number) => ({ name, type: "INTEGER", required: true, minimum: 1, maximum });
 const choices = (name: string, ...options: string[]) => ({ name, type: "ENUM", required: true, options });
@@ -173,6 +173,7 @@ it("starts without any pipelines, searches the official library and wires succes
   render(view());
   await ready("new-model");
   expect(api.mock.calls.map(([url]) => url)).toEqual([root + "workflow-models"]);
+  expect(screen.getByText(/新建一个空白流程/)).toBeTruthy();
   click("new-model");
   fireEvent.click(query("[data-model-preset=blank]"));
   await ready();
