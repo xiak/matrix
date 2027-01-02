@@ -1,7 +1,7 @@
 import { useState } from "react";
 import ProjectChanges from "./ProjectChanges";
-import { projectChanges, type ChangeLocation } from "./changeNavigation";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { projectChanges, useChangeNavigation, validTaskMR, type ChangeLocation } from "./changeNavigation";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes, stages, validCheckIssue } from "../repositories/delivery";
@@ -997,6 +997,85 @@ it("rejects another viewer, source, workflow, task or MR in a review observation
   }
 });
 
+it("finds task MRs by exact number or verified link without matching a branch, longer MR or title", async () => {
+  const other = id.replaceAll("4", "6");
+  const longer = { ...mr, id: other, title: "Follow !17", mergeRequest: 170, sourceBranch: "feat/devops-candidates/" + other };
+  const api = vi.fn(async (url: string) => url.endsWith("?review=" + id) ? Response.json(gitLabReview) :
+    Response.json({ ...page, gitLab: site, items: url.includes("?id=") ? [done] : [mr, longer] }));
+  vi.stubGlobal("fetch", api);
+  const onMR = vi.fn();
+  render(<LocaleProvider><DevelopmentTasks {...props} onMR={onMR} /></LocaleProvider>);
+  await screen.findByText(draft.title);
+  fireEvent.click(document.querySelector("[data-search-toggle=task-search]")!);
+  const input = document.querySelector<HTMLInputElement>("[name=task-search]")!;
+  const visible = () => Array.from(document.querySelectorAll<HTMLElement>("[data-development-task]"), el => el.dataset.developmentTask);
+  const find = (value: string) => fireEvent.change(input, { target: { value } });
+  const paste = (value: string) => fireEvent.paste(input, { clipboardData: { getData: () => value } });
+  for (const value of ["!17", "#17", "MR !17"]) {
+    find(value);
+    expect(visible()).toEqual([id]);
+  }
+  for (const value of ["!1", "!017", "#0", "!9007199254740992"]) {
+    find(value);
+    expect(visible()).toEqual([]);
+  }
+  find("feat/devops-candidates/");
+  expect(visible()).toHaveLength(2);
+  const href = site.origin + "/shop/app/-/merge_requests/17";
+  for (const value of [href.replace("/shop/", "/other/"), href.replace("git.", "else."), href + "?token=private",
+    href + "#fragment", href.replace("https://", "https://user:private@")]) {
+    paste(value);
+    expect(visible()).toEqual([]);
+    expect(input.value).toBe("");
+    expect(document.body.textContent).not.toContain("private");
+  }
+  paste(href + "/");
+  expect(input.value).toBe("!17");
+  expect(visible()).toEqual([id]);
+  expect(api).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText(draft.title));
+  await press("task-mr-checks");
+  expect(onMR).toHaveBeenCalledWith(id, { binding: "repo", digest, number: 17, filter: "link" });
+});
+
+it("restores the MR check action only for a freshly authorized matching task", async () => {
+  const resumeMR = { binding: "repo", digest, number: 17, filter: "link" } as const;
+  let status = 200;
+  const api = vi.fn(async (url: string) => url.endsWith("?review=" + id) ? Response.json(gitLabReview) :
+    status === 403 ? new Response(null, { status }) : Response.json({ ...page, gitLab: status === 200 ? site : undefined, items: [done] }));
+  vi.stubGlobal("fetch", api);
+  render(<LocaleProvider><DevelopmentTasks {...props} resumeTask={id} resumeMR={resumeMR} onMR={vi.fn()} /></LocaleProvider>);
+  await waitFor(() => expect(button("task-mr-checks")).toBe(document.activeElement));
+  status = 409;
+  await press("refresh-tasks");
+  await waitFor(() => expect(document.querySelector("[data-task-detail]")).toBeNull());
+  expect(button("task-mr-checks")).toBeNull();
+  status = 403;
+  await press("refresh-tasks");
+  await waitFor(() => expect(api.mock.calls.filter(([url]) => url.endsWith("?id=" + id))).toHaveLength(3));
+  expect(document.querySelector("[data-task-detail], [data-gitlab-link]")).toBeNull();
+});
+
+it("retains the return to a task only inside the same project and frozen MR scope", () => {
+  const { result } = renderHook(() => useChangeNavigation(undefined, undefined, vi.fn()));
+  const gitLab = { binding: "repo", digest };
+  const task = { id, tab: "task-management", mr: { ...gitLab, number: 17 } };
+  const location = projectChanges("shop");
+  const filters = { ...location.filters, q: "!17", gitLab };
+  expect(validTaskMR({ ...task.mr, number: 1.1 })).toBe(false);
+  expect(validTaskMR({ ...task.mr, digest: "untrusted" })).toBe(false);
+  for (const change of [{ project: "other" }, { filters: { ...filters, gitLab: undefined } },
+    { filters: { ...filters, gitLab: { ...gitLab, binding: "else" } } },
+    { filters: { ...filters, gitLab: { ...gitLab, digest: "sha256:" + "f".repeat(64) } } },
+    { filters: { ...filters, q: "!170" } }]) {
+    act(() => result.current.write({ tab: "project-changes", project: "shop", task }, false, { ...location, filters }));
+    act(() => result.current.visit({ ...location, filters, selection: { pipelineId: "go", runId: check.runId } }));
+    expect(result.current.position.task).toEqual(task);
+    act(() => result.current.visit({ ...location, filters, ...change }));
+    expect(result.current.position.task).toBeUndefined();
+  }
+});
+
 it("opens the actual repository, MR and pinned head without navigating the task row or forwarding a referrer", async () => {
   const api = vi.fn(async (url: string) => url.endsWith("?review=" + id) ? Response.json(gitLabReview) :
     Response.json({ ...page, gitLab: site, items: [url.includes("?id=") ? done : mr] }));
@@ -1120,6 +1199,27 @@ const runEvidence = { scope: page.scope, projectId: page.projectId, pipelineId: 
   repositoryBindingId: mr.bindingId, inputDigest: digest, flow: archived };
 const linkedInvocation = { id, title: done.title, nodeId: check.nodeId, instanceId: trace.start.id };
 const changeRow = { ...archived, pipelineId: check.pipelineId, repositoryBindingId: mr.bindingId, inputDigest: digest };
+it("keeps task return visible beside a pinned MR without opening search, and clears both binding and MR together", async () => {
+  const visit = vi.fn(), onBack = vi.fn();
+  const location = projectChanges(page.projectId);
+  const filters = { ...location.filters, q: "!17", gitLab: { binding: mr.bindingId, digest } };
+  const api = vi.fn(async () => Response.json({ scope: page.scope, projectId: page.projectId, changeNumber: 17, bindingDigest: digest, items: [] }));
+  vi.stubGlobal("fetch", api);
+  render(<LocaleProvider><ProjectChanges {...props} view="project-changes" location={{ ...location, filters }} fromTaskMR
+    directory={{ projects: [props.project], connections: [], pipelines: [] }} onRelated={vi.fn()} visit={visit} onBack={onBack} /></LocaleProvider>);
+  await waitFor(() => expect(document.querySelector("[data-task-mr-scope]")).toBeTruthy());
+  expect(document.querySelector("[data-expandable-search=flow-search]")).toBeNull();
+  expect(button("clear-repository")?.textContent).toContain("!17");
+  await press("back");
+  expect(onBack).toHaveBeenCalledOnce();
+  await press("clear-repository");
+  const next = visit.mock.calls.at(-1)![0];
+  expect(next.filters.q).toBe("");
+  expect(next.filters.gitLab).toBeUndefined();
+  expect(next.filters.repositoryBindingId).toBeUndefined();
+  expect(next.selection).toBeUndefined();
+});
+
 function ChangeHistory() {
   const [location, update] = useState<ChangeLocation>({ ...projectChanges(page.projectId),
     filters: { q: "17", pipelineId: "go", repositoryBindingId: mr.bindingId, status: "SUCCEEDED" } });

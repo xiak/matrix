@@ -26,7 +26,7 @@ type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory;
   location: ChangeLocation; visit: Visit; backLabel: string; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
   onCreateRelease?(source: ReleaseSource): void;
-  subjectId?: string; salesClosed?: boolean; fromWork?: boolean; fromTask?: boolean;
+  subjectId?: string; salesClosed?: boolean; fromWork?: boolean; fromTask?: boolean; fromTaskMR?: boolean;
   restoreRelated?(button: HTMLButtonElement, runId: string): void;
   restorePipeline?(button: HTMLButtonElement, runId: string): void;
 };
@@ -58,16 +58,18 @@ export default function ProjectChanges(props: Props) {
   return <ChangeList {...props} restoreRef={restoreRef} />;
 }
 
-function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork, fromTask }: Props & { restoreRef: { current?: string } }) {
+function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork, fromTask, fromTaskMR }: Props & { restoreRef: { current?: string } }) {
   const t = useTranslations("ProjectChanges");
   const workspace = useTranslations("ProjectWorkspace");
-  const title = view && view !== "project-changes" ? workspace(`pages.${view}`) : t("title");
+  const title = fromTaskMR ? t("taskMRTitle", { mr: location.filters.q })
+    : view && view !== "project-changes" ? workspace(`pages.${view}`) : t("title");
   const labels = useTranslations("PipelineConsole");
   const toolbar = useTableToolbarLabels();
   const locale = useLocale();
   const { project, cursors, selection, filters } = location;
   const { q, pipelineId, status, repositoryBindingId, gitLab } = filters;
   const scoped = gitLab?.binding ?? repositoryBindingId;
+  const clearScope = (fromTaskMR ? t("clearTaskMR", { mr: q }) : t("clearRepository")) + " · " + scoped;
   const taskLog = !!fromTask && view === "logs" && !!q && !!pipelineId &&
     selection?.runId === q && selection.pipelineId === pipelineId;
   const replay = selection?.replay;
@@ -196,7 +198,7 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
     }}>
     <PageHeader title={replay ? t("originalTitle") : title} back={back}
       context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {selection?.pipelineId ?? pipelineId}</bdi>}
-      search={focused ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
+      search={focused || fromTaskMR ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
         labels: toolbar, focusRef: search, value: pending ? mr ? "!" + mr.iid : "" : q,
         maxLength: 96, invalid: !!message, "aria-describedby": message ? "flow-search-error" : undefined,
         onChange: value => change({ q: value }) }}
@@ -220,10 +222,11 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
           {directory.projects.map(p => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
         </NativeSelect>
         {scoped && !pending && <Button variant="ghost" size="small" data-action="clear-repository"
-          className={styles.scope} title={t("clearRepository") + " · " + scoped} aria-label={t("clearRepository") + " · " + scoped}
+          className={styles.scope} title={clearScope} aria-label={clearScope}
           onClick={() => visit({ ...location, filters: { ...filters, repositoryBindingId: undefined, gitLab: undefined, q: gitLab ? "" : q }, cursors: [], selection: undefined }, true)}>
-          <span>{t("scopeRepository")}</span><bdi>{scoped}</bdi><X aria-hidden />
+          <span>{fromTaskMR ? q : t("scopeRepository")}</span><bdi>{scoped}</bdi><X aria-hidden />
         </Button>}</>} />}
+      {fromTaskMR && !pending && result?.data && <p className={styles.reason} data-task-mr-scope>{t("taskMRScope")}</p>}
       {cursorReset && <p role="status" className={styles.reason}>{t("resetPage")}</p>}
       {message ? <div data-mr-error={pending ? "link" : "query"}>
         <FormField.Feedback id="flow-search" error={message} />
@@ -247,7 +250,7 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
                 <Button variant="ghost" className={styles.row} data-run-id={row.runId} data-pipeline-id={row.pipelineId}
                   aria-pressed={selected === row} tabIndex={selected === row || (!selected && !i) ? 0 : -1}
                   onClick={() => select(row, true)}>
-                  <span><strong><GitPullRequest aria-hidden />MR #{row.changeNumber}</strong>
+                  <span><strong><GitPullRequest aria-hidden />MR {gitLab ? "!" : "#"}{row.changeNumber}</strong>
                     <span className={styles.check}>{t(row.replayOfRunId ? "rerun" : "check")} <Outcome value={row.checkState} /></span></span>
                   <span className={styles.binding}>{scoped ? row.pipelineId : row.repositoryBindingId}
                     <code title={row.runId} data-workflow-run={row.runId}>{markers.get(row.runId) ?? "…" + row.runId.slice(-8)}</code></span>
@@ -351,7 +354,8 @@ function Evidence({ view, restorePipeline, restoreRelated, fromTask, openOrigina
             label={releases("create")} onClick={() => onCreateRelease(source)} />}
         </> : <p>{desk("noArtifact")}</p>}
       </section> : <RunDetails marker={marker} pending={false} readLog={client.log} onExpired={onExpired}
-        review={{ evidence: result.data, stage: selection?.stage ?? (view === "quality" ? "CHECK" : undefined), restoreRelated, related: () => onRelated(row),
+        review={{ evidence: result.data, gitLabScope: !!location.filters.gitLab,
+          stage: selection?.stage ?? (view === "quality" ? "CHECK" : undefined), restoreRelated, related: () => onRelated(row),
           changeActions: <>
             {timingAction}
             {asset && <Button data-action="supply-chain" size="small" variant="secondary" aria-haspopup="dialog"

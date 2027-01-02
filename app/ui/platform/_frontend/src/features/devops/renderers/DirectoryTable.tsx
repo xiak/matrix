@@ -8,10 +8,10 @@ import {
 } from "@ui/xiak";
 
 /** Only for complete local collections. Cursor-backed directories must search at the source. */
-export function useDirectorySearch(name: string, label: string, resetPage?: () => void) {
+export function useDirectorySearch(name: string, label: string, resetPage?: () => void, initial = "") {
   const collection = useTranslations("Collection");
   const labels = { clearSearch: collection("clearSearch"), collapseSearch: collection("collapseSearch") };
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(initial);
   const focusRef = useRef<HTMLInputElement | HTMLButtonElement>(null);
   const term = value.trim().toLowerCase();
   const onChange = (text: string) => { setValue(text); resetPage?.(); };

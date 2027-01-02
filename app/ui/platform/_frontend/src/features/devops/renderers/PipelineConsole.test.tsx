@@ -6694,6 +6694,8 @@ it("resolves a pasted GitLab MR across authorized pages without storing or forwa
   const run = document.querySelector("[data-run-id]")?.textContent;
   expect(run).toContain(archiveRow.headCommit.slice(0, 8));
   expect(run).not.toContain(archiveRow.repositoryBindingId);
+  expect(run).toContain("MR !23");
+  await waitFor(() => expect(document.querySelector("[data-flow-id]")?.textContent).toContain("MR !23"));
   expect(document.querySelector("[data-action=clear-repository]")?.textContent).toContain(archiveRow.repositoryBindingId);
   expect(calls.mock.calls.some(([url]) => url.endsWith("?repositoryBindingId=checkout-bind&bindingDigest=" + encodeURIComponent(digest) + "&changeNumber=23"))).toBe(true);
   expect(JSON.stringify(window.history.state)).not.toContain(site.origin);
@@ -6701,6 +6703,7 @@ it("resolves a pasted GitLab MR across authorized pages without storing or forwa
   expect(document.querySelector("[data-action=clear-repository]")).toBeNull();
   await waitFor(() => expect(selectedRun()).toBe(runId));
   expect(calls.mock.calls.some(([url]) => url.endsWith("/changes?changeNumber=23"))).toBe(true);
+  expect(document.querySelector("[data-run-id]")?.textContent).toContain("MR #23");
   expect(calls.mock.calls.every(([url]) => !url.includes("gitlab") && !url.includes("/merge_requests/"))).toBe(true);
 });
 

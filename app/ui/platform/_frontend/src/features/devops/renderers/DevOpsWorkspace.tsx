@@ -21,7 +21,7 @@ import { deskPage, taskPage, devOpsMenu, type DevOpsView } from "./devOpsMenu";
 import { RiskAlerts, RiskNotice, useRiskInbox, type RiskTarget } from "./RiskInbox";
 import { MyWork, type VisitRecord, type WorkView } from "./MyWork";
 import { DevOpsWorkspaceLoading } from "./DevOpsWorkspaceLoading";
-import { changePage, projectChanges, useChangeNavigation } from "./changeNavigation";
+import { changePage, projectChanges, sameTaskMR, useChangeNavigation, validTaskMR } from "./changeNavigation";
 import styles from "./PipelineConsole.module.css";
 
 const ProjectDesk = lazy(() => import("./ProjectDesk"));
@@ -212,7 +212,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   // original task or QA read path with the current tenant and viewer.
   const taskOrigin = position.project === project && position.task && taskPage(position.task.tab) &&
     typeof position.task.id === "string" && /^task-[a-f0-9]{32}$/.test(position.task.id) &&
-    typeof position.task.run === "string" && /^pipeline-run-[a-f0-9]{48}$/.test(position.task.run)
+    (position.task.mr === undefined ? typeof position.task.run === "string" && /^pipeline-run-[a-f0-9]{48}$/.test(position.task.run)
+      : position.task.run === undefined && validTaskMR(position.task.mr))
     ? position.task : undefined;
   const inboxTask = position.project === project && position.inbox && validWorkTarget(position.inbox) &&
     taskView === (position.inbox.state === "VERIFY" ? "test-management" : "my-tasks") ? position.inbox : undefined;
@@ -627,6 +628,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (taskView && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
         <DevelopmentTasks view={taskView} fromInbox={inboxTask} resumeTask={inboxTask?.id ?? (taskOrigin?.tab === taskView ? taskOrigin.id : undefined)}
+          resumeMR={!inboxTask && taskOrigin?.tab === taskView ? taskOrigin.mr : undefined}
+          onMR={inboxTask ? undefined : (id, mr) => {
+            const target = projectChanges(project);
+            const task = { tab: taskView, id, mr };
+            write({ tab: taskView, project, home: projectHome, task }, false);
+            write({ tab: "project-changes", project, home: projectHome, task }, true, { ...target,
+              filters: { ...target.filters, q: "!" + mr.number, gitLab: { binding: mr.binding, digest: mr.digest } } });
+          }}
           clearResume={() => write({ tab: taskView, project, home: projectHome }, false)}
           onRun={inboxTask ? undefined : (pipelineId, runId, taskId) => {
           const target = projectChanges(project);
@@ -675,8 +684,9 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if ((location && (!selected || location.mode === "changes") || evidence) && verified) {
       const repository = evidence === "project-changes" && location?.filters.repositoryBindingId;
-      const fromTask = evidence === "logs" && taskOrigin && location?.selection?.runId === taskOrigin.run &&
-        location.filters.q === taskOrigin.run ? taskOrigin : undefined;
+      const fromTask = taskOrigin && location && (evidence === "project-changes" && sameTaskMR(taskOrigin.mr, location.filters) ||
+        evidence === "logs" && taskOrigin.run && location.selection?.runId === taskOrigin.run &&
+        location.filters.q === taskOrigin.run) ? taskOrigin : undefined;
       const back = () => {
         if (selected) setProject(selected.id);
         if (selected && fromTask) write({ tab: fromTask.tab, project, home: projectHome, task: fromTask });
@@ -690,7 +700,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
         <ProjectChanges view={evidence} key={project + "/" + evidence} subjectId={subjectId} salesClosed={salesClosed}
           backLabel={fromTask ? taskLabels("returnTask") : repository ? changes("backToRepositories") : backLabel} routes={routes} tenant={tenant} credential={credential} directory={verified}
-          fromTask={!!fromTask} fromWork={location?.fromWork} restorePipeline={restorePipeline}
+          fromTask={!!fromTask?.run} fromTaskMR={!!fromTask?.mr} fromWork={location?.fromWork} restorePipeline={restorePipeline}
           onCreateRelease={salesClosed || !pipelinesReady ? undefined : source => setDistribution({ project, source })}
           restoreRelated={restoreRelated} onRelated={({ pipelineId, runId, inputDigest }) => {
             if (location?.selection && location.selection.runId === runId && location.selection.pipelineId === pipelineId) {

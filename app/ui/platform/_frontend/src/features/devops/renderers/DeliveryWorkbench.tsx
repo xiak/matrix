@@ -209,7 +209,7 @@ function focusStage(flow: ChangeFlow) {
 }
 
 type ProjectReview = {
-  evidence: ChangeEvidence; stage?: Stage["key"];
+  evidence: ChangeEvidence; stage?: Stage["key"]; gitLabScope?: boolean;
   inlineStage?: boolean;
   choose?: (stage: Stage["key"]) => void;
   openPipeline?: () => void;
@@ -349,7 +349,7 @@ export function RunDetails(props: DetailProps) {
     data-review={review ? compact ? "compact" : "wide" : undefined}>
     <div className={styles.heading}>
       <div className={review?.changeActions ? styles.summary : styles.inline}>
-        <strong>MR #{flow.changeNumber}</strong>
+        <strong>MR {review?.gitLabScope ? "!" : "#"}{flow.changeNumber}</strong>
         {props.marker && <code title={flow.runId} data-workflow-run={flow.runId}>{props.marker}</code>}
         {review && !item && status === flow.checkState && <span>{changes("check")}</span>}
         <Outcome value={status} />

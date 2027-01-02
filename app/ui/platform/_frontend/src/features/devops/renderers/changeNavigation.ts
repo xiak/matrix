@@ -54,12 +54,25 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
   return value;
 }
 
+export type TaskMR = NonNullable<ChangeFilters["gitLab"]> & { number: number; filter?: "number" | "link" };
+
+export function validTaskMR(value?: TaskMR): value is TaskMR {
+  return !!value && Number.isSafeInteger(value.number) && value.number > 0 &&
+    (value.filter === undefined || value.filter === "number" || value.filter === "link") &&
+    validMRScope({ q: "!" + value.number, status: "", pipelineId: "", gitLab: value });
+}
+
+export function sameTaskMR(mr: TaskMR | undefined, filters: ChangeFilters) {
+  return validTaskMR(mr) && filters.gitLab?.binding === mr.binding && filters.gitLab.digest === mr.digest &&
+    filters.q === "!" + mr.number;
+}
+
 // Only the registered page id is shareable. A project choice and change
 // filters are scoped to this tab, tenant and session, and confer no access.
 type Position = { tab?: string; project?: string; home?: boolean; policy?: boolean;
   repositorySource?: { id: string; pages: string[] }; fromRepositories?: boolean;
   deskOrigin?: "projects" | "work"; fromDesk?: boolean; inbox?: WorkTarget;
-  task?: { tab: string; id: string; run: string } };
+  task?: { tab: string; id: string } & ({ run: string; mr?: never } | { mr: TaskMR; run?: never }) };
 type Entry = { position: Position; location?: ChangeLocation };
 const tabOf = (position: Position) => position.policy ? "plan-policy" : position.tab;
 function readEntry(owner: string | undefined, pages?: ReadonlySet<string>): Entry {
@@ -125,7 +138,8 @@ export function useChangeNavigation(owner: string | undefined, pages: ReadonlySe
         repositorySource: entry.position.repositorySource, fromRepositories: entry.position.fromRepositories
       } : {}),
       home: entry.position.home, task: next.project === entry.position.project &&
-        entry.position.task?.run === next.filters.q && next.selection?.runId === next.filters.q ? entry.position.task : undefined } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
+        (sameTaskMR(entry.position.task?.mr, next.filters) ||
+          entry.position.task?.run === next.filters.q && next.selection?.runId === next.filters.q) ? entry.position.task : undefined } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
   }, [entry.location?.pipelineFrom, entry.position, write]);
   return { ...entry, visit, write };
 }

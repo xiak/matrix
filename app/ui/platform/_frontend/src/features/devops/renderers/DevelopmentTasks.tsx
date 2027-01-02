@@ -5,13 +5,13 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, GitBranch, GitPullRequest, ListChecks, RefreshCw, RotateCcw, SquareTerminal, Workflow } from "lucide-react";
 import { Alert, Badge, Button, Checkbox, CreateButton, Dialog, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, UserReference, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
-import type { TaskOrigin } from "./changeNavigation";
+import type { TaskMR, TaskOrigin } from "./changeNavigation";
 import type { taskPage } from "./devOpsMenu";
-import { deliveryClient, type DeliveryRoutes, type TimingReference } from "../repositories/delivery";
+import { deliveryClient, exactMR, type DeliveryRoutes, type TimingReference } from "../repositories/delivery";
 import type { ResourceChoice, WorkTarget } from "../repositories/provisioning";
 import { severities, type Severity, developmentTasks, participantIds, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage, type TaskReplay, type WorkflowVerdict } from "../repositories/developmentTasks";
 import { requirementsClient, type RequirementSummary } from "../repositories/requirements";
-import { gitLabURL } from "../repositories/repositoryBindings";
+import { gitLabMR, gitLabURL } from "../repositories/repositoryBindings";
 import { GitLabLink } from "./GitLabLink";
 import { TaskWorkflow, type Playback } from "./TaskWorkflow";
 import { extendsTrace } from "../domain/workflowExecution";
@@ -29,6 +29,8 @@ type Props = {
   fromDesk?: DeskTask;
   view?: ReturnType<typeof taskPage>;
   resumeTask?: string;
+  resumeMR?: TaskMR;
+  onMR?(taskId: string, mr: TaskMR): void;
   fromRun?: TaskOrigin & { runId: string; pipelineId: string };
   clearResume?(): void;
   onRun?(pipelineId: string, runId: string, taskId: string): void;
@@ -50,9 +52,12 @@ function tone(state: string) {
   return "neutral";
 }
 
+const mrAddress = (value: string) => /^(?:[a-z][\w+.-]*:)?\/\//i.test(value.trim()) || value.includes("/-/merge_requests/");
+
 export default function DevelopmentTasks(props: Props) {
   const { project, tenant, subjectId, credential, routes, onExpired, salesClosed } = props;
   const t = useTranslations("DevelopmentTasks");
+  const changes = useTranslations("ProjectChanges");
   const c = useTranslations("Collection");
   const qa = useTranslations("TaskTesting");
   const { testing = false } = props;
@@ -79,7 +84,7 @@ export default function DevelopmentTasks(props: Props) {
   });
   const [revision, refresh] = useState(0);
   const [reading, show] = useState<{ kind: "requirement"; taskId: string } | { kind: "log"; pipelineId: string; runId: string }>();
-  const returnTarget = useRef<string>(undefined);
+  const returnTarget = useRef<string>(props.resumeMR ? '[data-action="task-mr-checks"]' : undefined);
   const workspace = useRef<HTMLElement>(null);
   const [problem, fail] = useState<Failure>();
   const [busy, setBusy] = useState(false);
@@ -98,7 +103,7 @@ export default function DevelopmentTasks(props: Props) {
   const scheduling = selection === "plan";
   const id = creating || scheduling ? undefined : selection;
   const from = props.requirement;
-  const { fromRun, fromDesk, fromInbox } = props;
+  const { fromRun, fromDesk, fromInbox, resumeMR } = props;
   const returnToSource = !!fromDesk && id === fromDesk.row.id || !!fromInbox && id === fromInbox.id;
   const submitted = notice === "tested";
   const load = useMemo(() => async (signal: AbortSignal) => {
@@ -106,6 +111,11 @@ export default function DevelopmentTasks(props: Props) {
     const row = data.items[0];
     // Keep the original assignment and frozen source when opening a card.
     // A fresh task may have advanced. Never reuse an earlier MR or instance.
+    if (id && resumeMR && (row?.id !== id || row.bindingId !== resumeMR.binding ||
+        row.bindingDigest !== resumeMR.digest || row.mergeRequest !== resumeMR.number ||
+        !gitLabURL(data.gitLab, row.bindingId, { kind: "mr", iid: resumeMR.number }))) {
+      throw new HttpProblem(409, "TASK_CONTEXT_CHANGED");
+    }
     if (fromInbox && id === fromInbox.id) {
       const source = fromInbox;
       const round = source.testVersion ?? (source.state === "AVAILABLE" ? 0 : undefined);
@@ -138,7 +148,7 @@ export default function DevelopmentTasks(props: Props) {
       throw new HttpProblem(409, "TASK_REQUIREMENT_CHANGED");
     }
     return data;
-  }, [api, id, testing, from, fromRun, fromDesk, fromInbox, submitted]);
+  }, [api, id, testing, from, fromRun, fromDesk, fromInbox, resumeMR, submitted]);
   const first = useProjectRead(load, onExpired, undefined, 0, revision);
   const [update, publish] = useState<{ source: typeof first; value: NonNullable<typeof first> }>();
   const result = first && update?.source === first ? update.value : first;
@@ -178,9 +188,32 @@ export default function DevelopmentTasks(props: Props) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [first, id, load, problem, reading]);
   const { paginate, reset } = useCursorPagination({ index: 0, first() {} });
-  const { search, matches, empty } = useDirectorySearch("task-search", t("search"), reset);
+  const { search: query, matches, empty } = useDirectorySearch("task-search", t("search"), reset,
+    resumeMR?.filter ? "!" + resumeMR.number : "");
+  // Keep a pasted link bound to the authorized repository revision, even when the list refreshes.
+  const [mrLink, bind] = useState<TaskMR | null | undefined>(resumeMR?.filter === "link" ? resumeMR : undefined);
   const error = problem ?? result?.error;
   const page = error === "denied" || error === "changed" ? undefined : result?.data;
+  const site = page?.gitLab;
+  const search = { ...query, onChange(value: string) {
+    // Allow ordinary branch fragments, but never search task text for a pasted address.
+    if (mrAddress(value)) {
+      const mr = gitLabMR(value);
+      if (site && mr && gitLabURL(site, site.repositoryBindingId, { kind: "mr", iid: mr.iid }) === mr.href) {
+        bind({ binding: site.repositoryBindingId, digest: site.bindingDigest, number: mr.iid, filter: "link" });
+        query.onChange("!" + mr.iid);
+      } else {
+        bind(null);
+        query.onChange("");
+      }
+      return;
+    }
+    bind(undefined);
+    query.onChange(value);
+  } };
+  const number = exactMR(search.value);
+  const invalidLink = mrLink !== undefined && (!mrLink || site?.repositoryBindingId !== mrLink.binding ||
+    site.bindingDigest !== mrLink.digest || !gitLabURL(site, mrLink.binding, { kind: "mr", iid: mrLink.number }));
   const names = useMemo(() => participantNames(t, page, page?.ownerId), [t, page]);
   const canDevelop = !fromRun && !salesClosed && page?.canDevelop;
   const task = id && page ? page.items[0] : undefined;
@@ -312,8 +345,9 @@ export default function DevelopmentTasks(props: Props) {
   const summary = useWorkflowStates(api, page, scope, onExpired);
   const checking = !!scope && !summary;
   const current = filtered.filter(row => matchesOwner(row) && (!filter || page && filter === (plannedIteration(page, row)?.id ?? "backlog")) &&
-    matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, names.get(row.ownerId)?.label ?? "", row.sourceBranch, row.requirementId ?? "", row.requirementTitle ?? "", row.workflowId, summary?.data?.get(row.id)?.instanceId ?? "",
-      row.mergeRequest ? "!" + row.mergeRequest : ""));
+    !invalidLink && (number !== undefined ? row.mergeRequest === number :
+      matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, names.get(row.ownerId)?.label ?? "", row.sourceBranch, row.requirementId ?? "", row.requirementTitle ?? "", row.workflowId, summary?.data?.get(row.id)?.instanceId ?? "",
+        row.mergeRequest ? "!" + row.mergeRequest : "")));
   const selected = overview && condition !== "all" ? current.filter(row =>
     !checking && category(row, summary?.data) === condition) : current;
   const visible = paginate(selected);
@@ -349,11 +383,19 @@ export default function DevelopmentTasks(props: Props) {
     return <TaskLog task={task} runId={reading.runId} pipelineId={reading.pipelineId}
       credential={credential} routes={routes} onExpired={onExpired} onDenied={denied} onBack={backFromRead} />;
   }
-  return <section ref={workspace} data-development-tasks={project.id} data-testing={testing || undefined} className={styles.page} aria-label={pageTitle}>
+  return <section ref={workspace} data-development-tasks={project.id} data-testing={testing || undefined} className={styles.page} aria-label={pageTitle}
+    onPasteCapture={event => {
+      if (event.target !== search.focusRef.current) return;
+      const value = event.clipboardData.getData("text/plain");
+      if (mrAddress(value)) {
+        event.preventDefault();
+        search.onChange(value);
+      }
+    }}>
     <PageHeader title={creating ? t("new") : scheduling ? t("plan") : task?.title ?? pageTitle} context={error === "denied" ? project.name : props.requirement?.title ?? project.name} focus
       scrollKey={selection ?? (testing ? "test-management" : "task-management")}
       back={{ label: selection ? listBack : props.backLabel, disabled: busy, onClick: () => selection && !fromRun && !returnToSource ? navigate() : props.onBack() }}
-      search={!selection && page ? search : undefined}
+      search={!selection && page ? { ...search, invalid: invalidLink || number === null, placeholder: t("searchHint") } : undefined}
       refresh={!creating || error ? { action: "refresh-tasks", label: t("refresh"), disabled: busy, refreshing: !result,
         onClick: () => { fail(undefined); refresh(v => v + 1); } } : undefined}
       actions={canDevelop && page && (!selection ?
@@ -399,7 +441,8 @@ export default function DevelopmentTasks(props: Props) {
     {!selection ? <DirectoryTable className={styles.table} aria-label={pageTitle} columns={columns}
       page={visible}
       loading={!result || checking && condition !== "all"} error={warning}
-      empty={search.value.trim() || queue || filter || owner || overview && condition !== "all" ? { ...empty,
+      empty={invalidLink || search.value.trim() || queue || filter || owner || overview && condition !== "all" ? { ...empty,
+        title: invalidLink ? t("invalidMRLink") : number === null ? changes("invalidNumber") : empty.title,
         action: <Button size="small" variant="secondary" onClick={() => {
           search.onChange(""); filterQueue(""); selectOwner(""); filterBy(""); filterCheck("all"); reset();
         }}>{c("resetQuery")}</Button> } : { title: instances ? desk("noRuns") : testing ? qa("empty") : t("empty"), icon: <ListChecks aria-hidden />,
@@ -448,8 +491,13 @@ export default function DevelopmentTasks(props: Props) {
         <Context page={page} />
       </form>}
       {task && page && <TaskDetails key={task.id} playback={{ cursor, play }} page={page} task={task} linked={requirementLink(task)}
-        review={!page.testing && !task.merge && task.mergeRequest && gitLabURL(page.gitLab, task.bindingId, { kind: "mr", iid: task.mergeRequest }) &&
-          <TaskMRStatus api={api} task={task} viewer={page.ownerId} onExpired={onExpired} invalidate={fail} />}
+        review={task.mergeRequest && gitLabURL(page.gitLab, task.bindingId, { kind: "mr", iid: task.mergeRequest }) && <>
+          {props.onMR && <Button size="small" variant="ghost" data-action="task-mr-checks" disabled={busy}
+            onClick={() => props.onMR?.(task.id, { binding: task.bindingId, digest: task.bindingDigest, number: task.mergeRequest!,
+              filter: number === task.mergeRequest ? mrLink ? "link" : "number" : undefined })}>
+            <ListChecks aria-hidden />{t("mrChecks")}</Button>}
+          {!page.testing && !task.merge && <TaskMRStatus api={api} task={task} viewer={page.ownerId} onExpired={onExpired} invalidate={fail} />}
+        </>}
         rerun={!salesClosed && !testing && !fromRun && !busy && task.instanceId && !task.merge ? {
           api, onExpired, invalidate: fail,
           receipt: receipt?.api === api && receipt.instance === task.instanceId ? receipt : undefined,
