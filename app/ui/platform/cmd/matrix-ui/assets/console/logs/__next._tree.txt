@@ -3,10 +3,10 @@
 :HL["/_next/static/chunks/2o5fw6s7qhrg9.css","style"]
 :HL["/_next/static/chunks/2nn_-swyo5c3h.css","style"]
 :HL["/_next/static/chunks/3ohpwbnsuv6nd.css","style"]
-:HL["/_next/static/chunks/05tshs-p2q-0f.css","style"]
+:HL["/_next/static/chunks/1spt8dku3czax.css","style"]
 :HL["/_next/static/chunks/0-3xe5ddkdqh-.css","style"]
 :HL["/fonts/InterVariable.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
 3:[["children",{"s":"__PAGE__","h":160}]]
 2:[["children",{"s":"logs","h":96,"c":"$Q3"}]]
 1:[["children",{"s":"console","h":96,"c":"$Q2"}]]
-0:{"b":"matrix-e81f861ec7c6b3390dd4","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"matrix-46396f66bb0dc4a20453","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
