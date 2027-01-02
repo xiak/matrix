@@ -367,6 +367,21 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 			})
 		}
 	})
+	t.Run("exact run read explains the check without disclosing it to a different grant", func(t *testing.T) {
+		stopped := r
+		stopped.Status.State, stopped.Status.Stage, stopped.Status.Reason = devops.PipelineRunFailed, devops.PipelineRunStageFetch, devops.PipelineRunReasonCommitMismatch
+		ledger := Ledger{Store: &changeArchive{evidence: RunEvidence{Run: stopped}}}
+		read := func(id devops.ResourceID) (ChangeDetail, error) {
+			return ledger.Change(t.Context(), r.ProjectID, r.PipelineID, r.ID, decision(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, r.ProjectID),
+				decision(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, r.PipelineID), decision(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, id))
+		}
+		if detail, err := read(r.ID); err != nil || detail.Issue == nil || detail.Issue.Stage != "FETCH" || detail.Issue.Reason != "COMMIT_MISMATCH" || detail.Flow.Reason != "CHECK_FAILED" {
+			t.Fatal(detail.Issue, err)
+		}
+		if detail, err := read("another"); err == nil || detail.Issue != nil {
+			t.Fatal("crossed run authorization", detail.Issue)
+		}
+	})
 	t.Run("historical project detail uses the original signed deployment and rollback", func(t *testing.T) {
 		now := Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: domain.ContentDigest([]byte("replacement"))}
 		repo := &changeArchive{now: now, evidence: evidence, enrollment: enrollment}
@@ -1533,7 +1548,7 @@ func checkReleaseAuthority(t *testing.T, source ReleaseSource, planned bool, key
 		list.Resource.ID = "collection"
 		list.List = true
 		r.reader = viewer.Subject.ID
-		page, err := l.PersonalWork(t.Context(), list, "", permit, func() (port.Authorization, error) { return port.Authorization{}, port.ErrAuthorizationUnavailable })
+		page, err := l.PersonalWork(t.Context(), list, "", permit, func() (port.Authorization, error) { return port.Authorization{}, port.ErrAuthorizationUnavailable }, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

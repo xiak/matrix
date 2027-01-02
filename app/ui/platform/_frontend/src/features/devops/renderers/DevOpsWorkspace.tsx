@@ -11,7 +11,7 @@ import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
 import { useProjectRead } from "./useProjectRead";
-import { projectActions, projectWorkspace, setupClient, type Directory, type ResourceChoice } from "../repositories/provisioning";
+import { projectActions, projectWorkspace, validWorkTarget, setupClient, type Directory, type ResourceChoice } from "../repositories/provisioning";
 import { type ChangeReference, type DeliveryRoutes, installedRoutes, pipelineID } from "../repositories/delivery";
 import type { ReviewLink } from "../repositories/releaseFlow";
 import type { ReleaseSource } from "../repositories/softwareReleases";
@@ -85,6 +85,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const messages = useMessages();
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
+  const taskLabels = useTranslations("DevelopmentTasks");
+  const deskLabels = useTranslations("ProjectWorkspace");
   const usage = useTranslations("ModuleUsage");
   const tasks = useTranslations("TaskMarket");
   const policy = useTranslations("PlanPolicy");
@@ -180,14 +182,25 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const desk = deskPage(tab);
   const taskView = taskPage(tab);
   const evidence = changePage(tab);
+  // Browser history carries only a navigation hint. Reopen through the
+  // original task or QA read path with the current tenant and viewer.
+  const taskOrigin = position.project === project && position.task && taskPage(position.task.tab) &&
+    typeof position.task.id === "string" && /^task-[a-f0-9]{32}$/.test(position.task.id) &&
+    typeof position.task.run === "string" && /^pipeline-run-[a-f0-9]{48}$/.test(position.task.run)
+    ? position.task : undefined;
+  const inboxTask = position.project === project && position.inbox && validWorkTarget(position.inbox) &&
+    taskView === (position.inbox.state === "VERIFY" ? "test-management" : "my-tasks") ? position.inbox : undefined;
   const insight = tab === "alerts" || tab === "risk-register" || tab === "delivery-insights";
   const needsProject = verified ? !position.project && verified.projects.length > 1 || !verified.projects.some(p => p.id === project) : refreshing;
-  const authoring = !!verified && !needsProject && !salesClosed &&
-    (tab === "compose" || tab === "node-market" || tab === "task-market");
+  const planningPage = tab === "requirements" || tab === "jira" || tab === "release-calendar" || tab === "release-plans" ||
+    !!planning && planning.project === project;
+  const authoring = !!verified && !needsProject && (planningPage ||
+    !salesClosed && (tab === "compose" || tab === "node-market" || tab === "task-market"));
+  const [grantRevision, refreshGrants] = useState(0);
   const readGrants = useMemo(() => authoring && subjectId && project
     ? (signal: AbortSignal) => projectWorkspace(routes, tenant, credential, subjectId, project, signal) : undefined,
   [authoring, routes, tenant, credential, subjectId, project]);
-  const grants = useProjectRead(readGrants, () => { invalidate("denied"); expire(credential); });
+  const grants = useProjectRead(readGrants, () => { invalidate("denied"); expire(credential); }, undefined, 0, grantRevision);
   const canModel = !!grants?.data?.has(projectActions.ReleaseEdit);
   const mayActivate = !!grants?.data?.has(projectActions.ReleaseActivate);
   const destination = chooseReview ? "project-review" : tab && tab !== "projects" && needsProject ? tab : undefined;
@@ -283,7 +296,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           items.some(p => p.id === previous) ? previous : "");
         setDirectory({ projects: items, connections: [], pipelines: [] });
         setRefreshing(false);
-        if (publishMenu && view === "overview" && !location) {
+        if (publishMenu && (view === "overview" || desk || managing || position.fromDesk) && !location) {
           setStatus({ "source-connections": "idle", pipelines: "idle" });
         } else for (const key of optional) read(key);
       } else {
@@ -309,7 +322,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     read(kind);
   }
   // The personal landing page has no dependency on Git or pipeline setup.
-  const showDelivery = !!verified && !direct && (view !== "overview" || projectHome);
+  const showDelivery = !!verified && !direct && !desk && !managing && (projectHome || !position.fromDesk && view !== "overview");
   const needPipelines = !!verified && !direct && (showDelivery || !!location || !!evidence || managing ||
     !!destination || !!distribution || !!releasePage || tab === "deployment-watch" || tab === "software-releases" || tab === "release-plans" || tab === "task-market");
   const loadOptional = useEffectEvent((kind: OptionalDirectory) => {
@@ -408,10 +421,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setAdding(false);
     focusAfterBack.current = undefined;
   }, [location, project]);
-  const backLabel = projectHome || !publishMenu ? t("backToProjectWorkspace")
+  const viaDesk = position.fromDesk && position.project === project && tab !== "project-desk";
+  const fromDirectory = tab === "project-desk" && position.deskOrigin === "projects";
+  const backLabel = viaDesk ? deskLabels("returnDesk") : fromDirectory ? t("backToProjects")
+    : projectHome || !publishMenu ? t("backToProjectWorkspace")
     : view === "overview" ? t("backToWork") : t("returnTo", { page: t(`views.${view}`) });
-  const backToParent = () => write(projectHome ? { tab: "projects", project, home: true } : {});
-  const openPage = useCallback((page: string, id?: string) => {
+  const backToParent = () => write(viaDesk ? { tab: "project-desk", project, deskOrigin: position.deskOrigin }
+    : fromDirectory ? { tab: "projects" } : projectHome ? { tab: "projects", project, home: true } : {});
+  const openPage = useCallback((page: string, id?: string, fromDesk = false) => {
     if (!verified || opening) return;
     if (!id && verified.projects.length > 1) {
       leavePage();
@@ -438,7 +455,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     } else {
       const change = changePage(page) ? page === tab && location?.project === target ?
         { ...location, mode: "changes" as const } : projectChanges(target) : undefined;
-      write({ tab: page, project: target, home: projectHome }, true, change);
+      write({ tab: page, project: target, home: projectHome,
+        ...(fromDesk ? { fromDesk, deskOrigin: position.deskOrigin } : {}) }, true, change);
     }
   }, [destination, leavePage, location, tab, opening, canLoadPipelines, verified, write, position, projectHome]);
   const projectPending = !verified && !direct && !problem;
@@ -490,7 +508,10 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (desk && selected) return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <ProjectDesk key={JSON.stringify([partition, project, desk])} page={desk} subjectId={subjectId} project={selected}
         tenant={tenant} routes={routes} credential={credential} matrixLogin={matrixLogin} salesClosed={salesClosed} hosting={hosting}
-        open={id => openPage(id, project)} backLabel={backLabel} onBack={backToParent} onExpired={() => expire(credential)} />
+        open={id => openPage(id, project, desk === "project-desk")}
+        openDelivery={status.pipelines === "denied" ? undefined : () =>
+          write({ tab: "projects", home: true, project, fromDesk: true, deskOrigin: position.deskOrigin })}
+        backLabel={backLabel} onBack={backToParent} onExpired={() => expire(credential)} />
     </Suspense>;
     if ((tab === "software-releases" || distribution?.project === project) && selected && verified && pipelinesReady) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
@@ -539,7 +560,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (tab === "release-plans" && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ReleasePlans key={JSON.stringify([partition, selected.id])} project={selected} subjectId={subjectId}
+        <ReleasePlans grants={grants?.data} onRefreshGrants={() => refreshGrants(n => n + 1)} key={JSON.stringify([partition, selected.id])} project={selected} subjectId={subjectId}
           routes={routes} tenant={tenant} credential={credential} backLabel={backLabel} salesClosed={salesClosed}
           pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === selected.id) : undefined}
           onExpired={() => { invalidate("denied"); expire(credential); }} onBack={backToParent} />
@@ -547,19 +568,30 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (taskView && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <DevelopmentTasks view={taskView} onRun={(pipelineId, runId) => {
+        <DevelopmentTasks view={taskView} fromInbox={inboxTask} resumeTask={inboxTask?.id ?? (taskOrigin?.tab === taskView ? taskOrigin.id : undefined)}
+          clearResume={() => write({ tab: taskView, project, home: projectHome }, false)}
+          onRun={inboxTask ? undefined : (pipelineId, runId, taskId) => {
           const target = projectChanges(project);
-          write({ tab: "logs", project, home: projectHome }, true, { ...target, filters: { ...target.filters, pipelineId, q: runId },
+          const task = { tab: taskView, id: taskId, run: runId };
+          write({ tab: taskView, project, home: projectHome, task }, false);
+          write({ tab: "logs", project, home: projectHome, task }, true, { ...target, filters: { ...target.filters, pipelineId, q: runId },
             selection: { pipelineId, runId, stage: "CHECK" } });
-        }} testing={tab === "test-management" || tab === "defects"} key={JSON.stringify([partition, selected.id, tab])} project={selected} subjectId={subjectId}
+        }} testing={tab === "test-management" || tab === "defects"} key={JSON.stringify([partition, selected.id, tab, inboxTask?.id])} project={selected} subjectId={subjectId}
           routes={routes} tenant={tenant} credential={credential} backLabel={backLabel} salesClosed={salesClosed}
           onExpired={() => { invalidate("denied"); expire(credential); }}
-          onBack={() => { focusAfterBack.current = tab === "test-management" ? "testing" : "development"; backToParent(); }} />
+          onBack={() => {
+            if (!inboxTask) focusAfterBack.current = tab === "test-management" ? "testing" : "development";
+            backToParent();
+          }} />
       </Suspense>;
     }
     if (tab === "project-repositories" && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ProjectRepositories key={project} matrixLogin={matrixLogin} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
+        <ProjectRepositories key={project} onChanges={repositoryBindingId => {
+            const target = projectChanges(project);
+            write({ tab: "project-changes", project, home: projectHome }, true,
+              { ...target, filters: { ...target.filters, repositoryBindingId } });
+          }} onConnections={() => openPage("connections", project)} matrixLogin={matrixLogin} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "repositories"; backToParent(); }} />
       </Suspense>;
@@ -568,19 +600,29 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
         <ProjectRequirements calendar={tab === "release-calendar"} jiraAccess={tab === "jira"} key={project + "/" + tab} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           subjectId={subjectId} salesClosed={salesClosed} linked={planning?.linked}
+          grants={grants?.data} onRefreshGrants={() => refreshGrants(n => n + 1)}
           onBack={() => { if (planning) setPlanning(undefined); else { focusAfterBack.current = "requirements"; backToParent(); } }}
           onExpired={() => expire(credential)} />
       </Suspense>;
     }
     if ((location && (!selected || location.mode === "changes") || evidence) && verified) {
-      const back = () => { if (selected) setProject(selected.id); visit(undefined, true); };
+      const repository = evidence === "project-changes" && location?.filters.repositoryBindingId;
+      const fromTask = evidence === "logs" && taskOrigin && location?.selection?.runId === taskOrigin.run &&
+        location.filters.q === taskOrigin.run ? taskOrigin : undefined;
+      const back = () => {
+        if (selected) setProject(selected.id);
+        if (selected && fromTask) write({ tab: fromTask.tab, project, home: projectHome, task: fromTask });
+        else if (selected && repository) write({ tab: "project-repositories", project, home: projectHome });
+        else visit(undefined, true);
+      };
       if (!selected) return <>
         <PageHeader title={changes("title")} back={{ label: backLabel, onClick: back }} />
         <Alert status="warning">{t("denied")}</Alert>
       </>;
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ProjectChanges view={evidence} key={project + "/" + evidence} backLabel={backLabel} routes={routes} tenant={tenant} credential={credential} directory={verified}
-          fromWork={!!location && workView.anchor === project + "/" + location.filters.q}
+        <ProjectChanges view={evidence} key={project + "/" + evidence} subjectId={subjectId} salesClosed={salesClosed}
+          backLabel={fromTask ? taskLabels("returnTask") : repository ? changes("backToRepositories") : backLabel} routes={routes} tenant={tenant} credential={credential} directory={verified}
+          fromTask={!!fromTask} fromWork={!fromTask && !!location && workView.anchor === project + "/" + location.filters.q}
           onCreateRelease={salesClosed || !pipelinesReady ? undefined : source => setDistribution({ project, source })}
           onRelated={({ pipelineId, runId, inputDigest }) => setPlanning({ project, linked: { pipelineId, runId, inputDigest } })}
           location={location ?? projectChanges(project)} visit={visit} onBack={back} onExpired={() => expire(credential)} />
@@ -636,17 +678,19 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     </Suspense>;
   }
   const linked = routes.devops !== installedRoutes.devops;
-  const products = [[GitBranch, "Gitea", git, linked], [Boxes, "Zot", zot, linked], [Server, t("hosting"), hosting, false]] as const;
   const resources = <Card.Facts layout="summary" className={styles.resources}>
-      {products.map(([Icon, name, present, connection]) => {
-        const available = connection ? connected : present;
-        return <div key={name}>
-          <dt><Icon aria-hidden />{name}</dt>
-          <dd><Badge status={available ? "success" : "neutral"}>
-            {t(connection ? !connectionsReady ? "unconfirmed" : connected ? "connected" : "notConnected" : present ? "installed" : "notInstalled")}</Badge></dd>
-        </div>;
-      })}
-    </Card.Facts>;
+    {linked ? <>
+      <div><dt><GitBranch aria-hidden />{t("sourceAccess")}</dt>
+        <dd><Badge status={connected ? "success" : "neutral"}>{connectionsReady
+          ? t("visibleConnections", { count: verified?.connections.length ?? 0 }) : t("unconfirmed")}</Badge></dd></div>
+      <div><dt><Boxes aria-hidden />{t("artifactRegistry")}</dt>
+        <dd><Badge status="neutral">{t("pipelineDestination")}</Badge></dd></div>
+    </> : ([[GitBranch, "Gitea", git], [Boxes, "Zot", zot]] as const).map(([Icon, name, present]) =>
+      <div key={name}><dt><Icon aria-hidden />{name}</dt>
+        <dd><Badge status={present ? "success" : "neutral"}>{t(present ? "installed" : "notInstalled")}</Badge></dd></div>)}
+    <div><dt><Server aria-hidden />{t("hosting")}</dt>
+      <dd><Badge status={hosting ? "success" : "neutral"}>{t(hosting ? "installed" : "notInstalled")}</Badge></dd></div>
+  </Card.Facts>;
   const recheck = direct === "ready" && selected;
   const reloadLabel = t(recheck ? "recheckProject" : "reloadResources");
   const projectState = verified ? "ready" : direct === "prompt" ? "denied" : direct ?? problem ?? "loading";
@@ -661,10 +705,15 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     size="small" onClick={() => { setExpectedReview(undefined); setReleasePage("review"); }}>
     <ClipboardCheck aria-hidden /><span>{composer("review.title")}</span>
   </Button>;
+  function projectEntry(id: string) {
+    if (publishMenu && subjectId) {
+      write({ tab: "project-desk", project: id, deskOrigin: managing ? "projects" : "work" });
+    } else write({ tab: "projects", home: true, project: id });
+  }
   function enter(id: string) {
     if (!verified?.projects.some(item => item.id === id) || locked) return;
     selectProject(id);
-    write({ tab: "projects", home: true, project: id });
+    projectEntry(id);
     setSwitching(false);
   }
   if (work && !active && !problem && !refreshing) return <div className={styles.workspace} data-project-directory={projectState}>
@@ -702,7 +751,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         <PageHeader title={t("chooseFor", { label })} search={projectSearch} filters={projectFilters}
           refresh={{ label: reloadLabel, refreshing: readingResources, onClick: refresh }}
           back={{ label: chooseReview ? t("backToWork") : backLabel, onClick: () => chooseReview ? setChooseReview(false) : backToParent() }} />
-        {verified ? <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" counts={pipelineCounts}
+        {verified ? <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" counts={pipelineCounts} pipelineAccessDenied={status.pipelines === "denied"}
           disabled={locked || (destination === "software-releases" || destination === "deployment-watch") && !canLoadPipelines}
           enter={id => openPage(destination, id)} /> : <Card.Loading label={t("loadingWorkspace")} />}
       </> : <MyWork projects={verified?.projects ?? []} refreshing={refreshing} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
@@ -710,6 +759,12 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         refresh={refresh}
         view={workView} setView={setWorkView}
         menu={menu.items} recent={recent} openDirectory={() => write({ tab: "projects" })} openProject={enter} openPage={openPage}
+        openTask={(id, target) => {
+          if (!verified?.projects.some(item => item.id === id) || opening) return;
+          leavePage();
+          setProject(id);
+          write({ tab: target.state === "VERIFY" ? "test-management" : "my-tasks", project: id, inbox: target });
+        }}
         openReview={(id, batch) => {
           openPage("project-review", id);
           if (id && batch) setExpectedReview({ projectId: id, version: batch.version, digest: batch.digest, expiresAt: batch.expiresAt });
@@ -744,7 +799,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         onCreated={item => {
           selectProject(item.id);
           setDirectory(current => current && { ...current, projects: [item, ...current.projects] });
-          if (managing) write({ tab: "projects", home: true, project: item.id });
+          if (managing) projectEntry(item.id);
         }} />
     </div>;
   }
@@ -774,7 +829,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     <RiskNotice inbox={inbox} />
     <PageHeader title={t(managing ? "manageProjects" : projectHome ? "projectWorkspace" : work ? "myWork" : `views.${view}`)}
       scrollKey={managing ? "devops-projects" : projectHome ? "project-home" : pageView} focus={managing}
-      back={projectHome ? { label: t("backToProjects"), onClick: () => write({ tab: "projects" }) } : undefined}
+      back={projectHome ? viaDesk ? { label: backLabel, onClick: backToParent } :
+        { label: t("backToProjects"), onClick: () => write({ tab: "projects" }) } : undefined}
       context={!managing && pageView === "environments" ? version : projectPicker}
       search={managing && ((verified && active) || refreshing) ? projectSearch : undefined}
       filters={managing && (active || refreshing) && projectFilters}
@@ -826,7 +882,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       </div>}
       {verified && optional.map(kind => {
         const state = status[kind];
-        if (state === "idle") return null;
+        if (state === "idle" || managing && state === "denied") return null;
         const label = t(kind === "pipelines" ? "pipeline" : "connection");
         if (state === "ready") return <span hidden key={kind} data-directory={kind} data-state={state} />;
         if (state === "loading") return <Fragment key={kind}>
@@ -840,10 +896,10 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           </div>
         </Alert>;
       })}
-      {verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
+      {!managing && verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
       {removed && <Alert status="warning">{t("missing")}</Alert>}
       {managing && verified && active && <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project={project}
-        counts={pipelineCounts} disabled={locked} examples={examples} enter={enter} />}
+        counts={pipelineCounts} pipelineAccessDenied={status.pipelines === "denied"} disabled={locked} examples={examples} enter={enter} />}
       {!managing && (active || checkingEnvironment) && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
         view={pageView} commandSlot={commandSlot} sample={sample}
         routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
@@ -859,7 +915,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   </div>;
 }
 
-function ProjectDirectory({ list, update, resetSearch, directory, project, counts, disabled, enter, examples = [] }: {
+function ProjectDirectory({ list, update, resetSearch, directory, project, counts, pipelineAccessDenied, disabled, enter, examples = [] }: {
+  pipelineAccessDenied: boolean;
   directory: Directory; project: string; counts?: ReadonlyMap<string, number>; disabled: boolean; enter(id: string): void;
   list: typeof initialProjectList; update(list: typeof initialProjectList): void; resetSearch(): void;
   examples?: ResourceChoice[];
@@ -904,7 +961,8 @@ function ProjectDirectory({ list, update, resetSearch, directory, project, count
           </div></td>
           <td {...columns.cell("id")}><bdi>{item.id}</bdi></td>
           <td {...columns.cell("pipelines")}>
-            {local || counts ? t("pipelineCount", { count: local ? 0 : counts?.get(item.id) ?? 0 }) : t("unconfirmed")}
+            {local || counts ? t("pipelineCount", { count: local ? 0 : counts?.get(item.id) ?? 0 }) :
+              t(pipelineAccessDenied ? "noPipelineRead" : "unconfirmed")}
           </td>
         </Table.Row>;
       }}

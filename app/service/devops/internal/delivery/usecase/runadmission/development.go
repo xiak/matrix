@@ -15,14 +15,20 @@ import (
 )
 
 type DevelopmentRecord struct {
-	OutdatedRepair bool
-	LatestRepair   *DevelopmentRecord
-	Task           domain.DevelopmentTask
-	Tests          *domain.TaskVerification
-	Merge          *domain.TaskMerge
-	Key, Request   string
+	RequirementTitle         string
+	LatestRequirementVersion uint64
+	OutdatedRepair           bool
+	LatestRepair             *DevelopmentRecord
+	Task                     domain.DevelopmentTask
+	Tests                    *domain.TaskVerification
+	Merge                    *domain.TaskMerge
+	Key, Request             string
 }
 type developmentTransaction interface {
+	TaskInvocation(context.Context, devops.ResourceID, devops.ResourceID) (string, string, error)
+	SelectedDevelopmentRecords(context.Context, domain.DevelopmentRoute, []string) ([]DevelopmentRecord, error)
+	LoadWorkflows(context.Context, devops.ResourceID, []string) (map[string]domain.WorkflowInstance, error)
+	DevelopmentChecks(context.Context, devops.ResourceID, []devops.ResourceID) ([]devops.PipelineRun, error)
 	WorkflowTransaction
 	ReviewRecords(context.Context, domain.DevelopmentRoute, string) ([]DevelopmentRecord, error)
 	PreviousTaskTest(context.Context, domain.DevelopmentRoute, string) (domain.TaskTestEvent, bool, error)
@@ -61,13 +67,59 @@ func NewDevelopment(u *Usecase, routes []domain.DevelopmentRoute, git Developmen
 	return &Development{u, append([]domain.DevelopmentRoute(nil), routes...), git, reader}, nil
 }
 
+// The pipeline's actual state and its acknowledgment by the workflow are
+// separate facts. A finished run can still be waiting for the workflow.
+type DevelopmentCheck struct {
+	State       devops.PipelineRunState `json:"checkState"`
+	Input       string                  `json:"inputDigest"`
+	Revision    string                  `json:"revisionDigest"`
+	StartedAt   time.Time               `json:"startedAt"`
+	CompletedAt *time.Time              `json:"completedAt,omitempty"`
+	Issue       *domain.CheckIssue      `json:"issue,omitempty"`
+}
 type DevelopmentRun struct {
+	Name     string            `json:"name"`
+	Check    *DevelopmentCheck `json:"check,omitempty"`
 	Node     string            `json:"nodeId"`
 	Pipeline devops.ResourceID `json:"pipelineId"`
 	domain.WorkflowStep
 }
+
+// TaskWorkflowTrace is the MR-specific public projection. No ticket payload,
+// authorization decision, external account or executor message is included.
+type TaskWorkflowTrace struct {
+	Version uint64                `json:"version"`
+	Start   domain.WorkflowStart  `json:"start"`
+	Graph   domain.WorkflowGraph  `json:"graph"`
+	Events  []TaskWorkflowReceipt `json:"events"`
+}
+type TaskWorkflowReceipt struct {
+	Sequence int                     `json:"sequence"`
+	Kind     string                  `json:"kind"`
+	Node     string                  `json:"nodeId"`
+	At       time.Time               `json:"recordedAt"`
+	Run      devops.ResourceID       `json:"runId,omitempty"`
+	Input    string                  `json:"inputDigest,omitempty"`
+	Outcome  devops.PipelineRunState `json:"outcome,omitempty"`
+	Reason   string                  `json:"reason,omitempty"`
+}
+
+func taskTrace(i domain.WorkflowInstance) *TaskWorkflowTrace {
+	h := &TaskWorkflowTrace{Version: i.Version, Start: i.Start, Graph: i.ExecutionGraph(), Events: make([]TaskWorkflowReceipt, len(i.Events))}
+	for j, e := range i.Events {
+		h.Events[j] = TaskWorkflowReceipt{
+			Sequence: e.Sequence, Kind: e.Kind, Node: e.Node, At: e.At,
+			Run: e.Run, Input: e.Input, Outcome: e.Outcome, Reason: e.Reason,
+		}
+	}
+	return h
+}
+
 type DevelopmentView struct {
-	Defect *DefectProgress `json:"defect,omitempty"`
+	Trace                    *TaskWorkflowTrace `json:"workflowTrace,omitempty"`
+	RequirementTitle         string             `json:"requirementTitle,omitempty"`
+	LatestRequirementVersion uint64             `json:"latestRequirementVersion,omitempty"`
+	Defect                   *DefectProgress    `json:"defect,omitempty"`
 	domain.DevelopmentTask
 	TestStatus   string                   `json:"testStatus,omitempty"`
 	TestReviewer string                   `json:"testReviewerId,omitempty"`
@@ -79,18 +131,21 @@ type DevelopmentView struct {
 	Runs         []DevelopmentRun         `json:"runs,omitempty"`
 }
 type DevelopmentPage struct {
-	Testing    bool                   `json:"testing,omitempty"`
-	Reviewers  []string               `json:"reviewerIds,omitempty"`
-	Plan       domain.DevelopmentPlan `json:"plan"`
-	CanPlan    bool                   `json:"canPlan"`
-	Assignees  []string               `json:"assigneeIds"`
-	Scope      devops.ResourceScope   `json:"scope"`
-	Project    devops.ResourceID      `json:"projectId"`
-	Owner      string                 `json:"ownerId"`
-	Repository string                 `json:"repositoryPath"`
-	Target     string                 `json:"targetBranch"`
-	Workflow   string                 `json:"workflowName"`
-	Items      []DevelopmentView      `json:"items"`
+	GitLab         *devops.GitLabWeb      `json:"gitLab,omitempty"`
+	Testing        bool                   `json:"testing,omitempty"`
+	Reviewers      []string               `json:"reviewerIds,omitempty"`
+	Plan           domain.DevelopmentPlan `json:"plan"`
+	CanDevelop     bool                   `json:"canDevelop"`
+	CanRequestTest bool                   `json:"canRequestTest"`
+	CanPlan        bool                   `json:"canPlan"`
+	Assignees      []string               `json:"assigneeIds"`
+	Scope          devops.ResourceScope   `json:"scope"`
+	Project        devops.ResourceID      `json:"projectId"`
+	Owner          string                 `json:"ownerId"`
+	Repository     string                 `json:"repositoryPath"`
+	Target         string                 `json:"targetBranch"`
+	Workflow       string                 `json:"workflowName"`
+	Items          []DevelopmentView      `json:"items"`
 }
 type developmentAccess struct {
 	route      domain.DevelopmentRoute
@@ -116,6 +171,17 @@ func grant(a port.Authorization, auth TaskAuthorization, action iam.Action, kind
 	return d.DecisionID, nil
 }
 
+// The owner may request testing with edit alone. Branch creation,
+// assignment and MR submission additionally require the start grant.
+// Commands always obtain a fresh decision, never a hint from a prior read.
+func developmentGrants(a port.Authorization, auth TaskAuthorization, project devops.ResourceID) (edit bool, startDecision string, err error) {
+	if _, err := grant(a, auth, iam.ActionDevOpsRequirementEdit, iam.ResourceDevOpsProject, project); err != nil {
+		return false, "", err
+	}
+	startDecision, err = grant(a, auth, iam.ActionDevOpsReleaseStart, iam.ResourceDevOpsProject, project)
+	return true, startDecision, err
+}
+
 func (s *Development) access(ctx context.Context, p devops.ResourceID, a port.Authorization, auth TaskAuthorization, write bool) (x developmentAccess, err error) {
 	if s == nil || auth == nil || a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, p) != nil {
 		return x, port.ErrPermissionDenied
@@ -137,10 +203,7 @@ func (s *Development) access(ctx context.Context, p devops.ResourceID, a port.Au
 		if s.admission.config.SalesClosed {
 			return x, ErrPreconditionFailed
 		}
-		if _, err = grant(a, auth, iam.ActionDevOpsRequirementEdit, iam.ResourceDevOpsProject, p); err != nil {
-			return x, err
-		}
-		if x.decision, err = grant(a, auth, iam.ActionDevOpsReleaseStart, iam.ResourceDevOpsProject, p); err != nil {
+		if _, x.decision, err = developmentGrants(a, auth, p); err != nil {
 			return x, err
 		}
 	}
@@ -216,6 +279,56 @@ func latestTasks(rows []DevelopmentRecord) []DevelopmentRecord {
 	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].Task.Updated.After(tasks[j].Task.Updated) })
 	return tasks
 }
+
+// RunTask is an optional navigation target for an already authorized check.
+// Never expose the existence of a task on denial, drift or missing evidence.
+type RunTask struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Instance string `json:"instanceId"`
+	Node     string `json:"nodeId"`
+}
+
+func (s *Development) TaskForRun(ctx context.Context, p devops.ResourceID, a port.Authorization, run, pipeline devops.ResourceID, input string, auth TaskAuthorization) *RunTask {
+	if s == nil || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, p) != nil ||
+		devops.ValidatePipelineRunID("runId", run) != nil || auth == nil {
+		return nil
+	}
+	var instance, id string
+	err := s.admission.workflowTx(ctx, a.TenantID, func(tx WorkflowTransaction, _ time.Time) error {
+		t, ok := tx.(developmentTransaction)
+		if !ok {
+			return ErrPreconditionFailed
+		}
+		var e error
+		instance, id, e = t.TaskInvocation(ctx, p, run)
+		return e
+	})
+	if err != nil || instance == "" || !domain.ValidDevelopmentID(id) {
+		return nil
+	}
+	// Reuse the task's reader for current route membership, assignment,
+	// immutable trigger and graph checks, and grants on every sibling run.
+	x, err := s.access(ctx, p, a, auth, false)
+	if err != nil {
+		return nil
+	}
+	page, err := s.read(ctx, x, a, id, auth, false)
+	if err != nil || len(page.Items) != 1 {
+		return nil
+	}
+	d := page.Items[0]
+	if d.ID != id || d.Instance != instance {
+		return nil
+	}
+	for _, check := range d.Runs {
+		if check.Run == run && check.Pipeline == pipeline && check.Check != nil && check.Check.Input == input {
+			return &RunTask{ID: id, Title: d.Title, Instance: instance, Node: check.Node}
+		}
+	}
+	return nil
+}
+
 func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Authorization, id string, auth TaskAuthorization) (DevelopmentPage, error) {
 
 	if id != "" && !domain.ValidDevelopmentID(id) {
@@ -225,7 +338,421 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 	if err != nil {
 		return DevelopmentPage{}, err
 	}
-	return s.read(ctx, x, a, id, auth, false)
+	page, err := s.read(ctx, x, a, id, auth, false)
+	if err != nil {
+		return DevelopmentPage{}, err
+	}
+	// Planning eligibility also determines whose tasks are visible. Keep
+	// list scope intact when a write grant has been withdrawn.
+	if !s.admission.config.SalesClosed {
+		edit, _, err := developmentGrants(a, auth, p)
+		page.CanRequestTest, page.CanDevelop = edit, err == nil
+	}
+	if !page.CanRequestTest {
+		page.Reviewers = nil
+	}
+	return page, nil
+}
+
+// PersonalTasks reads only the actor's ongoing work. A project grant and
+// a candidate index hit never imply assignment, even for a planner.
+func (s *Development) PersonalTasks(ctx context.Context, a port.Authorization, auth TaskAuthorization) ([]domain.PersonalTask, error) {
+	p := devops.ResourceID(a.Resource.ID)
+	x, err := s.access(ctx, p, a, auth, false)
+	if errors.Is(err, port.ErrPermissionDenied) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r := x.route
+	r.CanPlan = false
+	review := false
+	if r.CanTest {
+		_, e := grant(a, auth, iam.ActionDevOpsRequirementReview, iam.ResourceDevOpsProject, p)
+		if e != nil && !errors.Is(e, port.ErrPermissionDenied) {
+			return nil, e
+		}
+		review = e == nil
+	}
+	type candidate struct {
+		item domain.PersonalTask
+		task domain.DevelopmentTask
+	}
+	var work []candidate
+	var histories map[string]domain.WorkflowInstance
+	err = s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
+		t, ok := tx.(developmentTransaction)
+		if !ok {
+			return ErrPreconditionFailed
+		}
+		if err := x.verify(ctx, t, false); err != nil {
+			return err
+		}
+		work = nil
+		var instances []string
+		read := func(testing bool) error {
+			fetch := t.DevelopmentRecords
+			if testing {
+				fetch = t.ReviewRecords
+			}
+			records, err := fetch(ctx, r, "")
+			if err != nil {
+				return err
+			}
+			for _, rec := range latestTasks(records) {
+				d := rec.Task
+				owner := r.Execution()
+				owner.Owner = d.Owner
+				if !d.Matches(owner, x.binding, x.connection) || !testing && d.Owner != r.Owner || testing && !assignedTest(rec, r.Owner) {
+					continue
+				}
+				item, ok := d.WorkFor(r.Owner, rec.Merge, rec.Tests)
+				if !ok || testing != (item.State == "VERIFY") {
+					continue
+				}
+				if d.State == domain.TaskInReview {
+					instances = append(instances, d.InstanceID())
+				}
+				work = append(work, candidate{item, d})
+			}
+			return nil
+		}
+		if err := read(false); err != nil {
+			return err
+		}
+		if review {
+			if err := read(true); err != nil {
+				return err
+			}
+		}
+		histories, err = t.LoadWorkflows(ctx, p, instances)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(work, func(i, j int) bool {
+		a, b := work[i].item, work[j].item
+		if a.Updated.Equal(b.Updated) {
+			return a.ID < b.ID
+		}
+		return a.Updated.After(b.Updated)
+	})
+	// Keep IAM calls outside the retryable transaction. A concrete denial
+	// omits this task, without consuming one of the twenty visible slots.
+	var result []domain.PersonalTask
+	for _, c := range work {
+		item, d := c.item, c.task
+		if d.State == domain.TaskInReview {
+			i, found := histories[d.InstanceID()]
+			if item.State != domain.TaskInReview && (!found || i.State != "SUCCEEDED") {
+				return nil, ErrReplayConflict
+			}
+			if found {
+				if !taskWorkflow(d, i) {
+					return nil, ErrReplayConflict
+				}
+				if err := checkTaskRuns(i, a, auth); errors.Is(err, port.ErrPermissionDenied) {
+					continue
+				} else if err != nil {
+					return nil, err
+				}
+			}
+			if item.State == domain.TaskInReview {
+				item.WorkflowState = "PENDING"
+				if found {
+					item.Instance, item.WorkflowState = i.Start.ID, i.State
+					if node, _, n := i.FirstInterruption(); n > 0 {
+						if node.ID == "" || node.Kind != "PIPELINE" {
+							return nil, ErrReplayConflict
+						}
+						item.Node = node.ID
+					}
+				}
+			}
+		}
+		result = append(result, item)
+		if len(result) == 20 {
+			break
+		}
+	}
+	return result, nil
+}
+
+func checkTaskRuns(i domain.WorkflowInstance, a port.Authorization, auth TaskAuthorization) error {
+	for _, e := range i.Events {
+		if e.Kind == domain.WorkflowInvoked {
+			if _, err := grant(a, auth, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, e.Run); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// TaskOverview is scoped to the current actor. Omission means there is
+// no verified queue for this actor, which is distinct from an empty queue.
+type TaskOverview struct {
+	Scope        devops.ResourceScope `json:"scope"`
+	Project      devops.ResourceID    `json:"projectId"`
+	Owner        string               `json:"ownerId"`
+	Work         *DevelopmentWork     `json:"work,omitempty"`
+	PendingTests *int                 `json:"pendingTests,omitempty"`
+}
+
+type DevelopmentWork struct {
+	GitLab     *devops.GitLabWeb `json:"gitLab,omitempty"`
+	CanPlan    bool              `json:"canPlan"`
+	Todo       int               `json:"todo"`
+	Developing int               `json:"developing"`
+	InReview   int               `json:"inReview"`
+	Merged     int               `json:"merged"`
+	Passed     int               `json:"passed"`
+	Items      []DevelopmentView `json:"items"`
+}
+
+// The directory is already restricted to the owner's tasks and eligible
+// assignments, in descending update order. Limit previews to one check batch.
+// A merge receipt closes development, never proof of testing or release.
+func summarizeWork(page DevelopmentPage) *DevelopmentWork {
+	w := &DevelopmentWork{CanPlan: page.CanPlan, Items: []DevelopmentView{}}
+	for _, item := range page.Items {
+		switch {
+		case item.Merge != nil:
+			w.Merged++
+			if item.TestStatus == "PASSED" {
+				w.Passed++
+			}
+			continue
+		case item.State == domain.TaskTodo:
+			w.Todo++
+		case item.State == domain.TaskInReview:
+			w.InReview++
+		default:
+			w.Developing++
+		}
+		if len(w.Items) < 10 {
+			w.Items = append(w.Items, item)
+		}
+	}
+	return w
+}
+
+func (s *Development) Overview(ctx context.Context, p devops.ResourceID, a port.Authorization, auth TaskAuthorization) (TaskOverview, error) {
+	var zero TaskOverview
+	if auth == nil || a.List || a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, p) != nil {
+		return zero, port.ErrPermissionDenied
+	}
+	result := TaskOverview{Scope: devops.ResourceScope{TenantID: a.TenantID}, Project: p, Owner: a.Subject.ID}
+	x, err := s.access(ctx, p, a, auth, false)
+	// An absent route and a concrete denial MUST look alike. Do not
+	// downgrade an unavailable or inconsistent authority to an empty queue.
+	if errors.Is(err, port.ErrPermissionDenied) {
+		return result, nil
+	}
+	if err != nil {
+		return zero, err
+	}
+	page, err := s.read(ctx, x, a, "", auth, false)
+	if err != nil {
+		return zero, err
+	}
+	result.Work = summarizeWork(page)
+	if x.route.CanTest {
+		if _, err = grant(a, auth, iam.ActionDevOpsRequirementReview, iam.ResourceDevOpsProject, p); errors.Is(err, port.ErrPermissionDenied) {
+			return result, nil
+		}
+		if err != nil {
+			return zero, err
+		}
+		tests, err := s.read(ctx, x, a, "", auth, true)
+		if err != nil {
+			return zero, err
+		}
+		pending := 0
+		for _, item := range tests.Items {
+			if item.TestStatus == "PENDING" {
+				pending++
+			}
+		}
+		result.PendingTests = &pending
+	}
+	return result, nil
+}
+
+func visibleTask(r domain.DevelopmentRoute, assignees []string, d domain.DevelopmentTask) bool {
+	return slices.Contains(assignees, d.Owner) && (d.Owner == r.Owner || r.CanPlan && d.AssignedBy == r.Owner)
+}
+
+func taskWorkflow(d domain.DevelopmentTask, i domain.WorkflowInstance) bool {
+	return i.Start.ID == d.InstanceID() && i.Start.Trigger == d.Trigger() && i.Start.Digest == d.Digest && i.Start.Workflow == d.Workflow
+}
+
+type WorkflowAttention struct {
+	Node   string             `json:"nodeId"`
+	Name   string             `json:"name"`
+	State  string             `json:"state"`
+	Count  int                `json:"count"`
+	Reason string             `json:"reason,omitempty"`
+	Issue  *domain.CheckIssue `json:"issue,omitempty"`
+}
+
+type TaskWorkflowState struct {
+	Instance      string             `json:"instanceId,omitempty"`
+	Attention     *WorkflowAttention `json:"attention,omitempty"`
+	ID            string             `json:"id"`
+	Binding       devops.ResourceID  `json:"bindingId"`
+	BindingDigest string             `json:"bindingDigest"`
+	MR            uint64             `json:"mergeRequest"`
+	Head          string             `json:"headCommit"`
+	Digest        string             `json:"workflowDigest"`
+	State         string             `json:"workflowState"`
+}
+type TaskWorkflowStates struct {
+	Scope   devops.ResourceScope `json:"scope"`
+	Project devops.ResourceID    `json:"projectId"`
+	Owner   string               `json:"ownerId"`
+	Items   []TaskWorkflowState  `json:"items"`
+}
+
+// Only report the workflow verdict for a page of open MRs. The task's review
+// state and a child run finishing cannot stand in for workflow completion.
+func (s *Development) WorkflowStates(ctx context.Context, p devops.ResourceID, a port.Authorization, ids []string, auth TaskAuthorization) (TaskWorkflowStates, error) {
+	var zero TaskWorkflowStates
+	if len(ids) < 1 || len(ids) > 10 {
+		return zero, domain.ErrDevelopment
+	}
+	for n, id := range ids {
+		if !domain.ValidDevelopmentID(id) || slices.Contains(ids[:n], id) {
+			return zero, domain.ErrDevelopment
+		}
+	}
+	x, err := s.access(ctx, p, a, auth, false)
+	if err != nil {
+		return zero, err
+	}
+	r := x.route
+	assignees := s.eligible(r)
+	var tasks []domain.DevelopmentTask
+	var histories map[string]domain.WorkflowInstance
+	var attention map[string]*WorkflowAttention
+	err = s.admission.workflowTx(ctx, r.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
+		t, ok := tx.(developmentTransaction)
+		if !ok {
+			return ErrPreconditionFailed
+		}
+		if err := x.verify(ctx, t, false); err != nil {
+			return err
+		}
+		records, err := t.SelectedDevelopmentRecords(ctx, r, ids)
+		if err != nil {
+			return err
+		}
+		tasks = nil
+		var instances []string
+		for _, record := range latestTasks(records) {
+			d := record.Task
+			owner := r.Execution()
+			owner.Owner = d.Owner
+			if record.Merge != nil || d.State != domain.TaskInReview || !visibleTask(r, assignees, d) || !d.Matches(owner, x.binding, x.connection) {
+				continue
+			}
+			tasks = append(tasks, d)
+			instances = append(instances, d.InstanceID())
+		}
+		histories, err = t.LoadWorkflows(ctx, p, instances)
+		if err != nil {
+			return err
+		}
+		attention, err = workflowAttention(ctx, t, p, tasks, histories)
+		return err
+	})
+	if err != nil {
+		return zero, err
+	}
+	page := TaskWorkflowStates{Scope: x.binding.Metadata.Scope, Project: p, Owner: r.Owner, Items: []TaskWorkflowState{}}
+	// IAM is outside the serializable snapshot. Omit only the inaccessible
+	// task on a concrete denial. Fail closed on an unverifiable decision.
+	for _, d := range tasks {
+		state, instance := "PENDING", ""
+		if i, ok := histories[d.InstanceID()]; ok {
+			if err := checkTaskRuns(i, a, auth); errors.Is(err, port.ErrPermissionDenied) {
+				continue
+			} else if err != nil {
+				return zero, err
+			}
+			state, instance = i.State, i.Start.ID
+		}
+		page.Items = append(page.Items, TaskWorkflowState{
+			ID: d.ID, Binding: d.Binding, BindingDigest: d.BindingDigest, MR: d.MR, Head: d.Head,
+			Digest: d.Digest, State: state, Instance: instance, Attention: attention[d.ID],
+		})
+	}
+	return page, nil
+}
+
+// Fetch only the first interrupted run per task, in one batch in the same
+// snapshot as the workflow journals. Never expose a provider payload or log.
+func workflowAttention(ctx context.Context, t developmentTransaction, p devops.ResourceID, tasks []domain.DevelopmentTask, histories map[string]domain.WorkflowInstance) (map[string]*WorkflowAttention, error) {
+	out := make(map[string]*WorkflowAttention)
+	var ids []devops.ResourceID
+	type interruption struct {
+		instance string
+		node     domain.WorkflowNode
+		event    domain.WorkflowEvent
+		item     *WorkflowAttention
+	}
+	pending := make(map[devops.ResourceID]interruption)
+	for _, d := range tasks {
+		i, ok := histories[d.InstanceID()]
+		if !ok {
+			continue
+		}
+		if !taskWorkflow(d, i) {
+			return nil, ErrReplayConflict
+		}
+		node, event, count := i.FirstInterruption()
+		if count == 0 {
+			continue
+		}
+		if node.ID == "" || node.Kind != "PIPELINE" {
+			return nil, ErrReplayConflict
+		}
+		item := &WorkflowAttention{Node: node.ID, Name: node.Name, Count: count, State: i.Steps[node.ID].State, Reason: event.Reason}
+		out[d.ID] = item
+		if event.Kind == domain.WorkflowBlocked {
+			continue
+		}
+		if _, duplicate := pending[event.Run]; duplicate {
+			return nil, ErrReplayConflict
+		}
+		pending[event.Run] = interruption{d.InstanceID(), node, event, item}
+		ids = append(ids, event.Run)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	runs, err := t.DevelopmentChecks(ctx, p, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range runs {
+		x, ok := pending[run.ID]
+		if !ok {
+			return nil, ErrReplayConflict
+		}
+		check, err := developmentCheck(histories[x.instance], x.event, x.node, run)
+		if err != nil || check.Issue == nil {
+			return nil, ErrReplayConflict
+		}
+		x.item.Issue = check.Issue
+		delete(pending, run.ID)
+	}
+	if len(pending) != 0 {
+		return nil, ErrReplayConflict
+	}
+	return out, nil
 }
 
 func (s *Development) read(ctx context.Context, x developmentAccess, a port.Authorization, id string, auth TaskAuthorization, testing bool) (DevelopmentPage, error) {
@@ -268,10 +795,13 @@ func (s *Development) read(ctx context.Context, x developmentAccess, a port.Auth
 				if !assignedTest(record, r.Owner) {
 					return domain.ErrFlowConflict
 				}
-			} else if !slices.Contains(page.Assignees, d.Owner) || d.Owner != r.Owner && d.AssignedBy != r.Owner {
+			} else if !visibleTask(r, page.Assignees, d) {
 				continue
 			}
-			view := DevelopmentView{DevelopmentTask: d, Merge: record.Merge, Defect: defectProgress(record, r, testing, page.Assignees)}
+			view := DevelopmentView{
+				DevelopmentTask: d, Merge: record.Merge, Defect: defectProgress(record, r, testing, page.Assignees),
+				RequirementTitle: record.RequirementTitle, LatestRequirementVersion: record.LatestRequirementVersion,
+			}
 			if id == "" {
 				view.Repair.Note = ""
 			}
@@ -295,15 +825,15 @@ func (s *Development) read(ctx context.Context, x developmentAccess, a port.Auth
 				}
 				view.StateOfFlow = "PENDING"
 				if found {
-					if i.Start.Trigger != d.Trigger() || i.Start.Digest != d.Digest || i.Start.Workflow != d.Workflow {
+					if !taskWorkflow(d, i) {
 						return ErrReplayConflict
 					}
 					view.Instance = i.Start.ID
 					view.StateOfFlow = i.State
-					for _, n := range x.definition.Graph.Nodes {
-						if n.Kind == "PIPELINE" {
-							view.Runs = append(view.Runs, DevelopmentRun{n.ID, n.Pipeline, i.Steps[n.ID]})
-						}
+					view.Trace = taskTrace(i)
+					view.Runs, err = developmentRuns(ctx, t, i, view.Trace.Graph)
+					if err != nil {
+						return err
 					}
 				}
 			}
@@ -333,6 +863,78 @@ func (s *Development) read(ctx context.Context, x developmentAccess, a port.Auth
 		}
 	}
 	return page, nil
+}
+
+func developmentCheck(i domain.WorkflowInstance, event domain.WorkflowEvent, n domain.WorkflowNode, r devops.PipelineRun) (*DevelopmentCheck, error) {
+	trigger := i.Start.Trigger
+	step := i.Steps[n.ID]
+	pin, ok := i.Start.Targets[n.Pipeline]
+	if !ok || pin.ID != r.Input.PipelineRevisionID || pin.ContentDigest != r.Input.PipelineRevisionDigest ||
+		event.Run != r.ID || step.Run != r.ID || event.Node != n.ID || r.PipelineID != n.Pipeline ||
+		r.Scope != trigger.Scope || r.ProjectID != trigger.Project || r.Replay != nil ||
+		devops.ValidatePipelineRun(r) != nil || r.Input.SourceEventID != event.Event || r.InputDigest != event.Input ||
+		step.State != "RUNNING" && step.State != string(r.Status.State) {
+		return nil, ErrReplayConflict
+	}
+	issue, err := domain.InspectCheck(r)
+	if err != nil {
+		return nil, ErrReplayConflict
+	}
+	return &DevelopmentCheck{State: r.Status.State, Input: r.InputDigest, Revision: r.Input.PipelineRevisionDigest,
+		StartedAt: r.CreatedAt, CompletedAt: r.Status.CompletedAt, Issue: issue}, nil
+}
+
+func developmentRuns(ctx context.Context, t developmentTransaction, i domain.WorkflowInstance, graph domain.WorkflowGraph) ([]DevelopmentRun, error) {
+	var ids []devops.ResourceID
+	invocations := map[devops.ResourceID]domain.WorkflowEvent{}
+	for _, event := range i.Events {
+		if event.Kind == domain.WorkflowInvoked {
+			ids = append(ids, event.Run)
+			invocations[event.Run] = event
+		}
+	}
+	byID := make(map[devops.ResourceID]devops.PipelineRun, len(ids))
+	if len(ids) > 0 {
+		trigger := i.Start.Trigger
+		checks, err := t.DevelopmentChecks(ctx, trigger.Project, ids)
+		if err != nil {
+			return nil, err
+		}
+		if len(checks) != len(ids) {
+			return nil, ErrReplayConflict
+		}
+		for _, r := range checks {
+			if _, duplicate := byID[r.ID]; duplicate {
+				return nil, ErrReplayConflict
+			}
+			byID[r.ID] = r
+		}
+	}
+	var out []DevelopmentRun
+	for _, n := range graph.Nodes {
+		if n.Kind != "PIPELINE" {
+			continue
+		}
+		step := i.Steps[n.ID]
+		entry := DevelopmentRun{Name: n.Name, Node: n.ID, Pipeline: n.Pipeline, WorkflowStep: step}
+		if step.Run != "" {
+			r, ok := byID[step.Run]
+			if !ok {
+				return nil, ErrReplayConflict
+			}
+			check, err := developmentCheck(i, invocations[step.Run], n, r)
+			if err != nil {
+				return nil, err
+			}
+			entry.Check = check
+			delete(byID, step.Run)
+		}
+		out = append(out, entry)
+	}
+	if len(byID) != 0 {
+		return nil, ErrReplayConflict
+	}
+	return out, nil
 }
 
 func (s *Development) Change(ctx context.Context, p devops.ResourceID, a port.Authorization, cmd domain.DevelopmentCommand, key string, auth TaskAuthorization) (domain.DevelopmentTask, error) {

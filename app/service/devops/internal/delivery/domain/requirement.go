@@ -189,6 +189,8 @@ func validProjectText(s string, limit int, lines bool) bool {
 	return true
 }
 
+func ValidRequirementTitle(title string) bool { return validProjectText(title, 120, false) }
+
 func ValidRequirementRelease(name string) bool { return validProjectText(name, 64, false) }
 
 func (c RequirementCommand) Validate() error {
@@ -203,7 +205,7 @@ func (c RequirementCommand) Validate() error {
 	}
 	switch c.Action {
 	case "SAVE":
-		if !validProjectText(c.Title, 120, false) || !ValidRequirementRelease(c.Release) || !validProjectText(c.Design, 1500, true) || !validProjectText(c.Criteria, 1500, true) ||
+		if !ValidRequirementTitle(c.Title) || !ValidRequirementRelease(c.Release) || !validProjectText(c.Design, 1500, true) || !validProjectText(c.Criteria, 1500, true) ||
 			c.Reason != "" || c.PlannedAt.Location() != time.UTC || c.PlannedAt.Year() < 2000 || c.PlannedAt.Year() > 9999 ||
 			c.Risk != "LOW" && c.Risk != "MEDIUM" && c.Risk != "HIGH" || c.Changes == nil || len(c.Changes) > 8 {
 			return ErrInvalidRequirement

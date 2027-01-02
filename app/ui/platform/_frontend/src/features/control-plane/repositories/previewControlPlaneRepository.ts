@@ -91,6 +91,24 @@ let snapshot: ControlPlaneSnapshot = {
       { id: "redis-medium", displayName: "标准型", cpuMillicores: 1000, memoryMiB: 1024, storageGiB: 20 }
     ]
   }, {
+    id: "gitea-1.27",
+    service: { id: "gitea", revision: 1, contentDigest: "sha256:" + "9".repeat(64) },
+    displayName: "Gitea 1.27",
+    description: "独立的 Git 代码托管实例，管理仓库与合并请求。",
+    engineFamily: "gitea", engineVersion: "1.27.3", state: "AVAILABLE",
+    quotaShapes: [
+      { id: "gitea-small", displayName: "开发型", cpuMillicores: 1000, memoryMiB: 1024, storageGiB: 10 }
+    ]
+  }, {
+    id: "zot-2.1",
+    service: { id: "zot", revision: 1, contentDigest: "sha256:" + "a".repeat(64) },
+    displayName: "Zot 2.1",
+    description: "存储 OCI 镜像及制品，按摘要定位版本。",
+    engineFamily: "zot", engineVersion: "2.1.24", state: "AVAILABLE",
+    quotaShapes: [
+      { id: "zot-small", displayName: "开发型", cpuMillicores: 1000, memoryMiB: 1024, storageGiB: 10 }
+    ]
+  }, {
     id: "keycloak-26.8",
     service: { id: "keycloak", revision: 1, contentDigest: "sha256:" + "8".repeat(64) },
     displayName: "Keycloak 26.8",
@@ -182,7 +200,7 @@ function currentTime(): string {
 
 function previewEndpoint(installation: ServiceInstallation): string {
   const serviceId = snapshot.offerings.find((offering) => offering.id === installation.offeringId)?.service.id;
-  if (serviceId === "keycloak") return `https://${installation.id}.service.local:8443`;
+  if (serviceId === "keycloak" || serviceId === "gitea" || serviceId === "zot") return `https://${installation.id}.service.local:8443`;
   const port = serviceId === "mysql" ? 3306 : serviceId === "elasticsearch" ? 9200 : serviceId === "rabbitmq" ? 5672 : serviceId === "logstash" ? 8080 : serviceId === "kibana" ? 5601 : serviceId === "redis" ? 6379 : 5432;
   return `${installation.id}.service.local:${port}`;
 }

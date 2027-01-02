@@ -10,18 +10,70 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
 
+// Locate by the invocation journal, never by MR number, commit or branch alone.
+func (t *admissionTransaction) TaskInvocation(ctx context.Context, project, run devops.ResourceID) (string, string, error) {
+	var instance, branch string
+	err := t.tx.QueryRow(ctx, `SELECT i.id,coalesce(i.document#>>'{trigger,sourceBranch}','')
+ FROM delivery.workflow_node_events e JOIN delivery.workflow_instances i
+ ON i.tenant_id=e.tenant_id AND i.id=e.instance_id
+ WHERE e.tenant_id=$1 AND i.project_id=$2 AND e.run_id=$3 AND e.kind='PIPELINE_INVOKED'`,
+		t.tenantID, project, run).Scan(&instance, &branch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	return instance, domain.CandidateTaskID(branch), err
+}
+
+// Read only the runs invoked by this instance, in the snapshot that
+// replayed its journal. Parallel siblings cost a single query.
+func (t *admissionTransaction) DevelopmentChecks(ctx context.Context, project devops.ResourceID, ids []devops.ResourceID) ([]devops.PipelineRun, error) {
+	rows, err := t.tx.Query(ctx, `SELECT id,document FROM delivery.pipeline_runs
+ WHERE tenant_id=$1 AND project_id=$2 AND id=ANY($3::text[]) AND replay_of_run_id IS NULL`, t.tenantID, project, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	checks := make([]devops.PipelineRun, 0, len(ids))
+	for rows.Next() {
+		var raw []byte
+		var id string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var r devops.PipelineRun
+		if decodeDocument("PipelineRun", raw, &r) != nil || string(r.ID) != id {
+			return nil, domain.ErrFlowConflict
+		}
+		checks = append(checks, r)
+	}
+	return checks, rows.Err()
+}
+
 // Read the complete, bounded history of each task. A missing predecessor or
 // an altered identity must not become a new remote command.
 func (t *admissionTransaction) DevelopmentRecords(ctx context.Context, route domain.DevelopmentRoute, id string) ([]runadmission.DevelopmentRecord, error) {
-	return t.taskRecords(ctx, route, id, false)
+	if id == "" {
+		return t.taskRecords(ctx, route, nil, false)
+	}
+	return t.taskRecords(ctx, route, []string{id}, false)
+}
+
+func (t *admissionTransaction) SelectedDevelopmentRecords(ctx context.Context, route domain.DevelopmentRoute, ids []string) ([]runadmission.DevelopmentRecord, error) {
+	if len(ids) == 0 {
+		return nil, domain.ErrDevelopment
+	}
+	return t.taskRecords(ctx, route, ids, false)
 }
 func (t *admissionTransaction) ReviewRecords(ctx context.Context, route domain.DevelopmentRoute, id string) ([]runadmission.DevelopmentRecord, error) {
 	if !route.CanTest {
 		return nil, domain.ErrPublicationDenied
 	}
-	return t.taskRecords(ctx, route, id, true)
+	if id == "" {
+		return t.taskRecords(ctx, route, nil, true)
+	}
+	return t.taskRecords(ctx, route, []string{id}, true)
 }
-func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.DevelopmentRoute, id string, testing bool) ([]runadmission.DevelopmentRecord, error) {
+func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.DevelopmentRoute, selected []string, testing bool) ([]runadmission.DevelopmentRecord, error) {
 	if route.Tenant != t.tenantID {
 		return nil, domain.ErrPublicationDenied
 	}
@@ -29,22 +81,24 @@ func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.Dev
  coalesce((req.version=latest.version AND latest.action NOT IN ('ACCEPT','DEFER')) OR
    (latest.action='APPROVE' AND req.version+1=latest.version) OR
    (latest.action IN ('SAVE','APPROVE') AND req.version BETWEEN latest.first_task AND latest.version),false),
- coalesce(req.document->>'criteria',''), history.events
+ coalesce(req.document->>'criteria',''),coalesce(req.document->>'title',''),coalesce(latest.version,0),history.events
  FROM delivery.development_tasks d LEFT JOIN delivery.development_merges m
  ON (d.tenant_id,d.project_id,d.owner_id,d.task_id,d.version)=(m.tenant_id,m.project_id,m.owner_id,m.task_id,m.task_version)
  LEFT JOIN delivery.requirement_revisions req
  ON (req.tenant_id,req.project_id,req.requirement_id,req.version)=(d.tenant_id,d.project_id,d.document->>'requirementId',(d.document->>'requirementVersion')::bigint)
+ AND (req.document#>>'{scope,tenantId}',req.document->>'projectId',req.document->>'id',req.document->>'version')
+    =(req.tenant_id,req.project_id,req.requirement_id,req.version::text)
  LEFT JOIN LATERAL (SELECT version,action,(document->>'taskStartVersion')::bigint first_task FROM delivery.requirement_revisions l
    WHERE (l.tenant_id,l.project_id,l.requirement_id)=(req.tenant_id,req.project_id,req.requirement_id)
    ORDER BY version DESC LIMIT 1) latest ON true
  LEFT JOIN LATERAL (SELECT jsonb_agg(e.document ORDER BY e.version) events FROM delivery.development_tests e
    WHERE (e.tenant_id,e.project_id,e.owner_id,e.task_id)=(m.tenant_id,m.project_id,m.owner_id,m.task_id)) history ON true
- WHERE d.tenant_id=$1 AND d.project_id=$2 AND ($4='' OR d.task_id=$4)
+ WHERE d.tenant_id=$1 AND d.project_id=$2 AND ($4::text[] IS NULL OR d.task_id=ANY($4::text[]))
  AND CASE WHEN $6 THEN $3=(SELECT e.reviewer_id FROM delivery.development_tests e
     WHERE (e.tenant_id,e.project_id,e.owner_id,e.task_id)=(d.tenant_id,d.project_id,d.owner_id,d.task_id)
     ORDER BY version DESC LIMIT 1)
  ELSE d.owner_id=$3 OR ($5 AND d.document->>'assignedBy'=$3) END
- ORDER BY d.task_id,d.version`, t.tenantID, route.Project, route.Owner, id, route.CanPlan, testing)
+ ORDER BY d.task_id,d.version`, t.tenantID, route.Project, route.Owner, selected, route.CanPlan, testing)
 	if err != nil {
 		return nil, err
 	}
@@ -58,11 +112,16 @@ func (t *admissionTransaction) taskRecords(ctx context.Context, route domain.Dev
 		var current bool
 		var criteria string
 		var instance string
-		if err := rows.Scan(&k, &v, &rec.Key, &rec.Request, &raw, &merge, &instance, &current, &criteria, &events); err != nil {
+		if err := rows.Scan(&k, &v, &rec.Key, &rec.Request, &raw, &merge, &instance, &current, &criteria, &rec.RequirementTitle, &rec.LatestRequirementVersion, &events); err != nil {
 			return nil, err
 		}
 		d := &rec.Task
 		if decodeDocument("DevelopmentTask", raw, d) != nil || !d.Valid() || d.ID != k || d.Version != v || d.Tenant != t.tenantID || d.Project != route.Project || !testing && d.Owner != route.Owner && (!route.CanPlan || d.AssignedBy != route.Owner) {
+			return nil, domain.ErrFlowConflict
+		}
+		// A renamed requirement must never relabel existing work. Only the head
+		// version comes from the latest revision in this snapshot.
+		if d.Requirement != "" && (!domain.ValidRequirementTitle(rec.RequirementTitle) || rec.LatestRequirementVersion < d.RequirementVersion || rec.LatestRequirementVersion > devops.MaximumContractInteger) {
 			return nil, domain.ErrFlowConflict
 		}
 		rec.OutdatedRepair = d.Repair.ID != "" && !current

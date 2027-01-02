@@ -173,6 +173,42 @@ func (usecase *Usecase) ListRepositorySources(ctx context.Context, q RepositoryD
 	return page, nil
 }
 
+// Use the same authorized local catalog as the picker. A team-only
+// GitLab connection supports browsing but not personal URL resolution.
+// If IAM cannot confirm the actions, retain the authorized read alone.
+func (usecase *Usecase) directoryAccess(ctx context.Context, q RepositoryDirectoryQuery, ids []devopsv1.ResourceID) *devopsv1.RepositoryDirectoryAccess {
+	q.After, q.Origin = "", ""
+	access := &devopsv1.RepositoryDirectoryAccess{Recheck: []devopsv1.ResourceID{}}
+	for {
+		sources, err := usecase.ListRepositorySources(ctx, q)
+		if err != nil {
+			return nil
+		}
+		for _, source := range sources.Items {
+			access.Discover = true
+			if source.Provider == devopsv1.RepositoryProviderGit || source.Personal {
+				access.Address = true
+				break
+			}
+		}
+		if access.Address || sources.NextAfter == "" {
+			break
+		}
+		q.After = sources.NextAfter
+	}
+	for _, id := range ids {
+		_, err := q.Authorize.check(q.Directory, iamv1.ActionDevOpsRepositoryBindingRecheck, iamv1.ResourceRepositoryBinding, id)
+		if errors.Is(err, port.ErrPermissionDenied) {
+			continue
+		}
+		if err != nil {
+			return nil
+		}
+		access.Recheck = append(access.Recheck, id)
+	}
+	return access
+}
+
 func (usecase *Usecase) ListRepositoryBindings(ctx context.Context, q RepositoryDirectoryQuery) (devopsv1.RepositoryBindingPage, error) {
 	var empty devopsv1.RepositoryBindingPage
 	ids, next, err := usecase.repositoryIDs(ctx, q, iamv1.ResourceRepositoryBinding)
@@ -181,6 +217,7 @@ func (usecase *Usecase) ListRepositoryBindings(ctx context.Context, q Repository
 	}
 	a := q.Directory
 	page := devopsv1.RepositoryBindingPage{Scope: devopsv1.ResourceScope{TenantID: a.TenantID}, ProjectID: q.ProjectID, NextAfter: next, Items: []devopsv1.RepositoryBinding{}}
+	page.Access = usecase.directoryAccess(ctx, q, ids)
 	if len(ids) == 0 {
 		return page, nil
 	}
@@ -201,6 +238,13 @@ func (usecase *Usecase) ListRepositoryBindings(ctx context.Context, q Repository
 		}
 	}
 	page.Items = values
+	qWeb := DiscoverRepositoriesQuery{ProjectID: q.ProjectID, ProjectRead: q.ProjectRead, Authorize: q.Authorize}
+	sites := make(map[devopsv1.ResourceID]string)
+	for _, b := range values {
+		if dest := usecase.bindingWeb(ctx, qWeb, b, sites); dest != nil {
+			page.GitLab = append(page.GitLab, *dest)
+		}
+	}
 	return page, nil
 }
 

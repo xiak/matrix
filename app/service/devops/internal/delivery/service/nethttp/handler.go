@@ -20,6 +20,7 @@ import (
 )
 
 type Workflow interface {
+	GitLabWeb(context.Context, pipelineconfiguration.DiscoverRepositoriesQuery, devopsv1.ResourceID, string) *devopsv1.GitLabWeb
 	GetProject(context.Context, pipelineconfiguration.GetProjectQuery) (devopsv1.DevOpsProject, error)
 	GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error)
 	GitLabAccount(context.Context, pipelineconfiguration.DiscoverRepositoriesQuery, devopsv1.GitLabAccountRequest) (devopsv1.GitLabAccountView, error)
@@ -107,6 +108,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/release-baseline", value.releaseBaseline)
 	routes.HandleFunc("/v1/projects/{projectId}/release-duty", value.releaseDuty)
 	routes.HandleFunc("/v1/projects/{projectId}/release-integration", value.integration)
+	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/creation-access", value.sourceCreationAccess)
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account", value.gitLabAccount)
 	routes.HandleFunc("/v1/projects/{projectId}/jira", value.jira)
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories", value.discoverRepositories)
@@ -233,25 +235,61 @@ func (value *handler) projects(response http.ResponseWriter, request *http.Reque
 		result.Value.Metadata.ResourceVersion, result.Value, devopsv1.ValidateDevOpsProject, err)
 }
 
-func (v *handler) projectWorkspace(w http.ResponseWriter, r *http.Request) {
+func (v *handler) readWorkspaceProject(w http.ResponseWriter, r *http.Request) (devopsv1.ResourceID, port.Authorization, bool) {
 	if !v.acceptEnvelope(w, r, http.MethodGet, false) {
-		return
+		return "", port.Authorization{}, false
 	}
 	id, ok := pathID(w, r, "projectId")
 	if !ok {
-		return
+		return "", port.Authorization{}, false
 	}
 	a, ok := v.authorize(w, r, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, id)
 	if !ok {
-		return
+		return "", port.Authorization{}, false
 	}
 	project, err := v.workflow.GetProject(r.Context(), pipelineconfiguration.GetProjectQuery{Authorization: a, ProjectID: id})
 	if err != nil {
 		writeResource(w, r, project.Metadata.ResourceVersion, project, devopsv1.ValidateDevOpsProject, err)
-		return
+		return "", port.Authorization{}, false
 	}
 	if project.Metadata.ID != id || project.Metadata.Scope.TenantID != a.TenantID || devopsv1.ValidateDevOpsProject(project) != nil {
 		writeAuthorizationError(w, requestID(r), port.ErrAuthorizationUnavailable)
+		return "", port.Authorization{}, false
+	}
+	return id, a, true
+}
+
+func (v *handler) sourceCreationAccess(w http.ResponseWriter, r *http.Request) {
+	project, read, ok := v.readWorkspaceProject(w, r)
+	if !ok {
+		return
+	}
+	source, ok := pathID(w, r, "sourceConnectionId")
+	if !ok {
+		return
+	}
+	if read.Subject.Kind != devopsv1.SubjectUser || read.List {
+		writeAuthorizationError(w, requestID(r), port.ErrPermissionDenied)
+		return
+	}
+	if _, err := v.authorizeRelated(r, read, iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, project); err != nil {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	// Never load an existing connection, inspect its secrets or contact GitLab.
+	if _, err := v.authorizeRelated(r, read, iamv1.ActionDevOpsSourceConnectionCreate, iamv1.ResourceSourceConnection, source); err != nil {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, devopsv1.SourceCreationAccess{
+		Scope: devopsv1.ResourceScope{TenantID: read.TenantID}, ProjectID: project, SourceConnectionID: source, CanCreate: true,
+	})
+}
+
+func (v *handler) projectWorkspace(w http.ResponseWriter, r *http.Request) {
+	id, a, ok := v.readWorkspaceProject(w, r)
+	if !ok {
 		return
 	}
 	inspect := mainline.ProjectAuthorization(func(action iamv1.Action, kind iamv1.ResourceKind, target devopsv1.ResourceID) (port.Authorization, error) {
@@ -539,6 +577,10 @@ func repositoryDirectory[T any](value *handler, sources bool, load func(context.
 			writeWorkflowError(w, requestID(r), err)
 		}
 	}
+}
+
+func (v *handler) gitLabWeb(r *http.Request, a port.Authorization, project, binding devopsv1.ResourceID, digest string) *devopsv1.GitLabWeb {
+	return v.workflow.GitLabWeb(r.Context(), pipelineconfiguration.DiscoverRepositoriesQuery{ProjectID: project, ProjectRead: a, Authorize: v.repositoryAccess(r, a)}, binding, digest)
 }
 
 func (value *handler) repositoryBindings(response http.ResponseWriter, request *http.Request) {

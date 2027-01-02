@@ -94,6 +94,48 @@ func (v TaskVerification) Status() string {
 	}
 }
 
+// PersonalTask links an actor to current work, without copying a branch,
+// source configuration, acceptance criteria, reviewer notes or run outputs.
+type PersonalTask struct {
+	ID            string    `json:"id"`
+	Title         string    `json:"title"`
+	State         string    `json:"state"`
+	Updated       time.Time `json:"updatedAt"`
+	MR            uint64    `json:"mergeRequest,omitempty"`
+	WorkflowState string    `json:"workflowState,omitempty"`
+	Instance      string    `json:"instanceId,omitempty"`
+	Node          string    `json:"nodeId,omitempty"`
+	TestVersion   int       `json:"testVersion,omitempty"`
+}
+
+// An author handles an unmerged change or a request to submit it for
+// testing. Only the latest assigned reviewer sees a pending verification.
+func (d DevelopmentTask) WorkFor(actor string, merged *TaskMerge, tests *TaskVerification) (PersonalTask, bool) {
+	item := PersonalTask{ID: d.ID, Title: d.Title, State: d.State, Updated: d.Updated, MR: d.MR}
+	if merged == nil {
+		return item, actor == d.Owner
+	}
+	if tests == nil || !d.ConfirmedBy(*merged) || len(tests.Events) >= MaxTaskTestEvents {
+		return PersonalTask{}, false
+	}
+	item.Updated = merged.MergedAt
+	item.TestVersion = len(tests.Events)
+	var reviewer string
+	if item.TestVersion > 0 {
+		last := tests.Events[item.TestVersion-1]
+		item.Updated, reviewer = last.At, last.Reviewer
+	}
+	item.State = tests.Status()
+	switch item.State {
+	case "AVAILABLE", "RETURNED":
+		return item, actor == d.Owner
+	case "PENDING":
+		item.State = "VERIFY"
+		return item, actor == reviewer && actor != d.Owner && actor != d.AssignedBy
+	}
+	return PersonalTask{}, false
+}
+
 // A defect is the reviewer's recorded failure. A repair freezes that exact
 // decision. Returning for clarification alone does not open a defect.
 type TaskRepair struct {

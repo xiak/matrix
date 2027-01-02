@@ -461,6 +461,7 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 | 节点与授权 | Gitea、IAM 和 DevOps 隔离环境中，两租户各两仓。仅项目读可读 11 种内置节点。项目编辑和启用分别授权，另需所引用流水线读权。相同名称的定义各自独立，撤权后目录隐藏，明细和请求重试均拒绝。启用未写联合发布草稿 |
 | 工作区 | 两套内嵌控制台使用真实 IAM、DevOps、PostgreSQL 和 Gitea，安装产品目录使用隔离样本。中文 1440、1280、360 与英文 1024、320 五组 Chrome 从节点市场到模型库，核对参数、连线、保存、独立启用、刷新后历史回读和另存。编辑 v2 时 v1 继续在用，历史版只读。新建时用页头返回触发未保存确认，按 Esc 仍保留编辑。已保存的流程及历史版本从页头返回后，列表保留筛选并聚焦原行。桌面验证卡片折叠、就地修改、拖线、右键与键盘复制，手机用触屏编辑。另用 72 条合成流水线核对同名项选择及长标识搜索。标题伸缩、折叠、阶段和节点拉伸以及全图适配后，七条连线端点均与端口对齐。已核对方向键调整、Esc 取消与双击恢复。另在本机示例增加两条跨阶段连线，拉伸和缩回后九条连线均避开卡片。原联合发布与模板入口仍可访问。通用流程的成员派发界面、团队自定义节点和外部回调分别待验 |
 | 拖动与归属 | 在 Linux 容器内用 Chromium 核对 1440 和 1024 宽度的本机示例。从标题和阶段底色连续起拖，其他阶段位置不变，选区不残留。拖动阶段带动子节点，空白处摆放保留归属。缩放后将末端节点移入新阶段可保存草稿，逆向移动被拒，七条连线仍可见。另用隔离样例验证 Esc 取消、跨阶段后保存和重新打开属性。360 与 320 宽度保留分组列表和触摸编辑。组件测试核对前后依赖、未保存修改、自动整理、历史与复制。PostgreSQL 18.4 集成测试用不同主体回读同一修订，核对只改布局也形成草稿且已启用版本不变。Linux Chromium 隔离样例在 12 阶段、48 节点、128 条边下连续三轮拖动，移动期间模型页与编辑器均未重新渲染，未写入模型 |
+| 撤销与重做 | [编辑器测试](../../../app/ui/platform/_frontend/src/features/devops/renderers/WorkflowModels.test.tsx)覆盖参数、阶段、撤销后新改动清空重做、保留输入框原生快捷键。编辑历史只保留本次编辑最近 40 步。Linux Chromium 在真实项目用正式版本模板修改 Jira 同步方向，新增阶段后通过按钮和键盘连续切换 6、7 阶段，焦点留在画布，未保存、启用或发出 DevOps 写请求 |
 
 #### 变更流程实例
 
@@ -482,6 +483,7 @@ MR 和主干均通过 32 个 Bazel 测试目标、1,118 个前端用例与两套
 | 控制台 | 两个入口的路由前缀各验证中文 1440、360 和英文 1024、320。Linux 浏览器用回放数据验证任务创建、分支、提交、结果自动更新、撤权清空和窄屏布局。接口测试还覆盖错租户、错项目、错成员、错分支和重复运行 |
 | GitLab 实例 | 在获准的内网实验项目 151，用项目测试账号验证草稿 !3796。开发提交 `92ab7c3613ab3f66e6b323292d8e399407e69023` 触发两个流水线节点。分别从该提交取出指定目录，在断网 Linux 容器执行 Go 测试和静态检查。任务详情及 GitLab 两项状态均成功。关闭草稿并删除测试分支，目标分支未变 |
 | 页面与恢复 | Linux 浏览器从任务页经服务处理器为任务 `task-b151f0a40304d466832e7a57ac7072cb` 创建分支。写入测试提交 `2efb285ddc707d2537535ea271cf90fb3ab7a62a` 后从页面提交草稿 !3797。第二次取源超时后，在新隔离库用原始命令恢复任务至 MR 待确认，重新核对已存在的 MR，流程实例和两个运行 ID 一致。验证环境为完全相同的 Git 请求复用本轮取回的源码包，保留 120 秒取源上限。每个节点分别核实提交、执行测试和静态检查。首条已上报的状态只读回，第二条上报一次。GitLab 回查两项成功，详情自动更新为流程通过、任务待评审。草稿已关闭，分支已清理，目标未变 |
+| 任务与 GitLab 追溯 | 内网验收项目 `checkout-lab-0102` 用负责人和开发者核对两条草稿 MR 的仓库、分支、提交和原站链接。任务打开的日志刷新后仍能返回原任务。!3801 的取源、核验和回报均有记录，!3800 仅有一次取源，缺少快照回执和归档输出。只读复核，未合入。Linux Chromium 在 320 和 360 宽度检查任务、日志和耗时详情。测试、发布、观察账号读到仓库但看不到外链，计划账号无仓库读取权。拒读、摘要变化和地址校验见[查询测试](../../../app/service/devops/internal/delivery/usecase/pipelineconfiguration/service_test.go)与[界面测试](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevelopmentTasks.test.tsx) |
 | 排期与分派 | PostgreSQL 18.4 覆盖排期版本竞争、旧修订拒绝、创建任务时重验排期、按原键重放及移回未排期。分派人能查看自己分派的任务，不能代替负责人开始开发。跨路由分派和撤销排期权限后的额外读取均被拒绝 |
 | 合入回写 | Matrix 成员将需求 `shipping` 第 1 版排入迭代，关联任务 `task-c2f773ac63b10ce84ed3503fa83382a1` 通过项目 151 的测试账号提交 !3799，以 `458c7254adb9c562ded1765ae593098efcc2ac6d` 快进合入隔离目标分支。两个节点分别在断网 Linux 容器运行 Go 测试和静态检查，GitLab 收到两项通过状态。实验以回环 TLS 转接已授权内网 HTTP，只映射测试目标的默认分支标记。取源超时后按原始命令恢复，预取并校验两端提交后复用同一轮 Git 数据。保留实际 MR、流程和两条运行的编号 |
 | 恢复与清理 | GitLab 本次快进返回空合入提交。用原联调库的业务数据在隔离 PostgreSQL 恢复时间戳和检查结果，重建服务复核 MR。两次轮询只读取一次 GitLab，Linux 浏览器从需求详情打开原任务，看到合入提交及时间。两个控制台入口另以同一回执回放验证中英文四宽、撤权清空。测试源分支和目标分支已删除，GitLab 主干未变 |
@@ -1358,15 +1360,17 @@ D29 的[单代授权](FEAT-015-design.md#托管侧的单代发布与回滚)已�
 
 ### 6.30 个人工作台
 
-DevOps 首页「我的工作」按当前身份汇总跨项目事项。用户可回到待审批次、本人重跑的原始运行或本人参与的当前发布。可见范围、数量和返回行为见[个人工作台设计](FEAT-015-design.md#26-web-工作台)。
+DevOps 首页「我的工作」按当前身份汇总跨项目事项。用户可回到待审批次、本人负责的开发任务、指定给本人的提测、本人重跑的原始运行或本人参与的当前发布。可见范围、数量和返回行为见[个人工作台设计](FEAT-015-design.md#26-web-工作台)。
 
 | 验收范围 | 证据 |
 | --- | --- |
 | [读取边界](../../../app/service/devops/internal/delivery/service/nethttp/handler_test.go) | 隐藏项目和无权的运行不占分页名额。九个可见项目分八项、一项两页读完，末页后返回空集。拒绝客户端指定用户、租户及重复游标。读取期间会话失效、授权被撤或鉴权不可用分别返回 401、403、503，均不返回旧事项 |
+| [开发和提测待办](../../../app/service/devops/internal/delivery/usecase/runadmission/development.go) | [领域测试](../../../app/service/devops/internal/delivery/domain/requirement_test.go)覆盖测试人、分派人和失效需求。[PostgreSQL](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)验证分派与本人负责的区别、流程接收前后、取源失败、提测、退回、复测、通过以及返回前撤销运行读取权。 |
+| [个人任务入口](../../../app/ui/platform/_frontend/src/features/control-plane/routes/ControlPlaneLayout.test.tsx) | 在隔离项目 `checkout-lab-0102` 以负责人、开发、测试、计划、发布、只读六个账号查看工作台。开发账号可从 `!3800` 的流程失败定位取源节点，从重跑失败进入独立的原运行，从「任务」打开 `!3801` 的成功流程。其余五个账号看不到这两项开发工作。Linux Chromium 覆盖 320、360、1024 和 1440 像素，核对按 MR 检索、日志与返回焦点。中英文的三、四个标签在七种宽度下验证键盘切换、搜索和标题可见性。第四个发布标签、拒读、身份和运行错配使用受控响应。两条真实 MR 均保持草稿，合入后的测试人交接由 PostgreSQL 用例验证。 |
 | [归属与分权](../../../app/service/devops/internal/delivery/usecase/mainline/workbench_test.go) | 编排、启用和发起人看到发布进度，均没有自己的待审条目。独立审批人得到同一批次的版本、摘要和截止时间。[PostgreSQL](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go) 核对只有明确请求重跑的用户可见该记录，按租户隔离 |
 | 真实三仓 | 在隔离的 Gitea 上合入三份变更，离线检查和编译后将三份签名制品登记在两个项目。第一个项目冻结两个候选，第二个项目留有本人发起的失败重跑。经 IAM 授权后独立审批人看到一个待审批次，另一租户同名项目没有该批次。撤回审批授权后，审批人可见项目事项归零，发起人仍可见两个项目的事项 |
 | [正式工作台](../../../app/ui/platform/_frontend/src/features/devops/renderers/MyWork.tsx) | 两套正式内嵌在 Chrome 核对 12 组中英文个人事项及独立一组项目导航，宽度覆盖 320 至 1440 像素。首页不查询仓库和流水线目录，失败重跑定位原运行，详情返回后重新读取且焦点归位。发起人不能批准或驳回，独立审批人在同一批次可操作。全零坐标的四个节点未重叠，支持分别选中，桌面画布与窄屏纵向列表均通过。个人事项检查没有业务写入 |
-| 验收边界 | 使用真实 IAM、DevOps、PostgreSQL、Gitea、Go 和两套正式内嵌。测试适配器签报制品，测试代理提供安装目录。未向 Zot 推送或改动托管部署。另在[安装浏览器检查](../../../app/service/installation/test/phase1e2e/browser.mjs)加入分权断言，本轮未做整套离线安装验收。Git 作者归属和其他类型的个人任务尚待接入 |
+| 验收边界 | 使用真实 IAM、DevOps、PostgreSQL、Gitea、Go 和两套正式内嵌。测试适配器签报制品，测试代理提供安装目录。未向 Zot 推送或改动托管部署。另在[安装浏览器检查](../../../app/service/installation/test/phase1e2e/browser.mjs)加入分权断言，本轮未做整套离线安装验收。不按 Git 作者姓名或邮箱归集个人事项 |
 
 #### 项目工作区
 
@@ -1378,6 +1382,13 @@ DevOps 首页「我的工作」按当前身份汇总跨项目事项。用户可�
 | [角色视图](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectDesk.test.tsx) | 在一次性 PostgreSQL 环境中通过 Matrix IAM 实际登录初始管理员、未授权成员、团队管理员、只读成员、开发、测试、发布、值班与复核账号。DevOps 通过 IAM 客户端逐项取回决定。Linux Chromium 在 1440、360 中文和 1024、320 英文中核对 36 组工作区，期间 546 条 IAM 判决均有对应审计。初始管理员可读同租户测试项目，未自动获得这 15 项业务权限。未授权成员读取项目返回 403。账号和授权只在隔离环境中创建 |
 | [导航](../../../app/ui/platform/_frontend/src/features/control-plane/routes/ControlPlaneLayout.test.tsx) | 24 个分组下 38 个入口。桌面中文与移动英文独立点击，按当前项目读取，覆盖空结果与拒绝访问。入口检查使用隔离数据，不表示已连接客户外部服务 |
 | [任务与运行](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevelopmentTasks.test.tsx) | 未排期、迭代、指派、当前用户、进度和测试视图复用原任务。按选中的任务读取流程详情，查看日志时再核对运行。部署健康与事件沿用交付证据。代码质量、组件分析和安全分别展示检查、依赖和制品依据，不从任务状态推断安全结论 |
+| [按账号核对操作](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectRequirements.test.tsx) | [PostgreSQL 集成测试](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)验证可读任务与编辑、启动权限分别判定。Linux Chromium 在隔离项目以负责人、开发、测试、规划、发布和只读六个账号查验仓库、任务和需求。负责人可从团队连接选仓，测试可评审草稿且无创建任务入口。核对获准的连接编号后才显示站点和凭据引用，改为未授权编号立即清空，后端拒绝该编号及只读账号的请求。负责人和开发分别从任务回看两条草稿 MR 的成功、失败记录、归档与耗时，并返回原任务。本轮没有创建连接、合入 MR 或写入外部系统 |
+| [MR 流程结果](../../../app/service/devops/internal/delivery/usecase/runadmission/development.go) | [PostgreSQL 验证](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)覆盖待触发、子运行结束而主流程尚未接收、接收失败结论和撤权。负责人和开发在隔离验收项目从同一批任务打开两条 igitlab 草稿。两条都在待评审，`!3801` 流程通过，`!3800` 在获取源码时失败。按需打开后者的检查详情可见对应尝试，未读取日志。另点日志可回到同一任务。Linux Chromium 核对 1440、1024、360、320 像素宽的列表。浏览器分别模拟刷新时返回 403、404 和其他运行的回执，三次均清除旧详情。只验证跳转目标，未在外部站点操作草稿 |
+| [任务关联的需求版本](../../../app/ui/platform/_frontend/src/features/devops/renderers/RequirementDetails.tsx) | 在 PostgreSQL 把需求更名并更新验收标准后，开发与测试仍读到原任务的 v1 标题和标准，同时得到最新版本 v2。隔离验收项目里，负责人和开发者分别从任务列表及详情查看「订单满 50 元免运费」v1，返回后保留筛选与焦点。从需求进入关联任务可核对两个 MR 各自的提交、检查、耗时和归档。模拟标题不符、租户不符、404、403 和 MR 错配，旧内容清除，错误的 MR 未触发归档请求。六种身份检查任务列表，只有该项目负责人和参与开发者得到这两条任务的需求标题，未预取需求正文 |
+| [迭代与流程异常定位](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevelopmentTasks.tsx) | [事件回放](../../../app/service/devops/internal/delivery/domain/release_flow_test.go)覆盖并行、取消、阻断顺序以及跳过的下游节点。[任务测试](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevelopmentTasks.test.tsx)在第二页放入异常 MR，按筛选返回对应任务，并拒绝跨批重复实例。Linux Chromium 用负责人、开发者在迭代排期、项目进度、流程实例核对 1440、1024、360、320 像素布局。两条草稿的实例尾号分别为 `!3800` 的 `10b634` 和 `!3801` 的 `df41cc`，按完整编号只找到对应任务。筛出需处理项，定位首个异常，查看取源尝试和归档再返回，焦点、任务和筛选一致。同项目的测试、计划、发布和观察账号均未见任务、异常摘要或仓库外链。浏览器模拟缺行、提交不符、重复实例、待触发、并行中断和 403，旧结论均未沿用。未向 GitLab 或 Jira 写入 |
+| [任务流程回放](../../../app/ui/platform/_frontend/src/features/devops/renderers/TaskWorkflow.tsx) | [PostgreSQL 集成测试](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)覆盖触发前、连续两次调用、子运行已失败但流程尚未确认、重启后接收结果及跳过下游。Linux Chromium 在隔离项目用负责人、开发者回放 `!3800` 和 `!3801`，核对流程 v1、启用记录 #2、流水线 v1、基线提交、事件时间、运行、检查耗时和归档。切换事件未发业务请求，返回任务保留实例与焦点。六个角色的任务目录和批量结果均未收到回放明细。浏览器另用合成数据在 1440、1024、360、320 像素下验证并行分支、汇合与跳过，验证 MR 不符、回执倒退或 403 后旧详情消失。验证未写 GitLab 或 Jira |
+| [从仓库追踪原检查](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectChanges.tsx) | [集成测试](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)覆盖绑定筛选、游标失效、连续两次调用及缺少同流程其他运行权限。[前端用例](../../../app/ui/platform/_frontend/src/features/devops/renderers/DevelopmentTasks.test.tsx)覆盖跨仓响应、回看时实例、节点、运行或输入不符。在隔离项目 `checkout-lab-0102` 的 8 次实际运行中，开发者与负责人只在 !3800 和 !3801 的原始调用上取得任务入口。测试、发布与只读用户能读变更，未取得任务信息。计划用户的仓库与变更列表均返回 403。Linux Chromium 用上述六个角色核对仓库与变更的读取边界。开发者和负责人可从重跑定位同页原检查，再打开调用节点和相应日志。返回后恢复筛选与焦点。320、360 像素宽度下失败原因出现在首屏。撤权与实例替换使用隔离响应验证。验证期间未向 GitLab 推送提交、合并草稿或发起新运行 |
+| [项目概览](../../../app/ui/platform/_frontend/src/features/devops/renderers/ProjectDesk.tsx) | [用例](../../../app/service/devops/internal/delivery/usecase/runadmission/service_test.go)覆盖十条预览上限和独立计数。[PostgreSQL 集成](../../../app/service/devops/internal/delivery/data/postgres/integration_test.go)核对本人任务、负责人分派、独立测试、合入后通过、访问被拒与授权不可用。隔离项目 `checkout-lab-0102` 使用负责人、开发、测试、计划、发布、只读六个账号，在 Linux Chromium 核对项目列表、概览、需求和返回。负责人和开发者进入 `!3800` 的取源失败节点和 `!3801` 的成功流程，核对对应运行的日志入口及回到任务的焦点。只核对 GitLab 原站链接，不打开站外页面。两条 MR 仍为草稿。测试账号无待处理项，计划、发布、只读账号未收到开发任务清单。另用受控响应核验主体、来源摘要、MR 或绑定不符、拒读和单项运行不可见的显示边界。 |
 
 ### 6.31 D44 跨项目检查历史
 

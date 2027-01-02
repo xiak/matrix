@@ -35,7 +35,9 @@ export type ConnectionReceipt = {
   spec: GitLabSettings & { adapterId: string; endpointOrigin: string };
   status: { health: string; reason: string; observedAt: string };
 };
-type Page<T> = { scope: Scope; projectId: string; items: T[]; nextAfter?: string };
+export type GitLabWeb = { repositoryBindingId: string; bindingDigest: string; repositoryPath: string; origin: string; intranetHTTP?: true };
+type DirectoryAccess = { discover: boolean; address: boolean; recheck: string[] };
+type Page<T> = { access?: DirectoryAccess; gitLab?: GitLabWeb[]; scope: Scope; projectId: string; items: T[]; nextAfter?: string };
 
 const name = new RegExp("^" + namePattern + "$");
 const id = (value: string) => typeof value === "string" && pipelineID.test(value);
@@ -49,6 +51,30 @@ export function validGitLabOrigin(value: string) {
       hostname !== "localhost" && !hostname.endsWith(".localhost") && hostname.length <= 253 &&
       hostname.split(".").every(part => name.test(part));
   } catch { return false; }
+}
+
+// Only construct provider-owned routes. Task text, webhook URLs, credential
+// references and transport endpoints are never used for browser navigation.
+export type GitLabTarget = { kind: "repository" } | { kind: "mr"; iid: number } |
+  { kind: "commit"; sha: string } | { kind: "branch"; ref: string };
+
+export function gitLabURL(site: GitLabWeb | undefined, binding: string, target: GitLabTarget) {
+  if (!site || !id(binding) || site.repositoryBindingId !== binding || !validRepositoryPath(site.repositoryPath) ||
+    typeof site.bindingDigest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(site.bindingDigest) ||
+    typeof site.origin !== "string") return;
+  const http = site.intranetHTTP === true;
+  if (site.intranetHTTP !== undefined && !http || http && (!site.origin.startsWith("http://") ||
+      typeof window === "undefined" || window.location.protocol !== "http:")) return;
+  if (!validGitLabOrigin(http ? "https://" + site.origin.slice(7) : site.origin)) return;
+  const base = site.origin + "/" + site.repositoryPath;
+  switch (target.kind) {
+    case "repository": return base;
+    case "mr": return Number.isSafeInteger(target.iid) && target.iid > 0 ? base + "/-/merge_requests/" + target.iid : undefined;
+    case "commit": return /^[0-9a-f]{40}$/.test(target.sha) ? base + "/-/commit/" + target.sha : undefined;
+    case "branch": return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(target.ref) && !target.ref.includes("..") &&
+      target.ref.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"))
+      ? base + "/-/tree/" + target.ref : undefined;
+  }
 }
 
 // Split the original text before URL normalization can silently remove a
@@ -193,9 +219,19 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
     return body;
   }
   return {
-    list(after: string | undefined, signal: AbortSignal) {
-      return directory<RepositoryBinding>("repository-bindings", after, signal, item =>
+    async list(after: string | undefined, signal: AbortSignal) {
+      const page = await directory<RepositoryBinding>("repository-bindings", after, signal, item =>
         validBinding(item, tenant, project) ? item.metadata.id : reject());
+      const access = page.access;
+      if (!access || typeof access.discover !== "boolean" || typeof access.address !== "boolean" ||
+        access.address && !access.discover || !Array.isArray(access.recheck) || access.recheck.length > page.items.length ||
+        new Set(access.recheck).size !== access.recheck.length ||
+        access.recheck.some(id => !page.items.some(b => b.metadata.id === id))) delete page.access;
+      if (page.gitLab !== undefined && (!Array.isArray(page.gitLab) || page.gitLab.length > page.items.length ||
+        new Set(page.gitLab.map(s => s?.repositoryBindingId)).size !== page.gitLab.length ||
+        page.gitLab.some(site => !page.items.some(b => b.status.health === "READY" && site?.repositoryBindingId === b.metadata.id &&
+          site.bindingDigest === b.contentDigest && site.repositoryPath === b.spec.repositoryPath)))) delete page.gitLab;
+      return page;
     },
     sources(after: string | undefined, signal: AbortSignal, origin?: string) {
       return directory<RepositorySource>("source-connections", after, signal, item => {
@@ -207,6 +243,17 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
       }, origin);
     },
     gitLabConnection,
+    async creationAccess(source: string, signal: AbortSignal) {
+      if (!tenant || !credential || !id(project) || !name.test(source)) reject();
+      const path = routes.devops + "projects/" + encodeURIComponent(project) + "/source-connections/" +
+        encodeURIComponent(source) + "/creation-access";
+      const { status, body } = await requestJSONResponse<{
+        scope: Scope; projectId: string; sourceConnectionId: string; canCreate: boolean;
+      }>(path, { method: "GET", headers, signal });
+      if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||
+        body.sourceConnectionId !== source || body.canCreate !== true) reject();
+      return source;
+    },
     async configureGitLab(current: ConnectionReceipt, replace: GitLabSettings | undefined, key: string, signal: AbortSignal) {
       const source = current.metadata.id;
       verifiedSource(current, tenant, source);

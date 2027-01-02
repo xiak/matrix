@@ -9,6 +9,8 @@ export const managedServiceProducts = [
   { id: "logstash", offeringId: "logstash-8.19", category: "analytics", group: "logData", icon: "observability", glyph: "logs" },
   { id: "kibana", offeringId: "kibana-8.19", connectionHint: "kibanaLoginHint", category: "analytics", group: "searchAnalytics", icon: "observability", glyph: "chart" },
   { id: "redis", offeringId: "redis-8.2", connectionHint: "redisConnectionHint", category: "databases", group: "cache", icon: "paas", glyph: "cache" },
+  { id: "gitea", offeringId: "gitea-1.27", connectionHint: "giteaAccessHint", category: "delivery", group: "delivery", icon: "devops", glyph: "repository" },
+  { id: "zot", offeringId: "zot-2.1", connectionHint: "zotAccessHint", category: "delivery", group: "delivery", icon: "devops", glyph: "registry" },
   { id: "keycloak", offeringId: "keycloak-26.8", connectionHint: "keycloakLoginHint", category: "security", group: "identity", icon: "security", glyph: "identity" }
 ] as const;
 

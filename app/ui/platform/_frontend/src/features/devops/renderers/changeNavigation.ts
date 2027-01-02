@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
-import { pipelineID, stages, states, validCursor, validSearch, type ChangeFilters } from "../repositories/delivery";
+import type { WorkTarget } from "../repositories/provisioning";
+import { pipelineID, stages, states, validCursor, validSearch, validTaskPointer, type TaskPointer, type ChangeFilters } from "../repositories/delivery";
 
 export function changePage(tab?: string) {
   return (["project-changes", "pipeline-runs", "quality", "logs", "artifacts", "security"] as const).find(id => id === tab);
 }
-export type ChangeSelection = { pipelineId: string; runId: string; stage?: typeof stages[number] };
+export type TaskOrigin = TaskPointer & { inputDigest: string };
+export type ChangeSelection = { task?: TaskOrigin; pipelineId: string; runId: string; stage?: typeof stages[number] };
 export type ChangeLocation = {
   project: string; mode: "changes" | "pipeline"; filters: ChangeFilters;
   cursors: string[];
@@ -29,18 +31,23 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
       !Array.isArray(value.cursors) || !value.cursors.every(validCursor)) return;
   const { filters, selection } = value;
   if (!filters || typeof filters.q !== "string" || !validSearch(filters.q) ||
+      (filters.repositoryBindingId !== undefined && !id(filters.repositoryBindingId)) ||
       (filters.pipelineId !== "" && !id(filters.pipelineId)) ||
       (filters.status !== "" && !states.includes(filters.status))) return;
   if (selection != null && (!id(selection.pipelineId) || typeof selection.runId !== "string" ||
       !/^pipeline-run-[a-f0-9]{48}$/.test(selection.runId) ||
       (selection.stage !== undefined && !stages.includes(selection.stage)))) return;
+  if (selection?.task !== undefined && (value.mode !== "changes" || !validTaskPointer(selection.task) ||
+      typeof selection.task.inputDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(selection.task.inputDigest))) return;
   if (value.mode === "pipeline" && !selection) return;
   return value;
 }
 
 // Only the registered page id is shareable. A project choice and change
 // filters are scoped to this tab, tenant and session, and confer no access.
-type Position = { tab?: string; project?: string; home?: boolean; policy?: boolean };
+type Position = { tab?: string; project?: string; home?: boolean; policy?: boolean;
+  deskOrigin?: "projects" | "work"; fromDesk?: boolean; inbox?: WorkTarget;
+  task?: { tab: string; id: string; run: string } };
 type Entry = { position: Position; location?: ChangeLocation };
 const tabOf = (position: Position) => position.policy ? "plan-policy" : position.tab;
 function readEntry(owner: string | undefined, pages?: ReadonlySet<string>): Entry {
@@ -99,7 +106,8 @@ export function useChangeNavigation(owner: string | undefined, pages: ReadonlySe
   }, [owner, pages, workspace]);
   const visit = useCallback<Visit>((next, push = false) => {
     write(next ? { project: next.project, tab: next.mode === "changes" ? changePage(entry.position.tab) ?? "project-changes" : undefined,
-      home: entry.position.home } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
-  }, [entry.position.home, entry.position.project, entry.position.tab, write]);
+      home: entry.position.home, task: next.project === entry.position.project &&
+        entry.position.task?.run === next.filters.q && next.selection?.runId === next.filters.q ? entry.position.task : undefined } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
+  }, [entry.position.home, entry.position.project, entry.position.tab, entry.position.task, write]);
   return { ...entry, visit, write };
 }

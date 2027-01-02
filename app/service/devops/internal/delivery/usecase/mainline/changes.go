@@ -21,6 +21,7 @@ var cursorPattern = regexp.MustCompile("^(pipeline-run-[a-f0-9]{48})[.][a-f0-9]{
 
 type ChangeFilter struct {
 	OwnReplays bool
+	Binding    devops.ResourceID
 	Pipeline   devops.ResourceID
 	Query      string
 	Status     devops.PipelineRunState
@@ -28,7 +29,8 @@ type ChangeFilter struct {
 }
 
 func (q ChangeFilter) Valid() bool {
-	if q.Pipeline != "" && devops.ValidateID("pipelineId", string(q.Pipeline)) != nil ||
+	if q.Binding != "" && devops.ValidateID("repositoryBindingId", string(q.Binding)) != nil ||
+		q.Pipeline != "" && devops.ValidateID("pipelineId", string(q.Pipeline)) != nil ||
 		q.Status != "" && !slices.Contains(devops.PipelineRunStates(), q.Status) ||
 		q.After != "" && !cursorPattern.MatchString(q.After) ||
 		len(q.Query) > 96 || strings.TrimSpace(q.Query) != q.Query {
@@ -66,14 +68,17 @@ type ChangePage struct {
 }
 
 type ChangeDetail struct {
-	Scope       devops.ResourceScope   `json:"scope"`
-	ProjectID   devops.ResourceID      `json:"projectId"`
-	PipelineID  devops.ResourceID      `json:"pipelineId"`
-	BindingID   devops.ResourceID      `json:"repositoryBindingId"`
-	InputDigest string                 `json:"inputDigest"`
-	Flow        ChangeFlow             `json:"flow"`
-	Delivery    *domain.Delivery       `json:"delivery,omitempty"`
-	Target      *domain.DeliveryTarget `json:"target,omitempty"`
+	Issue         *domain.CheckIssue     `json:"issue,omitempty"`
+	BindingDigest string                 `json:"-"`
+	GitLab        *devops.GitLabWeb      `json:"gitLab,omitempty"`
+	Scope         devops.ResourceScope   `json:"scope"`
+	ProjectID     devops.ResourceID      `json:"projectId"`
+	PipelineID    devops.ResourceID      `json:"pipelineId"`
+	BindingID     devops.ResourceID      `json:"repositoryBindingId"`
+	InputDigest   string                 `json:"inputDigest"`
+	Flow          ChangeFlow             `json:"flow"`
+	Delivery      *domain.Delivery       `json:"delivery,omitempty"`
+	Target        *domain.DeliveryTarget `json:"target,omitempty"`
 }
 
 // SupplyChain exposes only the attested input and inventory of one
@@ -106,7 +111,7 @@ func sameReader(a, b port.Authorization) bool {
 // anchor and re-authorize its pipeline even for a well-formed cursor.
 func (q ChangeFilter) cursor(a port.Authorization, row ProjectChange) string {
 	binding := strings.Join([]string{"devops-changes-v1", string(a.TenantID), string(a.Subject.Kind), a.Subject.ID,
-		a.Resource.ID, string(q.Pipeline), q.Query, string(q.Status), string(row.PipelineID), string(row.RunID),
+		a.Resource.ID, string(q.Binding), string(q.Pipeline), q.Query, string(q.Status), string(row.PipelineID), string(row.RunID),
 		row.StartedAt.UTC().Format(time.RFC3339Nano), row.InputDigest}, "\x00")
 	return string(row.RunID) + "." + strings.TrimPrefix(domain.ContentDigest([]byte(binding)), "sha256:")
 }
@@ -161,7 +166,7 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 			return ChangePage{}, err
 		}
 		if anchor != "" {
-			if len(rows) != 1 || rows[0].RunID != anchor || q.cursor(a, rows[0]) != q.After {
+			if len(rows) != 1 || rows[0].RunID != anchor || q.Binding != "" && rows[0].BindingID != q.Binding || q.cursor(a, rows[0]) != q.After {
 				return ChangePage{}, ErrStale
 			}
 			ok, e := visible(rows[0].PipelineID)
@@ -175,7 +180,8 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 			continue
 		}
 		for _, row := range rows {
-			if after.RunID != "" && (row.StartedAt.After(after.StartedAt) || row.StartedAt.Equal(after.StartedAt) && row.RunID >= after.RunID) {
+			if q.Binding != "" && row.BindingID != q.Binding ||
+				after.RunID != "" && (row.StartedAt.After(after.StartedAt) || row.StartedAt.Equal(after.StartedAt) && row.RunID >= after.RunID) {
 				return ChangePage{}, errEvidence
 			}
 			after = row
@@ -313,7 +319,11 @@ func (l Ledger) change(ctx context.Context, project, pipeline, id devops.Resourc
 		return ChangeDetail{}, err
 	}
 	r := evidence[0].Run
-	detail := ChangeDetail{Scope: r.Scope, ProjectID: project, PipelineID: pipeline, BindingID: r.Input.RepositoryBindingID, InputDigest: r.InputDigest, Flow: verified.Flows[0]}
+	issue, err := domain.InspectCheck(r)
+	if err != nil {
+		return ChangeDetail{}, errEvidence
+	}
+	detail := ChangeDetail{Issue: issue, BindingDigest: r.Input.RepositoryBindingDigest, Scope: r.Scope, ProjectID: project, PipelineID: pipeline, BindingID: r.Input.RepositoryBindingID, InputDigest: r.InputDigest, Flow: verified.Flows[0]}
 	if len(state.Deliveries) == 1 {
 		detail.Delivery = &state.Deliveries[0]
 		if state.Enrollment.Target != (domain.DeliveryTarget{}) {

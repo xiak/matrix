@@ -3,20 +3,34 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight, GitBranch, GitPullRequest, ListChecks, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Checkbox, CreateButton, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, useCursorPagination } from "@ui/xiak";
+import { Alert, Badge, Button, Checkbox, CreateButton, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, UserReference, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
+import type { TaskOrigin } from "./changeNavigation";
 import type { taskPage } from "./devOpsMenu";
-import type { DeliveryRoutes } from "../repositories/delivery";
-import type { ResourceChoice } from "../repositories/provisioning";
-import { severities, type Severity, developmentTasks, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage } from "../repositories/developmentTasks";
+import { deliveryClient, type DeliveryRoutes, type TimingReference } from "../repositories/delivery";
+import type { ResourceChoice, WorkTarget } from "../repositories/provisioning";
+import { severities, type Severity, developmentTasks, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage, type WorkflowVerdict } from "../repositories/developmentTasks";
 import { requirementsClient, type RequirementSummary } from "../repositories/requirements";
+import { GitLabLink } from "./GitLabLink";
+import { TaskWorkflow, type Playback } from "./TaskWorkflow";
+import { extendsTrace } from "../domain/workflowExecution";
+import { TaskRequirement } from "./RequirementDetails";
+import { CheckIssueNotice, Outcome, RunArchive } from "./DeliveryWorkbench";
+import { ChangeTimingDialog } from "./ChangeTiming";
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./DevelopmentTasks.module.css";
 
+export type DeskTask = { row: Task; instance?: string; node?: string };
+
 type Props = {
+  fromInbox?: WorkTarget;
+  fromDesk?: DeskTask;
   view?: ReturnType<typeof taskPage>;
-  onRun?(pipelineId: string, runId: string): void;
+  resumeTask?: string;
+  fromRun?: TaskOrigin & { runId: string; pipelineId: string };
+  clearResume?(): void;
+  onRun?(pipelineId: string, runId: string, taskId: string): void;
   testing?: boolean;
   requirement?: RequirementSummary;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; subjectId?: string;
@@ -42,13 +56,25 @@ export default function DevelopmentTasks(props: Props) {
   const progress = view === "project-progress";
   const instances = view === "workflow-runs";
   const iterations = view === "iterations";
+  const overview = iterations || progress || instances;
+  const [condition, filterCheck] = useState<CheckFilter>("all");
+  const locate = useRef<{ row?: Task; node?: string; instance?: string } | undefined>(props.fromDesk?.node ? props.fromDesk :
+    props.fromInbox?.nodeId ? { node: props.fromInbox.nodeId, instance: props.fromInbox.instanceId } : undefined);
   const pageTitle = view && view !== "task-management" && view !== "test-management" ? desk(`pages.${view}`) : testing ? qa("title") : t("title");
   const [queue, filterQueue] = useState(view === "defects" ? "openOnly" : "");
   const [owner, selectOwner] = useState("");
   const api = useMemo(() => developmentTasks(tenant, project.id, subjectId, credential, routes),
     [tenant, project.id, subjectId, credential, routes]);
-  const [selection, open] = useState<string>();
+  const [selection, open] = useState(props.resumeTask);
+  const [cursor, play] = useState<Playback | undefined>(() => {
+    if (props.fromInbox?.nodeId && props.fromInbox.instanceId) return { instance: props.fromInbox.instanceId, node: props.fromInbox.nodeId };
+    if (props.fromRun) return { instance: props.fromRun.instanceId, node: props.fromRun.nodeId };
+    if (props.fromDesk?.node && props.fromDesk.instance) return { instance: props.fromDesk.instance, node: props.fromDesk.node };
+  });
   const [revision, refresh] = useState(0);
+  const [reading, show] = useState<{ kind: "requirement"; taskId: string } | { kind: "log"; pipelineId: string; runId: string }>();
+  const returnTarget = useRef<string>(undefined);
+  const workspace = useRef<HTMLElement>(null);
   const [problem, fail] = useState<Failure>();
   const [busy, setBusy] = useState(false);
   const [title, name] = useState("");
@@ -59,19 +85,62 @@ export default function DevelopmentTasks(props: Props) {
   const [notice, announce] = useState<"iterationSaved" | "scheduled" | "tested">();
   const [anchor, remember] = useState<string>();
   const origin = useRef<HTMLButtonElement>(null);
+  const restoreFiltered = useRef(false);
   const write = useRef<AbortController>(undefined);
   const retry = useRef<{ body: string; key: string }>(undefined);
   const creating = selection === "new";
   const scheduling = selection === "plan";
   const id = creating || scheduling ? undefined : selection;
-  const load = useMemo(() => (signal: AbortSignal) => api.read(signal, id, testing), [api, id, testing]);
+  const from = props.requirement;
+  const { fromRun, fromDesk, fromInbox } = props;
+  const returnToSource = !!fromDesk && id === fromDesk.row.id || !!fromInbox && id === fromInbox.id;
+  const submitted = notice === "tested";
+  const load = useMemo(() => async (signal: AbortSignal) => {
+    const data = await api.read(signal, id, testing);
+    const row = data.items[0];
+    // Keep the original assignment and frozen source when opening a card.
+    // A fresh task may have advanced. Never reuse an earlier MR or instance.
+    if (fromInbox && id === fromInbox.id) {
+      const source = fromInbox;
+      const round = source.testVersion ?? (source.state === "AVAILABLE" ? 0 : undefined);
+      if (!row || row.id !== id || (testing ? row.testReviewerId : row.ownerId) !== data.ownerId ||
+          source.mergeRequest && source.mergeRequest !== row.mergeRequest || source.instanceId && source.instanceId !== row.instanceId ||
+          source.nodeId && !row.runs?.some(run => run.nodeId === source.nodeId && ["FAILED", "CANCELLED", "BLOCKED"].includes(run.state)) ||
+          !submitted && round !== undefined &&
+            (row.tests?.events.length !== round || row.testStatus !== (testing ? "PENDING" : source.state))) {
+        throw new HttpProblem(409, "TASK_CONTEXT_CHANGED");
+      }
+    }
+    if (fromDesk && id === fromDesk.row.id) {
+      const source = fromDesk.row;
+      if (!row || row.ownerId !== source.ownerId || row.assignedBy !== source.assignedBy ||
+        row.bindingId !== source.bindingId || row.bindingDigest !== source.bindingDigest || row.sourceDigest !== source.sourceDigest ||
+        row.workflowId !== source.workflowId || row.workflowDigest !== source.workflowDigest || row.version < source.version ||
+        row.requirementId !== source.requirementId || row.requirementVersion !== source.requirementVersion ||
+        source.baseCommit && source.baseCommit !== row.baseCommit || source.headCommit && source.headCommit !== row.headCommit ||
+        source.mergeRequest && row.mergeRequest !== source.mergeRequest || fromDesk.instance && row.instanceId !== fromDesk.instance ||
+        fromDesk.node && !row.runs?.some(r => r.nodeId === fromDesk.node && ["BLOCKED", "FAILED", "CANCELLED"].includes(r.state))) {
+        throw new HttpProblem(409, "TASK_CONTEXT_CHANGED");
+      }
+    }
+    if (fromRun && (row?.id !== fromRun.id || !row.workflowTrace || row.instanceId !== fromRun.instanceId ||
+        !row.runs?.some(run => run.nodeId === fromRun.nodeId && run.pipelineId === fromRun.pipelineId &&
+          run.runId === fromRun.runId && run.check?.inputDigest === fromRun.inputDigest))) {
+      throw new HttpProblem(409, "TASK_INVOCATION_CHANGED");
+    }
+    if (id && from && (!row || row.requirementId !== from.id || !sameContent(from, row.requirementVersion))) {
+      throw new HttpProblem(409, "TASK_REQUIREMENT_CHANGED");
+    }
+    return data;
+  }, [api, id, testing, from, fromRun, fromDesk, fromInbox, submitted]);
   const first = useProjectRead(load, onExpired, undefined, 0, revision);
   const [update, publish] = useState<{ source: typeof first; value: NonNullable<typeof first> }>();
   const result = first && update?.source === first ? update.value : first;
   const expire = useEffectEvent(onExpired);
+  const observed = useEffectEvent(() => result?.data?.items[0]?.workflowTrace);
   useEffect(() => {
     const initial = first?.data?.items[0];
-    if (!id || !initial || initial.merge || !["PENDING", "RUNNING", "SUCCEEDED"].includes(initial.workflowState ?? "")) return;
+    if (reading || problem === "denied" || problem === "changed" || !id || !initial || initial.merge || !["PENDING", "RUNNING", "SUCCEEDED"].includes(initial.workflowState ?? "")) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function follow() {
@@ -84,7 +153,7 @@ export default function DevelopmentTasks(props: Props) {
           current.repair?.previousTaskId !== initial?.repair?.previousTaskId || current.repair?.id !== initial?.repair?.id ||
           current.ownerId !== initial?.ownerId || current.requirementId !== initial?.requirementId ||
           current.requirementVersion !== initial?.requirementVersion || current.workflowDigest !== initial?.workflowDigest || current.sourceDigest !== initial?.sourceDigest ||
-          current.bindingDigest !== initial?.bindingDigest || initial?.instanceId && current.instanceId !== initial.instanceId) {
+          current.bindingDigest !== initial?.bindingDigest || !extendsTrace(observed(), current.workflowTrace)) {
           publish({ source: first, value: { error: "changed" } }); return;
         }
         publish({ source: first, value: { data } });
@@ -101,27 +170,64 @@ export default function DevelopmentTasks(props: Props) {
     }
     timer = setTimeout(follow, 5000);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [first, id, load]);
+  }, [first, id, load, problem, reading]);
   const { paginate, reset } = useCursorPagination({ index: 0, first() {} });
   const { search, matches, empty } = useDirectorySearch("task-search", t("search"), reset);
   const error = problem ?? result?.error;
   const page = error === "denied" || error === "changed" ? undefined : result?.data;
+  const canDevelop = !fromRun && !salesClosed && page?.canDevelop;
   const task = id && page ? page.items[0] : undefined;
   useEffect(() => () => { write.current?.abort(); write.current = undefined; }, [api]);
   useEffect(() => {
-    if (!selection && result?.data && anchor) origin.current?.focus({ preventScroll: true });
-  }, [selection, result, anchor]);
+    if (reading || !result) return;
+    if (locate.current && selection) {
+      const { row, node, instance } = locate.current;
+      locate.current = undefined;
+      const current = result.data?.items[0];
+      if (current?.id === selection && current.instanceId === instance &&
+        (!row || current.id === row.id && current.headCommit === row.headCommit && current.workflowDigest === row.workflowDigest &&
+        current.bindingDigest === row.bindingDigest && current.mergeRequest === row.mergeRequest) &&
+        current.runs?.some(r => r.nodeId === node && ["BLOCKED", "FAILED", "CANCELLED"].includes(r.state))) {
+        const target = Array.from(workspace.current?.querySelectorAll<HTMLElement>("[data-task-node]") ?? [])
+          .find(el => el.dataset.taskNode === node);
+        target?.focus();
+      }
+    } else if (returnTarget.current) {
+      workspace.current?.querySelector<HTMLButtonElement>(returnTarget.current)?.focus();
+      returnTarget.current = undefined;
+    } else if (!selection && result.data && anchor) origin.current?.focus({ preventScroll: true });
+  }, [selection, result, anchor, reading]);
+
+  function backFromRead() {
+    if (reading?.kind === "requirement") returnTarget.current = '[data-task-requirement-link="' + reading.taskId + '"]';
+    if (reading?.kind === "log") returnTarget.current = '[data-log-target="' + reading.runId + '"]';
+    show(undefined); refresh(v => v + 1);
+  }
+  function denied() {
+    show(undefined); fail("denied");
+  }
+  function requirementLink(row: Task) {
+    return <RequirementLink task={row} busy={busy} view={() => show({ kind: "requirement", taskId: row.id })} />;
+  }
 
   function navigate(to?: string) {
     if (write.current) return;
-    if (selection && !to) remember(selection);
+    play(undefined);
+    if (!to) locate.current = undefined;
+    if (selection && !to) {
+      remember(selection);
+      restoreFiltered.current = overview && condition !== "all";
+    }
     name(""); associate(undefined); assign(""); announce(undefined); fail(undefined);
     retry.current = undefined;
+    if (props.resumeTask) props.clearResume?.();
     open(to);
     refresh(v => v + 1);
   }
   async function change(cmd: TaskCommand | PlanCommand | TestCommand) {
-    if (write.current || salesClosed || !page) return;
+    if (write.current || fromRun || salesClosed || !page) return;
+    if ("mergeCommit" in cmd ? (cmd.action === "REQUEST" ? !page.canRequestTest : !testing) : !canDevelop) return;
+    if ((cmd.action === "CREATE_ITERATION" || cmd.action === "SCHEDULE") && !page.canPlan) return;
     const controller = new AbortController();
     write.current = controller;
     const body = JSON.stringify(cmd);
@@ -165,10 +271,9 @@ export default function DevelopmentTasks(props: Props) {
   }
   const columns = Table.columns({
     name: { label: t("task"), shape: "identity", compact: "main" },
-    requirement: { label: t("requirement"), shape: "text" },
-    iteration: { label: t("iteration"), shape: "text" },
+    requirement: { label: t("requirementIteration"), shape: "identity" },
     assignee: { label: t("owner"), shape: "text" },
-    mr: { label: t("mr"), shape: "text" },
+    mr: { label: t("mr"), shape: "text", compact: "summary" },
     status: { label: t("state"), shape: "status", compact: "status" },
     updated: { label: t("updated"), shape: "date" }
   });
@@ -192,20 +297,57 @@ export default function DevelopmentTasks(props: Props) {
     : rows.filter(row => !queue || row.testStatus === queue);
   const assigned = [...new Set(rows.map(row => row.ownerId))].sort();
   const matchesOwner = (row: Task) => !progress || !owner || row.ownerId === owner;
+  // Overview counts cover the authorized selection before pagination. A search
+  // or a page turn must not refetch it. Ordinary task lists read one page only.
+  const listing = !reading && !selection && !testing;
+  const scope = listing && overview ? openRequests(rows) : "";
+  const summary = useWorkflowStates(api, page, scope, onExpired);
+  const checking = !!scope && !summary;
   const current = filtered.filter(row => matchesOwner(row) && (!filter || page && filter === (plannedIteration(page, row)?.id ?? "backlog")) &&
-    matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, row.sourceBranch, row.requirementId ?? "", row.workflowId,
+    matches(row.title, row.id, row.defect?.id ?? "", row.ownerId, row.sourceBranch, row.requirementId ?? "", row.requirementTitle ?? "", row.workflowId, summary?.data?.get(row.id)?.instanceId ?? "",
       row.mergeRequest ? "!" + row.mergeRequest : ""));
+  const selected = overview && condition !== "all" ? current.filter(row =>
+    !checking && category(row, summary?.data) === condition) : current;
+  const visible = paginate(selected);
+  const slice = listing && !overview && !byDefect ? openRequests(visible.rows) : "";
+  const limited = useWorkflowStates(api, page, slice, onExpired);
+  const states = overview ? summary?.data : limited?.data;
+  useEffect(() => {
+    if (selection || reading || !result || checking || !restoreFiltered.current) return;
+    restoreFiltered.current = false;
+    const active = document.activeElement;
+    if (active === document.body || active?.matches("h1,h2")) {
+      const fallback = workspace.current?.querySelector<HTMLButtonElement>('[data-flow-filter][aria-pressed="true"]');
+      (origin.current ?? fallback)?.focus({ preventScroll: true });
+    }
+  }, [result, checking, selection, reading]);
   const count = (state: Task["testStatus"]) => rows.filter(row => row.testStatus === state).length;
-  return <section data-development-tasks={project.id} data-testing={testing || undefined} className={styles.page} aria-label={pageTitle}>
-    <PageHeader title={creating ? t("new") : scheduling ? t("plan") : task?.title ?? pageTitle} context={props.requirement?.title ?? project.name} focus
+  const showLog: NonNullable<Props["onRun"]> = (pipelineId, runId, taskId) => {
+    if (!cursor && props.onRun && (!overview || condition === "all")) props.onRun(pipelineId, runId, taskId);
+    else show({ kind: "log", pipelineId, runId });
+  };
+  const listBack = fromRun || returnToSource ? props.backLabel : testing ? qa("back") : overview ? t("returnView", { page: pageTitle }) : t("back");
+  const linkedTask = reading?.kind === "requirement" && page?.items.find(row => row.id === reading.taskId);
+  if (linkedTask && linkedTask.requirementId && linkedTask.requirementTitle && linkedTask.requirementVersion && linkedTask.latestRequirementVersion) {
+    return <TaskRequirement tenant={tenant} project={project.id} credential={credential} routes={routes}
+      link={{ id: linkedTask.requirementId, title: linkedTask.requirementTitle, version: linkedTask.requirementVersion,
+        latest: linkedTask.latestRequirementVersion }} onExpired={onExpired} onDenied={denied}
+      backLabel={task ? t("returnTask") : listBack} onBack={backFromRead} />;
+  }
+  if (task && reading?.kind === "log") {
+    return <TaskLog task={task} runId={reading.runId} pipelineId={reading.pipelineId}
+      credential={credential} routes={routes} onExpired={onExpired} onDenied={denied} onBack={backFromRead} />;
+  }
+  return <section ref={workspace} data-development-tasks={project.id} data-testing={testing || undefined} className={styles.page} aria-label={pageTitle}>
+    <PageHeader title={creating ? t("new") : scheduling ? t("plan") : task?.title ?? pageTitle} context={error === "denied" ? project.name : props.requirement?.title ?? project.name} focus
       scrollKey={selection ?? (testing ? "test-management" : "task-management")}
-      back={{ label: selection ? testing ? qa("back") : t("back") : props.backLabel, disabled: busy, onClick: () => selection ? navigate() : props.onBack() }}
+      back={{ label: selection ? listBack : props.backLabel, disabled: busy, onClick: () => selection && !fromRun && !returnToSource ? navigate() : props.onBack() }}
       search={!selection && page ? search : undefined}
       refresh={!creating || error ? { action: "refresh-tasks", label: t("refresh"), disabled: busy, refreshing: !result,
         onClick: () => { fail(undefined); refresh(v => v + 1); } } : undefined}
-      actions={!testing && !salesClosed && page && (!selection ?
+      actions={canDevelop && page && (!selection ?
         <>
-          {!instances && page.canPlan && <Button ref={anchor === "plan" ? origin : undefined} data-action="plan-iteration" variant="secondary" onClick={() => navigate("plan")}>{t("plan")}</Button>}
+          {!instances && page.canPlan && <Button ref={anchor === "plan" ? origin : undefined} data-action="plan-iteration" variant="secondary" onClick={() => navigate("plan")}>{t(iterations ? "editSchedule" : "plan")}</Button>}
           {!instances && !iterations && !progress && <CreateButton ref={anchor === "new" ? origin : undefined} data-action="create-task" label={t("new")} onClick={() => navigate("new")} />}</> :
         creating ? <Button type="submit" form="new-development-task" disabled={!valid || busy} loading={busy}>{t("save")}</Button> :
         task && action && <Button data-action={action === "start" ? "start-development" : "submit-mr"} disabled={busy} loading={busy}
@@ -225,38 +367,49 @@ export default function DevelopmentTasks(props: Props) {
       <span data-test-summary>{qa("total", { pending: count("PENDING"), returned: count("RETURNED"), passed: count("PASSED") })}</span>
       {!!currentDefects.length && <span data-defect-summary>{qa("defectTotal", { open: currentDefects.length - closedCount, closed: closedCount })}</span>}
     </div>}
-    {page && !selection && iterations && <IterationSchedule page={page} rows={rows} filter={filter}
+    {page && !selection && iterations && <IterationSchedule page={page} rows={rows} filter={filter} states={states}
       select={value => { filterBy(value); reset(); }} />}
-    {page && !selection && progress && <div className={styles.inline}>
-      <div className={styles.filter}><Select name="owner-filter" aria-label={t("owner")} value={owner}
+    {page && !selection && !testing && !iterations && (progress || page.plan.iterations.length > 0) && <div className={styles.inline}>
+      {progress && <div className={styles.filter}><Select name="owner-filter" aria-label={t("owner")} value={owner}
         options={[{ value: "", label: desk("allOwners") }, ...assigned.map(value => ({ value, label: value }))]}
-        onValueChange={value => { selectOwner(value); reset(); }} /></div>
-      <span data-progress-counts="">{desk("progress", { total: current.length, merged: current.filter(row => row.merge).length,
+        onValueChange={value => { selectOwner(value); reset(); }} /></div>}
+      {page.plan.iterations.length > 0 && <div className={styles.filter}>
+        <Select name="iteration-filter" aria-label={t("iteration")} value={filter}
+          options={[{ value: "", label: t("anyIteration") }, { value: "backlog", label: t("backlog") },
+            ...page.plan.iterations.map(i => ({ value: i.id, label: i.title, description: i.startDate + " – " + i.endDate }))]}
+          onValueChange={v => { filterBy(v); reset(); }} />
+      </div>}
+      {progress && <><span data-progress-counts="">{desk("progress", { total: current.length, merged: current.filter(row => row.merge).length,
         tested: current.filter(row => row.testStatus === "PASSED").length, returned: current.filter(row => row.testStatus === "RETURNED").length })}</span>
-      <span>{desk("visible")}</span>
+        <span>{desk("visible")}</span></>}
     </div>}
-    {!testing && !iterations && page && !selection && page.plan.iterations.length > 0 && <div className={styles.filter}>
-      <Select name="iteration-filter" aria-label={t("iteration")} value={filter}
-        options={[{ value: "", label: t("all") }, { value: "backlog", label: t("backlog") },
-          ...page.plan.iterations.map(i => ({ value: i.id, label: i.title, description: i.startDate + " – " + i.endDate }))]}
-        onValueChange={v => { filterBy(v); reset(); }} />
-    </div>}
-    {page && !selection && instances && <p className={styles.inline}>{desk("verifyRun")}</p>}
-    {!selection ? <DirectoryTable aria-label={pageTitle} columns={columns}
-      page={paginate(current)}
-      loading={!result} error={warning}
-      empty={search.value.trim() || queue || filter || owner ? empty : { title: instances ? desk("noRuns") : testing ? qa("empty") : t("empty"), icon: <ListChecks aria-hidden />,
-        description: testing ? qa("hint") : t("hint") }}>
+    {overview && page && !selection && (scope || condition !== "all") && <WorkflowFilters rows={current} checking={checking}
+      states={states} condition={condition} select={value => { filterCheck(value); reset(); }} />}
+    {overview && summary?.error && <Alert status="warning"><span role="alert">{t("checksUnavailable")}</span></Alert>}
+    {!selection ? <DirectoryTable className={styles.table} aria-label={pageTitle} columns={columns}
+      page={visible}
+      loading={!result || checking && condition !== "all"} error={warning}
+      empty={search.value.trim() || queue || filter || owner || overview && condition !== "all" ? { ...empty,
+        action: <Button size="small" variant="secondary" onClick={() => {
+          search.onChange(""); filterQueue(""); selectOwner(""); filterBy(""); filterCheck("all"); reset();
+        }}>{c("resetQuery")}</Button> } : { title: instances ? desk("noRuns") : testing ? qa("empty") : t("empty"), icon: <ListChecks aria-hidden />,
+        description: testing ? qa("hint") : t(canDevelop ? "hint" : "readHint") }}>
       {row => <Table.Row key={row.id} data-development-task={row.id} className={styles.row}
         detailLabel={c("rowDetails", { name: row.title })}
-        onClick={event => { if (!(event.target as HTMLElement).closest("button, details")) navigate(row.id); }}>
+        onClick={event => { if (!(event.target as HTMLElement).closest("a, button, details")) navigate(row.id); }}>
         <td {...columns.cell("name")}><Table.PrimaryAction ref={anchor === row.id ? origin : undefined}
           onClick={() => navigate(row.id)}>{row.title}</Table.PrimaryAction>
-          {instances && <Table.Identifier value={row.workflowId} />}</td>
-        <td {...columns.cell("requirement")}>{row.requirementId ?? "—"}</td>
-        <td {...columns.cell("iteration")}>{page && plannedIteration(page, row)?.title || t("backlog")}</td>
-        <td {...columns.cell("assignee")}><bdi>{row.ownerId}</bdi></td>
-        <td {...columns.cell("mr")}>{row.mergeRequest ? "!" + row.mergeRequest : "—"}</td>
+          {instances && <InstanceNumber value={states?.get(row.id)?.instanceId} />}</td>
+        <td {...columns.cell("requirement")}>
+          {row.requirementId ? requirementLink(row) : "—"}
+          <span className={styles.iteration}>{page && plannedIteration(page, row)?.title || t("backlog")}</span>
+        </td>
+        <td {...columns.cell("assignee")}><Participant id={row.ownerId} viewer={page?.ownerId} label={t("owner")} /></td>
+        <td {...columns.cell("mr")}>{row.mergeRequest ? <span className={styles.verdict}>
+          <GitLabLink site={page?.gitLab} binding={row.bindingId} target={{ kind: "mr", iid: row.mergeRequest }}>!{row.mergeRequest}</GitLabLink>
+          <Verdict value={states?.get(row.id)} unknown={!!summary && !row.merge && !states?.has(row.id)}
+            inspect={(node, instance) => { locate.current = { row, node, instance }; navigate(row.id); }} />
+        </span> : <Table.Compact fallback="—">{page && plannedIteration(page, row)?.title || t("backlog")}</Table.Compact>}</td>
         <td {...columns.cell("status")}>{row.defect && (byDefect || row.testStatus === "DEFECT" || row.repair && row.testStatus !== "STALE") ?
           <DefectBadge defect={row.defect} /> : row.testStatus && row.testStatus !== "AVAILABLE" ?
           <TestBadge status={row.testStatus} /> :
@@ -266,11 +419,13 @@ export default function DevelopmentTasks(props: Props) {
     </DirectoryTable> : <>
       {warning}
       {!result && <Spinner />}
-      {scheduling && page?.canPlan && !salesClosed && <div className={styles.fields}>
+      {page && !salesClosed && (scheduling && (!canDevelop || !page.canPlan) || creating && !canDevelop) &&
+        <Alert status="warning">{t("noWrite")}</Alert>}
+      {scheduling && page?.canPlan && canDevelop && <div className={styles.fields}>
         {!props.requirement && <RequirementChoice {...props} busy={busy} value={link} pick={associate} />}
         <PlanEditor key={JSON.stringify([link?.id, page.plan.version])} page={page} link={link} busy={busy} change={change} />
       </div>}
-      {creating && page && !salesClosed && <form id="new-development-task" className={styles.fields}
+      {creating && page && canDevelop && <form id="new-development-task" className={styles.fields}
         onSubmit={e => { e.preventDefault(); if (valid) void change({ action: "CREATE", title: title.trim(),
           ...(assignee && assignee !== page.ownerId && { assigneeId: assignee }),
           ...(link && { requirementId: link.id, requirementVersion: link.version, expectedPlanVersion: page.plan.version }) }); }}>
@@ -283,17 +438,19 @@ export default function DevelopmentTasks(props: Props) {
           onValueChange={assign} /></FormField>
         <Context page={page} />
       </form>}
-      {task && page && <TaskDetails onRun={props.onRun} key={task.id} page={page} task={task}>
-        {task.defect && <DefectDetails task={task} page={page} busy={busy} closed={salesClosed} change={change} visit={navigate} />}
+      {task && page && <TaskDetails key={task.id} playback={{ cursor, play }} page={page} task={task} linked={requirementLink(task)}
+        onRun={busy ? undefined : showLog}
+        inspect={{ routes, credential, onExpired, invalidate: error => fail(error === "denied" ? "denied" : "changed") }}>
+        {task.defect && <DefectDetails task={task} page={page} busy={busy} closed={!canDevelop} change={change} visit={fromRun ? undefined : navigate} />}
         {task.tests && <TestReview key={task.tests.events.length} page={page}
-          task={task} busy={busy} closed={salesClosed} change={change} />}
+          task={task} busy={busy} closed={salesClosed || !!fromRun} change={change} />}
       </TaskDetails>}
     </>}
   </section>;
 }
 
-function IterationSchedule({ page, rows, filter, select }: {
-  page: TaskPage; rows: Task[]; filter: string; select(value: string): void;
+function IterationSchedule({ page, rows, filter, select, states }: {
+  page: TaskPage; rows: Task[]; states?: Verdicts; filter: string; select(value: string): void;
 }) {
   const t = useTranslations("DevelopmentTasks");
   const d = useTranslations("ProjectWorkspace");
@@ -303,21 +460,27 @@ function IterationSchedule({ page, rows, filter, select }: {
   const duration = Math.max(...periods.map(p => Date.parse(p.endDate))) + day - start;
   const offset = (date: string) => (Date.parse(date) - start) * 1000 / duration;
   const counts = new Map<string, number>();
+  const interruptions = new Map<string, number>();
   for (const row of rows) {
     const id = plannedIteration(page, row)?.id ?? "backlog";
     counts.set(id, (counts.get(id) ?? 0) + 1);
+    if (states?.get(row.id)?.attention) interruptions.set(id, (interruptions.get(id) ?? 0) + 1);
+  }
+  function issues(id: string) {
+    const count = interruptions.get(id);
+    return count && <span className={styles.interrupted} data-period-issues={id}>{t("periodIssues", { count })}</span>;
   }
   return <section className={styles.schedule} aria-label={d("pages.iterations")}>
     <div className={styles.inline}>
-      <Button size="small" variant="ghost" aria-pressed={!filter} onClick={() => select("")}>{t("all")}</Button>
+      <Button size="small" variant="ghost" aria-pressed={!filter} onClick={() => select("")}>{t("anyIteration")}</Button>
       <Button size="small" variant="ghost" aria-pressed={filter === "backlog"} onClick={() => select("backlog")}>
-        {t("backlog")} · {counts.get("backlog") ?? 0}</Button>
+        {t("backlog")} · {counts.get("backlog") ?? 0} {issues("backlog")}</Button>
       {d("visible")}
     </div>
     {!periods.length && <span>{d("noIterations")}</span>}
     {periods.map(p => <button key={p.id} type="button" aria-pressed={filter === p.id} data-period={p.id}
       onClick={() => select(p.id === filter ? "" : p.id)}>
-      <strong>{p.title}</strong><span>{p.startDate} – {p.endDate}</span>
+      <strong>{p.title} {issues(p.id)}</strong><span>{p.startDate} – {p.endDate}</span>
       <svg aria-hidden="true" viewBox="0 0 1000 12" preserveAspectRatio="none">
         <rect x={offset(p.startDate)} width={offset(p.endDate) - offset(p.startDate) + day * 1000 / duration} height="12" rx="6" />
       </svg>
@@ -350,51 +513,232 @@ function RequirementChoice({ routes, tenant, credential, project, value, busy, p
   </div>;
 }
 
+function useWorkflowStates(api: ReturnType<typeof developmentTasks>, page: TaskPage | undefined, checks: string, onExpired: () => void) {
+  const readStates = useMemo(() => page && checks
+    ? (signal: AbortSignal) => api.workflowStates(signal, page, checks.split(",")) : undefined, [api, page, checks]);
+  return useProjectRead(readStates, onExpired, undefined, 180);
+}
+
+type Verdicts = ReadonlyMap<string, WorkflowVerdict>;
+const conditions = ["all", "attention", "waiting", "passed", "unknown"] as const;
+type CheckFilter = typeof conditions[number];
+
+function openRequests(rows: readonly Task[]) {
+  return rows.filter(row => row.state === "IN_REVIEW" && !row.merge).map(row => row.id).join(",");
+}
+
+function category(row: Task, states?: Verdicts) {
+  if (row.state !== "IN_REVIEW" || row.merge) return;
+  const value = states?.get(row.id);
+  if (!value) return "unknown";
+  if (value.attention) return "attention";
+  return value.workflowState === "SUCCEEDED" ? "passed" : "waiting";
+}
+
+function WorkflowFilters({ rows, condition, select, states, checking }: {
+  rows: Task[]; condition: CheckFilter; select(filter: CheckFilter): void; states?: Verdicts; checking: boolean;
+}) {
+  const t = useTranslations("DevelopmentTasks");
+  const counts = { all: rows.length, attention: 0, waiting: 0, passed: 0, unknown: 0 };
+  for (const row of rows) {
+    const key = category(row, states);
+    if (key) counts[key]++;
+  }
+  return <div className={styles.conditions} role="group" aria-label={t("checksLabel")} aria-busy={checking}>
+    {conditions.map(key => (key !== "unknown" || !checking && counts.unknown > 0 || condition === key) &&
+      <Button key={key} size="small" variant="ghost" aria-pressed={condition === key}
+        data-flow-filter={key} disabled={checking && key !== "all"} onClick={() => select(key)}>
+        {t(`checks.${key}`)}
+        <span data-check-count={checking && key !== "all" ? undefined : counts[key]}
+          className={key === "attention" && counts[key] ? styles.interrupted : undefined}>
+          {checking && key !== "all" ? "…" : counts[key]}
+        </span>
+      </Button>)}
+  </div>;
+}
+
+function InstanceNumber({ value }: { value?: string }) {
+  return value && <div data-task-instance={value}><Table.Identifier value={value} /></div>;
+}
+
+export function Verdict({ value, unknown, inspect }: { value?: WorkflowVerdict; unknown: boolean; inspect(node: string, instance: string): void }) {
+  const t = useTranslations("DevelopmentTasks");
+  const issue = useTranslations("CheckIssue");
+  if (!value) return unknown && <span className={styles.iteration}>{t("checks.unknown")}</span>;
+  const { attention, workflowState, instanceId } = value;
+  const reason = !attention ? "" : attention.state === "BLOCKED" ? t("BLOCKED") :
+    issue(`title.${attention.issue.mergeConflict ? "MERGE_CONFLICT" : attention.issue.reason}`);
+  return <>
+    <span data-task-check-state={workflowState}><Badge status={tone(workflowState)}>{t(`verdict.${workflowState}`)}</Badge></span>
+    {attention && instanceId && <button type="button" className={styles.reason} data-task-attention={attention.nodeId}
+      aria-label={t("inspectIssue", { name: attention.name, reason, count: attention.count })}
+      onClick={() => inspect(attention.nodeId, instanceId)}>
+      {reason}{attention.count > 1 && " +" + (attention.count - 1)}<ArrowRight aria-hidden />
+    </button>}
+  </>;
+}
+
+export function Participant({ id, viewer, label }: { id: string; viewer?: string; label: string }) {
+  const t = useTranslations("DevelopmentTasks");
+  if (id !== viewer && !/^principal-[a-f0-9]{32}$/.test(id)) return <bdi>{id}</bdi>;
+  return <UserReference label={label} userId={id} username={id === viewer ? t("me") : t("member", { id: id.slice(-8) })} />;
+}
+
 function Context({ page }: { page: TaskPage }) {
   const t = useTranslations("DevelopmentTasks");
   return <div className={styles.inline}>
-    <GitBranch aria-hidden /><bdi title={t("repo")}>{page.repositoryPath}</bdi><ArrowRight aria-hidden /><bdi title={t("target")}>{page.targetBranch}</bdi>
+    <GitBranch aria-hidden /><GitLabLink site={page.gitLab} binding={page.items[0]?.bindingId ?? ""} target={{ kind: "repository" }}>
+      <bdi title={t("repo")}>{page.repositoryPath}</bdi>
+    </GitLabLink><ArrowRight aria-hidden /><bdi title={t("target")}>{page.targetBranch}</bdi>
     <Workflow aria-hidden /><span title={t("flow")}>{page.workflowName}</span>
   </div>;
 }
 
-export function TaskDetails({ task, page, children, onRun }: { task: Task; page: TaskPage; children: React.ReactNode; onRun?: Props["onRun"] }) {
+function RequirementLink({ task, view, busy }: { task: Task; view?(): void; busy?: boolean }) {
+  const t = useTranslations("DevelopmentTasks");
+  const { requirementId, requirementTitle, requirementVersion, latestRequirementVersion } = task;
+  if (!requirementId || !requirementVersion || !latestRequirementVersion) return null;
+  const label = <><bdi>{requirementTitle}</bdi> <span>v{requirementVersion}</span></>;
+  return <span className={styles.requirement}>
+    {view ? <Table.PrimaryAction data-task-requirement-link={task.id} disabled={busy}
+      title={requirementId + " · " + requirementTitle + " v" + requirementVersion} onClick={view}>{label}</Table.PrimaryAction> : label}
+    {latestRequirementVersion > requirementVersion && <small>{t("newVersion", { version: latestRequirementVersion })}</small>}
+  </span>;
+}
+
+function TaskLog({ task, runId, pipelineId, routes, credential, onBack, onExpired, onDenied }: {
+  task: Task; runId: string; pipelineId: string; onDenied(): void;
+} & Pick<Props, "routes" | "credential" | "onBack" | "onExpired">) {
+  const t = useTranslations("DevelopmentTasks");
+  const desk = useTranslations("ProjectWorkspace");
+  const messages = useTranslations("Requirements");
+  const timing = useTranslations("ChangeTiming");
+  const [inspecting, inspect] = useState(false);
+  const [invalid, invalidate] = useState<"changed" | "missing">();
+  const client = useMemo(() => deliveryClient(task.tenantId, credential, routes), [task.tenantId, credential, routes]);
+  const [revision, reload] = useState(0);
+  const read = useMemo(() => async (signal: AbortSignal) => {
+    const check = task.runs?.find(r => r.runId === runId && r.pipelineId === pipelineId)?.check;
+    if (!check || !task.headCommit || !task.mergeRequest) throw new HttpProblem(409, "TASK_CHECK_CHANGED");
+    return client.taskEvidence(task.projectId, { runId, pipelineId, inputDigest: check.inputDigest,
+      repositoryBindingId: task.bindingId, changeNumber: task.mergeRequest, headCommit: task.headCommit,
+      revisionDigest: check.revisionDigest, startedAt: check.startedAt }, signal);
+  }, [client, task, pipelineId, runId]);
+  const result = useProjectRead(read, onExpired, ({ error }) => {
+    if (error === "denied") onDenied();
+  }, 0, revision);
+  const value = result?.data;
+  return <section className={styles.page} data-task-log-page={runId}>
+    <PageHeader title={desk("pages.logs")} context={task.title} focus
+      back={{ action: "back-task", label: t("returnTask"), onClick: onBack }}
+      refresh={{ action: "reload-log", label: t("refresh"), refreshing: !result,
+        onClick: () => { inspect(false); invalidate(undefined); reload(v => v + 1); } }} />
+    {invalid ? <Alert role="alert" status="warning">{timing(invalid)}</Alert> : !result ? <Spinner /> : value ?
+      <RunArchive evidence={value} fromTask readLog={client.log} onExpired={onExpired}
+        timingAction={<Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
+          onClick={() => inspect(true)}>{timing("title")}</Button>}>
+        {inspecting && <ChangeTimingDialog routes={routes} credential={credential} onExpired={onExpired}
+          evidence={value} close={() => inspect(false)} invalidate={error => {
+            inspect(false);
+            if (error === "denied") onDenied();
+            else invalidate(error);
+          }} />}
+      </RunArchive> : <Alert role="alert" status="warning">{messages(result.error ?? "unavailable")}</Alert>}
+  </section>;
+}
+
+export function TaskDetails({ task, page, children, onRun, inspect, linked, playback }: {
+  playback?: { cursor?: Playback; play(next?: Playback): void };
+  linked?: React.ReactNode;
+  task: Task; page: TaskPage; children: React.ReactNode; onRun?: Props["onRun"];
+  inspect?: Pick<React.ComponentProps<typeof ChangeTimingDialog>, "routes" | "credential" | "onExpired" | "invalidate">;
+}) {
+  const [evidence, select] = useState<TimingReference>();
+  const current = evidence && task.runs?.find(r => r.runId === evidence.flow.runId && r.pipelineId === evidence.pipelineId);
+  const show = evidence && current?.check && current.check.inputDigest === evidence.inputDigest &&
+    current.check.checkState === evidence.flow.checkState && current.check.revisionDigest === evidence.flow.revisionDigest &&
+    current.check.completedAt === evidence.flow.completedAt && current.check.startedAt === evidence.flow.startedAt &&
+    task.mergeRequest === evidence.flow.changeNumber && task.headCommit === evidence.flow.headCommit;
+  const issue = useTranslations("CheckIssue");
   const desk = useTranslations("ProjectWorkspace");
   const t = useTranslations("DevelopmentTasks");
+  const trace = task.workflowTrace;
+  const cursor = trace && playback?.cursor;
+  const replay = trace && cursor && cursor.instance === trace.start.id && trace.graph.nodes.some(n => n.id === cursor.node) &&
+    (cursor.through === undefined || cursor.through < trace.events.length) ? cursor : undefined;
+  const runs = !replay ? task.runs : replay.through === undefined ? task.runs?.filter(run => run.nodeId === replay.node) : undefined;
   return <div data-task-detail={task.id} className={styles.detail}>
     <div className={styles.inline}><Badge status={tone(task.merge ? "MERGED" : task.state)}>{t(task.merge ? "MERGED" : task.state)}</Badge>
-      <span>{t("owner")} · <bdi>{task.ownerId}</bdi></span>
-      {task.assignedBy && <span>{t("assignedBy")} · <bdi>{task.assignedBy}</bdi></span>}
+      <span className={styles.person}>{t("owner")}<Participant label={t("owner")} viewer={page.ownerId} id={task.ownerId} /></span>
+      {task.assignedBy && <span className={styles.person}>{t("assignedBy")}<Participant label={t("assignedBy")} viewer={page.ownerId} id={task.assignedBy} /></span>}
       <span>{plannedIteration(page, task)?.title ?? t("backlog")}</span>
       <Table.Identifier value={task.id} />
-      {task.requirementId && <span>{t("requirement")} · {task.requirementId} v{task.requirementVersion}</span>}
+      {task.requirementId && <span>{t("requirement")} · {linked ?? <RequirementLink task={task} />}</span>}
       <UtcTimestamp value={task.merge?.mergedAt ?? task.updatedAt} precision="minute" /></div>
     <Context page={page} />
     {children}
+    {task.workflowState && <div className={styles.block} data-task-workflow={task.workflowState}>
+      <div className={styles.inline}><h3>{t("flow")}</h3>
+        {!replay && <Badge status={tone(task.workflowState)}>{t(task.workflowState)}</Badge>}
+        {task.instanceId && <Table.Identifier value={task.instanceId} />}
+        {trace && playback && <Button variant="secondary" size="small" data-action="workflow-playback" aria-expanded={!!replay}
+          onClick={() => playback.play(replay ? undefined : { instance: trace.start.id,
+            node: trace.events.find(e => e.reason || e.outcome === "FAILED" || e.outcome === "CANCELLED")?.nodeId ??
+              trace.events.at(-1)?.nodeId ?? trace.graph.nodes.find(n => !n.needs.length)!.id })}>
+          <Workflow aria-hidden />{replay ? t("playback.hide") : t("playback.open", { version: trace.version })}
+        </Button>}</div>
+      {task.mergeRequest && task.headCommit && <div className={styles.inline}>
+        <GitPullRequest aria-hidden /><GitLabLink site={page.gitLab} binding={task.bindingId} target={{ kind: "mr", iid: task.mergeRequest }}>
+          {t("mr")} !{task.mergeRequest}
+        </GitLabLink>
+        <GitLabLink site={page.gitLab} binding={task.bindingId} target={{ kind: "commit", sha: task.headCommit }}>{t("commit")}</GitLabLink>
+        <Table.Identifier value={task.headCommit} /></div>}
+      {trace && replay && playback && <TaskWorkflow trace={trace} cursor={replay} change={playback.play} site={page.gitLab} />}
+      {!replay && task.workflowState !== "FAILED" && <span role="status">{t(task.merge ? "confirmed" :
+        task.workflowState === "PENDING" ? "waiting" : task.workflowState === "RUNNING" ? "running" : "success")}</span>}
+      {runs && runs.length > 0 && <ol aria-label={t("run")}>{runs.map(run => {
+        const { nodeId, pipelineId, runId, check } = run;
+        const waiting = run.state === "RUNNING" && check?.completedAt && check.checkState !== "MANUAL_INTERVENTION";
+        return <li key={nodeId} tabIndex={-1} data-task-node={nodeId}>
+          <div className={styles.runLine}>
+            <div className={styles.runName}>
+              <strong>{run.name}</strong>
+              {check ? <Outcome value={check.checkState} /> : <Badge status={tone(run.state)}>{t(run.state)}</Badge>}
+              {waiting && <small>{issue("acknowledgment")}</small>}
+            </div>
+            <div className={styles.runMeta}>
+              <bdi>{nodeId}</bdi> · <bdi>{pipelineId}</bdi>
+              {runId && <Table.Identifier value={runId} />}
+            </div>
+            {runId && <div className={styles.runActions}>
+              {check && inspect && <Button size="small" variant="secondary" data-task-check={nodeId} aria-haspopup="dialog"
+                aria-label={[issue("inspect"), run.name, nodeId].join(" · ")}
+                onClick={() => select({ scope: page.scope, projectId: page.projectId, pipelineId, inputDigest: check.inputDigest,
+                  issue: check.issue, flow: { runId, headCommit: task.headCommit, changeNumber: task.mergeRequest!,
+                    checkState: check.checkState, revisionDigest: check.revisionDigest, startedAt: check.startedAt, completedAt: check.completedAt } })}>
+                {issue("inspect")}</Button>}
+              {onRun && <Button size="small" variant="ghost" data-task-log={nodeId} data-log-target={runId}
+                aria-label={[desk("openLog"), run.name, nodeId].join(" · ")}
+                onClick={() => onRun(pipelineId, runId, task.id)}>{desk("openLog")}</Button>}
+            </div>}
+          </div>
+          {check?.issue && <CheckIssueNotice issue={check.issue} />}
+          {run.reason && <small data-task-blocked={run.reason}>{issue(`blocked.${run.reason}`)}</small>}
+        </li>;
+      })}</ol>}
+      {show && inspect && runs?.includes(current!) && <ChangeTimingDialog {...inspect} evidence={evidence} close={() => select(undefined)} />}
+    </div>}
     {task.version > 1 && <div className={styles.block}>
       <h3>{t("branch")}</h3>
-      <div className={styles.inline}><code dir="ltr">{task.sourceBranch}</code><ArrowRight aria-hidden />
+      <div className={styles.inline}><GitLabLink site={task.merge || task.version < 3 ? undefined : page.gitLab} binding={task.bindingId}
+          target={{ kind: "branch", ref: task.sourceBranch }}><code dir="ltr">{task.sourceBranch}</code></GitLabLink><ArrowRight aria-hidden />
         <bdi>{task.targetBranch}</bdi></div>
-      {task.mergeRequest && task.headCommit && <div className={styles.inline}>
-        <GitPullRequest aria-hidden />{t("mr")} !{task.mergeRequest}
-        <span>{t("commit")}</span><Table.Identifier value={task.headCommit} /></div>}
       {task.merge && <div data-task-merge={task.merge.mergeCommit} className={styles.inline}>
-        <strong>{t("mergeCommit")}</strong><Table.Identifier value={task.merge.mergeCommit} />
+        <GitLabLink site={page.gitLab} binding={task.bindingId} target={{ kind: "commit", sha: task.merge.mergeCommit }}>
+          <strong>{t("mergeCommit")}</strong>
+        </GitLabLink><Table.Identifier value={task.merge.mergeCommit} />
       </div>}
       {task.version < 5 && <small>{t(task.version === 3 ? "development" : "pending")}</small>}
-    </div>}
-    {task.workflowState && <div className={styles.block} data-task-workflow={task.workflowState}>
-      <div className={styles.inline}><h3>{t("flow")}</h3><Badge status={tone(task.workflowState)}>{t(task.workflowState)}</Badge>
-        {task.instanceId && <Table.Identifier value={task.instanceId} />}</div>
-      <span role="status">{t(task.merge ? "confirmed" : task.workflowState === "PENDING" ? "waiting" : task.workflowState === "RUNNING" ? "running" :
-        task.workflowState === "SUCCEEDED" ? "success" : "error")}</span>
-      {task.runs && <ol aria-label={t("run")}>{task.runs.map(run => <li key={run.nodeId} data-task-node={run.nodeId}>
-        <strong>{run.nodeId}</strong><bdi>{run.pipelineId}</bdi>
-        <Badge status={tone(run.state)}>{t(run.state)}</Badge>
-        {run.runId && <Table.Identifier value={run.runId} />}
-        {run.runId && onRun && <Button size="small" variant="ghost" data-task-log={run.nodeId}
-          onClick={() => onRun(run.pipelineId, run.runId!)}>{desk("openLog")}</Button>}
-      </li>)}</ol>}
     </div>}
   </div>;
 }
@@ -472,7 +816,7 @@ function DefectBadge({ defect }: { defect: NonNullable<Task["defect"]> }) {
 
 function DefectDetails({ page, task, busy, closed, change, visit }: {
   page: TaskPage; task: Task; busy: boolean; closed: boolean;
-  change(cmd: TaskCommand): void; visit(id: string): void;
+  change(cmd: TaskCommand): void; visit?(id: string): void;
 }) {
   const t = useTranslations("TaskTesting");
   const { defect, repair, merge, tests, requirementId, requirementVersion } = task;
@@ -491,7 +835,7 @@ function DefectDetails({ page, task, busy, closed, change, visit }: {
       <DefectBadge defect={defect} />
       {defect.round > 0 && <span>{t("round", { round: defect.round })}</span>}
       {defect.round > 0 && defect.mergeRequest && <span>{t("repairMR", { mr: defect.mergeRequest })}</span>}
-      {!current && defect.taskId && <Button variant="ghost" size="small" data-action="open-repair" disabled={busy}
+      {visit && !current && defect.taskId && <Button variant="ghost" size="small" data-action="open-repair" disabled={busy}
         onClick={() => visit(defect.taskId!)}>{t("viewFix")}<ArrowRight aria-hidden /></Button>}
     </div>
     {failure?.severity && <div className={styles.note} data-defect-report>{failure.note}</div>}
@@ -536,7 +880,7 @@ function TestReview({ page, task, busy, closed, change }: {
   const [reviewer, assign] = useState(page.reviewerIds?.[0] ?? "");
   const { tests, testStatus: status, requirementId, requirementVersion, merge } = task;
   if (!tests || !status || !merge || !requirementId || !requirementVersion) return null;
-  const request = !page.testing && task.ownerId === page.ownerId && (status === "AVAILABLE" || status === "RETURNED");
+  const request = page.canRequestTest && !page.testing && task.ownerId === page.ownerId && (status === "AVAILABLE" || status === "RETURNED");
   const decide = page.testing && status === "PENDING" && page.ownerId === task.testReviewerId;
   const allowed = !closed && (request || decide);
   const valid = !busy && validTestNote(note.trim()) && (decide || reviewer !== "");

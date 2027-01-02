@@ -14,8 +14,8 @@ import (
 // WorkCandidate is an internal index hint. No permission or delivery state
 // is inferred from it. Every displayed item is read again through its owner.
 type WorkCandidate struct {
-	Project                       devops.ResourceID
-	Waiting, Participant, Replays bool
+	Project                              devops.ResourceID
+	Waiting, Participant, Replays, Tasks bool
 }
 
 type PersonalWorkPage struct {
@@ -27,10 +27,11 @@ type PersonalWorkPage struct {
 }
 
 type ProjectWork struct {
-	Project devops.ResourceID `json:"projectId"`
-	Review  *PendingReview    `json:"review,omitempty"`
-	Release *ReleaseProgress  `json:"release,omitempty"`
-	Replays []PersonalReplay  `json:"replays"`
+	Tasks   []domain.PersonalTask `json:"tasks,omitempty"`
+	Project devops.ResourceID     `json:"projectId"`
+	Review  *PendingReview        `json:"review,omitempty"`
+	Release *ReleaseProgress      `json:"release,omitempty"`
+	Replays []PersonalReplay      `json:"replays"`
 }
 
 type PendingReview struct {
@@ -54,7 +55,9 @@ type PersonalReplay struct {
 	UpdatedAt time.Time               `json:"updatedAt"`
 }
 
-func (l Ledger) PersonalWork(ctx context.Context, a port.Authorization, after devops.ResourceID, authorize ProjectAuthorization, pipelines func() (port.Authorization, error)) (PersonalWorkPage, error) {
+type TaskInbox func(port.Authorization, ProjectAuthorization) ([]domain.PersonalTask, error)
+
+func (l Ledger) PersonalWork(ctx context.Context, a port.Authorization, after devops.ResourceID, authorize ProjectAuthorization, pipelines func() (port.Authorization, error), tasks TaskInbox) (PersonalWorkPage, error) {
 	var zero PersonalWorkPage
 	if !a.List || a.Subject.Kind != devops.SubjectUser || a.Action != iam.ActionDevOpsProjectRead ||
 		a.Resource != (iam.ResourceReference{Kind: iam.ResourceDevOpsProject, ID: "collection"}) || port.ValidateAuthorization(a) != nil ||
@@ -78,6 +81,15 @@ func (l Ledger) PersonalWork(ctx context.Context, a port.Authorization, after de
 			return port.Authorization{}, port.ErrAuthorizationUnavailable
 		}
 		return decision, nil
+	}
+	track := func(out *[]grant) ProjectAuthorization {
+		return func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+			d, err := verify(action, kind, id)
+			if err == nil {
+				*out = append(*out, grant{action, kind, id})
+			}
+			return d, err
+		}
 	}
 	var directory port.Authorization
 	var checked, usedDirectory bool
@@ -114,14 +126,7 @@ scan:
 			// sibling or an unreturned project must not invalidate this page.
 			var releaseGrants []grant
 			if row.Waiting || row.Participant {
-				check := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
-					d, err := verify(action, kind, id)
-					if err == nil {
-						releaseGrants = append(releaseGrants, grant{action, kind, id})
-					}
-					return d, err
-				}
-				if err := l.personalRelease(ctx, viewer, row, &item, check); err != nil && !errors.Is(err, port.ErrPermissionDenied) && !errors.Is(err, domain.ErrPublicationDenied) {
+				if err := l.personalRelease(ctx, viewer, row, &item, track(&releaseGrants)); err != nil && !errors.Is(err, port.ErrPermissionDenied) && !errors.Is(err, domain.ErrPublicationDenied) {
 					return zero, err
 				}
 			}
@@ -144,7 +149,14 @@ scan:
 					}
 				}
 			}
-			if len(item.Replays) == 0 && item.Release == nil && item.Review == nil {
+			var taskGrants []grant
+			if row.Tasks && tasks != nil {
+				item.Tasks, err = tasks(viewer, track(&taskGrants))
+				if err != nil {
+					return zero, err
+				}
+			}
+			if len(item.Tasks) == 0 && len(item.Replays) == 0 && item.Release == nil && item.Review == nil {
 				continue
 			}
 			if len(page.Items) == size {
@@ -154,6 +166,11 @@ scan:
 			grants[grant{iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, row.Project}] = struct{}{}
 			if item.Review != nil || item.Release != nil {
 				for _, g := range releaseGrants {
+					grants[g] = struct{}{}
+				}
+			}
+			if len(item.Tasks) > 0 {
+				for _, g := range taskGrants {
 					grants[g] = struct{}{}
 				}
 			}

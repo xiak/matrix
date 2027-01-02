@@ -12,11 +12,11 @@ import styles from "./ProjectRequirements.module.css";
 type Member = ReleaseIntegration["members"][number];
 type Props = {
   workflow(report: ReleaseIntegration): ReactNode;
-  release: string; subjectId?: string; salesClosed: boolean; client: ReturnType<typeof requirementsClient>; openMember(member: Member): void;
+  canTest: boolean; release: string; subjectId?: string; salesClosed: boolean; client: ReturnType<typeof requirementsClient>; openMember(member: Member): void;
   onExpired(): void; onDenied(): void; onClose(): void;
 };
 
-export function ReleaseIntegrationDialog({ release, client, subjectId, salesClosed, openMember, workflow, onExpired, onDenied, onClose }: Props) {
+export function ReleaseIntegrationDialog({ canTest, release, client, subjectId, salesClosed, openMember, workflow, onExpired, onDenied, onClose }: Props) {
   const t = useTranslations("Requirements.releaseIntegration");
   const r = useTranslations("Requirements");
   const [revision, refresh] = useState(0);
@@ -41,7 +41,7 @@ export function ReleaseIntegrationDialog({ release, client, subjectId, salesClos
     refresh(revision + 1);
   }
   async function submit(host: string) {
-    if (!report || salesClosed || !confirm || request.current || !canTestRelease(report)) return;
+    if (!report || !canTest || salesClosed || !confirm || request.current || !canTestRelease(report)) return;
     const intent = JSON.stringify([release, report.digest, host, report.joint?.attempt]);
     if (key.current?.intent !== intent) key.current = { intent, token: requestToken("console-") };
     const controller = new AbortController();
@@ -99,7 +99,7 @@ export function ReleaseIntegrationDialog({ release, client, subjectId, salesClos
       </div>
       {result && report && report.items.length > 0 && !busy && !confirm && !sealing && workflow(report)}
       {!result ? <div role="status" className={styles.summary}>{t(comparison ? "compare.loading" : "loading")}</div> :
-        report ? <Overview report={report} openMember={openMember} salesClosed={salesClosed} busy={busy}
+        report ? <Overview report={report} openMember={openMember} salesClosed={salesClosed || !canTest} busy={busy}
           confirm={confirm} ask={ask} submit={submit} /> :
           <Alert status="warning">{failure === "changed" ? t("changed") :
             failure === "unknown" ? t("joint.unknown") : r(failure!)}</Alert>}

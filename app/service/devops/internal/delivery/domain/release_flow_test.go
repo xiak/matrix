@@ -1299,6 +1299,20 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 			t.Fatal("pin on join")
 		}
 	})
+	t.Run("uninvoked nodes retain the first blocked decision", func(t *testing.T) {
+		i, err := RestoreWorkflow(d, start, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, node := range []WorkflowNode{b, a} {
+			if err := i.Apply(WorkflowEvent{Kind: WorkflowBlocked, Sequence: len(i.Events) + 1, Node: node.ID, At: start.At, Reason: "REVISION_CHANGED"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, e, count := i.FirstInterruption(); count != 2 || n.ID != b.ID || e.Run != "" || e.Reason != "REVISION_CHANGED" || i.Steps["c"].State != "SKIPPED" {
+			t.Fatal("lost first admission decision", n, e, count)
+		}
+	})
 	for _, outcome := range []devops.PipelineRunState{devops.PipelineRunFailed, devops.PipelineRunCancelled, devops.PipelineRunSucceeded} {
 		i, err := RestoreWorkflow(d, start, nil)
 		if err != nil || len(i.Ready()) != 2 {
@@ -1354,7 +1368,11 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 		if i.State != "RUNNING" {
 			t.Fatal("lost in-flight branch")
 		}
-		apply(event(c, devops.PipelineRunSucceeded))
+		if n, e, count := i.FirstInterruption(); outcome == devops.PipelineRunSucceeded && count != 0 ||
+			outcome != devops.PipelineRunSucceeded && (count != 1 || n.ID != a.ID || e.Outcome != outcome) {
+			t.Fatal("in-flight interruption", n.ID, e, count)
+		}
+		apply(event(c, outcome))
 		recovered, err := RestoreWorkflow(d, start, i.Events)
 		if err != nil || recovered.State != i.State || len(recovered.Ready()) != 0 {
 			t.Fatal("restore", err)
@@ -1365,6 +1383,24 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 			}
 		} else if recovered.State != "FAILED" || recovered.Steps["join"].State != "SKIPPED" {
 			t.Fatal("failure missing")
+		}
+		snapshot := recovered.ExecutionGraph()
+		if !snapshot.Valid(true) || len(snapshot.Nodes) != len(d.Graph.Nodes) {
+			t.Fatal("incomplete execution graph")
+		}
+		snapshot.Stages[0].Name = "edited"
+		snapshot.Nodes[0].Name = "edited"
+		for _, node := range snapshot.Nodes {
+			if len(node.Needs) > 0 {
+				node.Needs[0] = "edited"
+			}
+		}
+		if again := recovered.ExecutionGraph(); !again.Valid(true) || again.Stages[0].Name != d.Graph.Stages[0].Name || again.Nodes[0].Name != d.Graph.Nodes[0].Name {
+			t.Fatal("display mutated the restored graph")
+		}
+		if n, e, count := recovered.FirstInterruption(); outcome == devops.PipelineRunSucceeded && count != 0 ||
+			outcome != devops.PipelineRunSucceeded && (count != 2 || n.ID != a.ID || e.Outcome != outcome || e.Run != i.Steps[a.ID].Run) {
+			t.Fatal("interruption order or skipped descendant counted", n.ID, e, count)
 		}
 		different := start
 		different.Trigger.Change.HeadCommit = strings.Repeat("c", 40)

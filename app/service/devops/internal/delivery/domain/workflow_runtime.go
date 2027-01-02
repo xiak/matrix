@@ -223,6 +223,34 @@ func (i *WorkflowInstance) advance() {
 	}
 }
 
+// ExecutionGraph returns the definition restored from this instance's
+// activation, including joins that never issued a pipeline invocation.
+func (i WorkflowInstance) ExecutionGraph() WorkflowGraph { return i.graph.clone() }
+
+// FirstInterruption follows the durable event order. Parallel branches may
+// still be running. Skipped descendants have no independent interruption.
+func (i WorkflowInstance) FirstInterruption() (WorkflowNode, WorkflowEvent, int) {
+	var first WorkflowEvent
+	count := 0
+	for _, e := range i.Events {
+		if e.Kind != WorkflowBlocked && !(e.Kind == WorkflowCompleted && (e.Outcome == devops.PipelineRunFailed || e.Outcome == devops.PipelineRunCancelled)) {
+			continue
+		}
+		if count == 0 {
+			first = e
+		}
+		count++
+	}
+	if count > 0 {
+		for _, node := range i.graph.Nodes {
+			if node.ID == first.Node {
+				return node, first, count
+			}
+		}
+	}
+	return WorkflowNode{}, first, count
+}
+
 // PinnedInvocation binds a run to the node from the immutable definition,
 // even if today's project catalog exposes another version.
 func (i WorkflowInstance) PinnedInvocation(node string, pipeline devops.ResourceID) bool {

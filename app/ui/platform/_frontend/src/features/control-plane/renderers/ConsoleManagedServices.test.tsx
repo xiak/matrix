@@ -307,6 +307,17 @@ describe("ConsoleManagedServices", () => {
     expect(repository.load).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["gitea", "zot"] as const)("opens an active %s workspace from its service reference without reactivating or provisioning", async (product) => {
+    const definition = { ...liveServiceDefinition, id: product, displayName: product, revision: 2, contentDigest: "sha256:" + "a".repeat(64) };
+    const service = { id: product, revision: definition.revision, contentDigest: definition.contentDigest };
+    const listServiceDefinitions = vi.fn().mockResolvedValue({ ...liveServiceDirectory(true), services: [liveServiceDefinition, definition] });
+    const getServiceActivation = vi.fn().mockResolvedValue({ ...liveServiceActivation, service });
+    const { repository } = await renderConsole({ section: "catalog", product, listServiceDefinitions, getServiceActivation, activateService: vi.fn() });
+    expect((await screen.findByRole("link", { name: /进入实例/ })).getAttribute("href")).toBe(`/console/products/${product}/instances/`);
+    expect(repository.activateService).not.toHaveBeenCalled();
+    expect(repository.createInstallation).not.toHaveBeenCalled();
+  });
+
   it("keeps activation denied when the exact LIVE capability is unavailable", async () => {
     const { repository } = await renderConsole({
       section: "catalog",

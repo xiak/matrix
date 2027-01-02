@@ -1,5 +1,5 @@
 import { requestJSONResponse } from "@/infrastructure/http/jsonRequest";
-import { pipelineID, states, validReference, type ChangeFlow, type DeliveryRoutes, type ProjectChange } from "./delivery";
+import { checkReasons, pipelineID, states, validReference, type ChangeFlow, type DeliveryRoutes, type ProjectChange } from "./delivery";
 import { checkSpan, type ChangeTiming, type CheckSnapshot } from "./changeTiming";
 import { isUTCInstant } from "./releaseImpact";
 
@@ -18,13 +18,6 @@ export type CheckMetrics = {
 } & ({ status: "READY"; summary: Summary; evidenceDigest: string } |
   { status: "LIMIT"; summary?: never; evidenceDigest?: never });
 
-const reasons = {
-  QUEUED: ["EVENT_ADMITTED"], FETCHING: [], VERIFYING: [], REPORTING: [],
-  SUCCEEDED: ["COMPLETED"], FAILED: ["SOURCE_UNAVAILABLE", "COMMIT_MISMATCH", "EXECUTOR_UNAVAILABLE",
-    "VERIFICATION_FAILED", "DEADLINE_EXCEEDED", "REPORT_UNAVAILABLE", "REPORT_CONFLICT"],
-  CANCELLED: ["CANCELLED"], RECONCILING: ["EXTERNAL_EFFECT_UNCERTAIN"], MANUAL_INTERVENTION: ["RECONCILIATION_EXHAUSTED"]
-} satisfies Record<CheckSample["checkState"], string[]>;
-
 function invalid(): never { throw new Error("INVALID_CHECK_METRICS"); }
 const id = (s: unknown) => typeof s === "string" && pipelineID.test(s);
 const digest = (s: unknown) => typeof s === "string" && /^sha256:[a-f0-9]{64}$/.test(s);
@@ -41,7 +34,7 @@ function checkSample(row: CheckSample) {
       !states.includes(row.checkState) || !Number.isSafeInteger(row.changeNumber) || row.changeNumber < 1 ||
       typeof row.replay !== "boolean" || !count(row.attempts, 300) || !count(row.retriedAttempts, row.attempts) ||
       !count(row.reclaimedAttempts, row.attempts)) invalid();
-  const allowed: string[] = reasons[row.checkState];
+  const allowed: readonly string[] = checkReasons[row.checkState];
   if (allowed.length ? !allowed.includes(row.reason ?? "") : row.reason !== undefined) invalid();
   const { start, end } = checkSpan(row);
   const closed = ["SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"].includes(row.checkState);

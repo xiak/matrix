@@ -1,5 +1,20 @@
 {
   "ProjectWorkspace": {
+    "returnDesk": "Back to project overview",
+    "moreWork": "Project tools",
+    "deliveryWorkspace": "Delivery workspace",
+    "myTests": "Awaiting my tests · {count}",
+    "assignedWork": "Tasks I own or assigned",
+    "ownedWork": "My assigned tasks",
+    "work": {
+      "todo": "To do",
+      "developing": "In development",
+      "inReview": "Awaiting merge",
+      "merged": "Merged",
+      "passed": "Tests passed"
+    },
+    "latestWork": "Showing the {count} most recently updated of {total} unmerged tasks. Check issues appear first.",
+    "noOpenWork": "No tasks are waiting for development or merge.",
     "groups": {
       "planning": "Planning",
       "development": "Development",
@@ -119,7 +134,7 @@
     "risk": "Risk level",
     "poolHint": "Select a source to inspect executors, latest heartbeats and pipeline assignments.",
     "sourcesHint": "Review project sources and manage GitLab access by site.",
-    "noSources": "No visible sources. Connect GitLab when adding a repository.",
+    "noSources": "No source connections are available to your account. Ask a project administrator to check the connection and discovery permissions.",
     "personal": "Personal",
     "members": "View executors",
     "authorize": "Manage access",
@@ -139,7 +154,6 @@
     "noIterations": "No iterations. Unscheduled tasks appear below.",
     "iterationCount": "Requirements {requirements} · Tasks {tasks}",
     "openLog": "Open run logs",
-    "verifyRun": "Select a task with a merge request to verify the workflow instance, trigger and node output.",
     "noRuns": "No tasks with merge requests",
     "runSource": "Runs are grouped by change. Select a run to inspect its node output."
   },
@@ -304,6 +318,16 @@
         "name": "Kibana",
         "description": "Browse data and create visualizations using managed Elasticsearch",
         "keywords": "kibana elastic elk dashboard visualization data view"
+      },
+      "gitea": {
+        "name": "Gitea code hosting",
+        "description": "Manage Git repositories, branches and pull requests",
+        "keywords": "gitea git source control code hosting repository branch pull request"
+      },
+      "zot": {
+        "name": "Zot artifact registry",
+        "description": "Store OCI images and artifacts and identify versions by digest",
+        "keywords": "zot oci docker container image artifact registry"
       },
       "keycloak": {
         "name": "Keycloak identity service",
@@ -551,6 +575,63 @@
     "assigned": "Assigned to {reviewer}"
   },
   "DevelopmentTasks": {
+    "playback": {
+      "open": "Replay workflow v{version}",
+      "hide": "Close replay",
+      "graph": "Workflow replay",
+      "trigger": "MR updated",
+      "PIPELINE_INVOKED": "Pipeline invoked",
+      "PIPELINE_COMPLETED": "Result received",
+      "INVOCATION_BLOCKED": "Invocation blocked",
+      "current": "Latest",
+      "past": "Historical",
+      "position": "{index} / {total}",
+      "snapshot": "Workflow v{version} · Activation #{revision}",
+      "digest": "Workflow digest",
+      "base": "Base commit",
+      "history": "Workflow events",
+      "previous": "Previous",
+      "next": "Next",
+      "pipeline": "Pipeline v{revision}",
+      "byDefinition": "Set by workflow",
+      "pipelineDigest": "Pipeline digest",
+      "atStart": "Pinned at start",
+      "needs": "Direct dependencies",
+      "historical": "Viewing an earlier event. Return to the latest event for check details and logs."
+    },
+    "requirementIteration": "Requirement / iteration",
+    "returnView": "Back to {page}",
+    "editSchedule": "Edit schedule",
+    "anyIteration": "Any iteration",
+    "checksLabel": "Filter by workflow result for open MRs",
+    "checks": {
+      "all": "All tasks",
+      "attention": "Needs attention",
+      "waiting": "Awaiting result",
+      "passed": "Passed",
+      "unknown": "Unverified"
+    },
+    "periodIssues": "{count} need attention",
+    "inspectIssue": "{name} · {reason}. Go to the first of {count} interrupted nodes.",
+    "checksUnavailable": "Could not verify workflow results. You can still open tasks. Refresh to try again.",
+    "verdict": {
+      "PENDING": "Awaiting trigger",
+      "RUNNING": "Flow running",
+      "SUCCEEDED": "Flow passed",
+      "FAILED": "Flow failed"
+    },
+    "readHint": "Only tasks you can view are listed here.",
+    "noWrite": "This action is no longer available. Return to the task list.",
+    "linkedRequirement": "Linked requirement",
+    "currentRequirement": "Current requirement",
+    "showCurrent": "View latest version",
+    "returnLinked": "Back to linked v{version}",
+    "newVersion": "v{version} available",
+    "returnTask": "Back to task",
+    "me": "Me",
+    "member": "Member · {id}",
+    "openGitLab": "Open {resource} on GitLab in a new tab ({host})",
+    "openIntranet": "Open {resource} on GitLab in a new tab ({host}, intranet HTTP)",
     "plan": "Plan iteration",
     "owner": "Assignee",
     "assignedBy": "Assigned by",
@@ -583,7 +664,7 @@
     "save": "Create task",
     "back": "Back to tasks",
     "refresh": "Refresh",
-    "search": "Search tasks, branches or MRs",
+    "search": "Search tasks, requirements, branches or MRs",
     "state": "Progress",
     "repo": "Repository",
     "branch": "Development branch",
@@ -608,7 +689,6 @@
     "waiting": "Checks will start when the repository confirms the MR and commit.",
     "pending": "Awaiting GitLab confirmation. Retrying checks for an existing result first.",
     "success": "Checks passed. The draft is ready for review.",
-    "error": "Checks did not pass. Review the pipelines below.",
     "run": "Pipeline run",
     "running": "Checks are running. Results update automatically.",
     "TODO": "To do",
@@ -627,6 +707,9 @@
     "BLOCKED": "Blocked"
   },
   "WorkflowModels": {
+    "undo": "Undo",
+    "redo": "Redo",
+    "editHistory": "Workflow edit history",
     "resizeStage": "Resize stage",
     "resizeNode": "Resize node",
     "resizeHint": "Drag or use the arrow keys to resize. Double-click or press Home to reset. Sizes are saved with the model.",
@@ -995,6 +1078,42 @@
     "hide": "Hide workflow",
     "show": "View workflow"
   },
+  "CheckIssue": {
+    "inspect": "Check details",
+    "acknowledgment": "Waiting for the workflow to record the result",
+    "blocked": {
+      "CHANGE_SUPERSEDED": "The change has moved on. Check the latest commit in the MR.",
+      "WORKFLOW_CHANGED": "The workflow changed. Ask its owner to check the active revision.",
+      "REVISION_CHANGED": "The pipeline changed. Check the revision selected by this workflow.",
+      "SALES_CLOSED": "New runs are paused. Contact the project administrator."
+    },
+    "title": {
+      "MERGE_CONFLICT": "Trial merge conflict",
+      "SOURCE_UNAVAILABLE": "Source unavailable",
+      "COMMIT_MISMATCH": "Commit mismatch",
+      "EXECUTOR_UNAVAILABLE": "Executor unavailable",
+      "VERIFICATION_FAILED": "Verification failed",
+      "DEADLINE_EXCEEDED": "Deadline exceeded",
+      "REPORT_UNAVAILABLE": "Could not report the result",
+      "REPORT_CONFLICT": "Conflicting check result",
+      "CANCELLED": "Run cancelled",
+      "EXTERNAL_EFFECT_UNCERTAIN": "Confirming the reported result",
+      "RECONCILIATION_EXHAUSTED": "Result needs manual confirmation"
+    },
+    "action": {
+      "MERGE_CONFLICT": "Check the target branch in the MR. Resolve the conflict and push an updated commit.",
+      "SOURCE_UNAVAILABLE": "Check that the MR commit is accessible and that the connection can read the repository.",
+      "COMMIT_MISMATCH": "Compare the current MR head with the checked commit and confirm the target branch.",
+      "EXECUTOR_UNAVAILABLE": "Ask the pipeline owner to check executor availability and capacity.",
+      "VERIFICATION_FAILED": "Open the check details to inspect the failed steps and their output.",
+      "DEADLINE_EXCEEDED": "Review the wait time and the last attempt in the check details.",
+      "REPORT_UNAVAILABLE": "Check the MR status, then ask the connection administrator to verify reporting permissions.",
+      "REPORT_CONFLICT": "Compare the commit and the recorded check result on the MR before taking action.",
+      "CANCELLED": "Confirm whether the MR still needs this check.",
+      "EXTERNAL_EFFECT_UNCERTAIN": "Wait for confirmation before submitting another result.",
+      "RECONCILIATION_EXHAUSTED": "Ask the owner to compare the commit and check status in the repository before reporting again."
+    }
+  },
   "ChangeTiming": {
     "sourceDirectory": "Only this directory was selected for the check.",
     "title": "Check timing and results",
@@ -1079,6 +1198,7 @@
       "MISSING": "Only the start and end of the check are known. No task breakdown is available."
     },
     "stage": {
+      "RECEIVE": "Queue",
       "FETCH": "Fetch source",
       "VERIFY": "Run checks",
       "REPORT": "Report result"
@@ -2215,6 +2335,15 @@
     "targetUnavailable": "Check unavailable"
   },
   "ProjectRepositories": {
+    "setupAccess": "Check GitLab setup access",
+    "setupHint": "Enter the connection ID you plan to use. Matrix checks your permission before asking for the site and credentials. This check does not contact GitLab.",
+    "checkAccess": "Check access",
+    "setupDenied": "Your account cannot create a connection with this ID. Ask an administrator to check your access.",
+    "setupUnavailable": "Could not verify setup access. Try again.",
+    "viewChanges": "View changes",
+    "viewConnections": "View connections",
+    "accessUnknown": "Could not verify available actions. Refresh to try again.",
+    "emptyConnections": "No connections available. Check access in Connections or ask an administrator to connect GitLab.",
     "repositoryType": "Repository type",
     "address": "Repository URL",
     "connect": "Connect",
@@ -2835,7 +2964,8 @@
     "cancel": "Cancel",
     "empty": "No requirements in this project",
     "noRelated": "No requirements linked to this change",
-    "noChanges": "No linked changes yet",
+    "selectedChanges": "Changes selected for this version",
+    "noChanges": "No pipeline runs selected. Merge requests on linked tasks are not added automatically.",
     "noRuns": "No matching changes",
     "release": "Planned release",
     "plannedAt": "Planned time (UTC)",
@@ -2951,6 +3081,12 @@
     "name": "Title"
   },
   "ProjectChanges": {
+    "backToRepositories": "Back to repositories",
+    "scopeRepository": "Repository",
+    "clearRepository": "Clear repository filter",
+    "rerun": "Replay",
+    "original": "View original check",
+    "runTask": "Linked task",
     "allChanges": "All changes",
     "metrics": "Check metrics",
     "related": "Linked requirements",
@@ -3354,6 +3490,11 @@
     "myWork": "My work",
     "manageProjects": "Projects",
     "recent": "Recently visited",
+    "inboxCount": "{count, plural, one {# item} other {# items}}",
+    "inboxTasks": "Tasks",
+    "workDevelopment": "My development tasks",
+    "failedReplay": "Rerun failed",
+    "workTaskLimit": "Up to 20 recent tasks per project. Open a project to see all tasks.",
     "workQueue": "To do",
     "workType": "Task type",
     "allWork": "All to-dos",
@@ -3396,8 +3537,10 @@
     },
     "environmentHint": "View ready components you can read. Check repository and deployment bindings in your executor pools.",
     "firstPipeline": "Choose a repository and executor pool to create the first pipeline in this project.",
-    "connected": "Connected",
-    "notConnected": "Not connected",
+    "sourceAccess": "Source connections",
+    "visibleConnections": "{count} visible",
+    "artifactRegistry": "Artifact registry",
+    "pipelineDestination": "Configured per pipeline",
     "register": "Register executor",
     "manage": "Manage executor pool",
     "poolShort": "Executor pool",
@@ -3713,7 +3856,8 @@
     "createProject": "Create project",
     "pipelineCount": "Pipelines · {count}",
     "noPipeline": "No pipelines are visible in this project.",
-    "noProjectConnection": "No delivery connection is available. You can still add repositories and manage requirements and plans.",
+    "noPipelineRead": "No view access",
+    "noProjectConnection": "No source connection is available to you for creating pipelines. See Project repositories for existing bindings.",
     "pickProject": "Select a project again",
     "readingDirectory": "Loading {label}…",
     "retryDirectory": "Reload {label}",
@@ -8632,6 +8776,8 @@
     "instanceInformation": "Instance information",
     "catalogVisibilityHelp": "Which products are visible",
     "bindingHelp": "How service bindings relate to authorization",
+    "giteaAccessHint": "The endpoint is on the installation host. Use a trusted network path. Each project needs separate repository access.",
+    "zotAccessHint": "The endpoint is on the installation host. Use a trusted network path. Pushing to team/ requires publisher access. Use read-only credentials for pulls.",
     "keycloakLoginHint": "Open the instance over HTTPS. Ask your installation administrator to register the provider for this tenant. Creating an instance leaves user SSO disabled.",
     "redisConnectionHint": "Connect to the endpoint with a Redis client and the business username matrix. Obtain this instance’s password from your platform administrator; your Matrix login password does not authenticate to Redis.",
     "kibanaLoginHint": "Open the endpoint in your browser and sign in with the linked Elasticsearch business account. Ask your platform administrator for that instance’s business credentials; your Matrix account cannot sign in to Kibana.",

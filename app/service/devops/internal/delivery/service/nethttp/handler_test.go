@@ -228,6 +228,40 @@ func TestHandlerSchedulesSourceRechecksWithoutAcceptingObservationState(t *testi
 	}
 }
 
+func TestSourceCreationAccessIsScopedToTheProposedID(t *testing.T) {
+	const path = "/v1/projects/project-one/source-connections/gitlab-candidate/creation-access"
+	for _, tc := range []struct {
+		query  string
+		deny   int
+		status int
+	}{
+		{"", 0, 200}, {"", 1, 403}, {"", 2, 403}, {"", 3, 403}, {"?source=other", 0, 400},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		f := newFakeWorkflow(t)
+		req := httptest.NewRequest(http.MethodGet, path+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, f).ServeHTTP(res, req)
+		if res.Code != tc.status || strings.Contains(res.Body.String(), "secret-") || strings.Contains(res.Body.String(), "connection-one") {
+			t.Fatalf("status %d expected %d: %s", res.Code, tc.status, res.Body.String())
+		}
+		if tc.status != 200 {
+			if strings.Contains(res.Body.String(), "canCreate") {
+				t.Fatal("unconfirmed creation access")
+			}
+			continue
+		}
+		var result devopsv1.SourceCreationAccess
+		if json.Unmarshal(res.Body.Bytes(), &result) != nil || !result.CanCreate || result.Scope != f.project.Metadata.Scope ||
+			result.ProjectID != "project-one" || result.SourceConnectionID != "gitlab-candidate" ||
+			a.request.Action != iamv1.ActionDevOpsSourceConnectionCreate || a.request.Resource.ID != string(result.SourceConnectionID) ||
+			a.request.List || !strings.Contains(res.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("wrong permission or target: %+v", result)
+		}
+	}
+}
+
 func TestProjectBindingDirectoryRequiresProjectAndIndividualAccess(t *testing.T) {
 	const path = "/v1/projects/project-one/repository-bindings"
 	for _, tc := range []struct {
@@ -1242,6 +1276,10 @@ func (workflow *fakeWorkflow) GetProject(_ context.Context, query pipelineconfig
 	workflow.getProjectCalls++
 	return workflow.project, workflow.err
 }
+func (workflow *fakeWorkflow) GitLabWeb(context.Context, pipelineconfiguration.DiscoverRepositoriesQuery, devopsv1.ResourceID, string) *devopsv1.GitLabWeb {
+	return nil
+}
+
 func (workflow *fakeWorkflow) GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error) {
 	return workflow.connection, workflow.err
 }
@@ -1782,7 +1820,7 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	run := "/pipeline-run-" + strings.Repeat("a", 48)
-	for _, query := range []string{"?tenantId=a", "?q=", "?q=x&q=y", "?q=x&&status=QUEUED", "?status=DEPLOYED", "?q=%00", "?q=%20x", "?pipelineId=", "?after=other", "?q=" + strings.Repeat("s", 97), run, run + "?pipelineId=a&status=FAILED", "/other?pipelineId=a"} {
+	for _, query := range []string{"?tenantId=a", "?q=", "?q=x&q=y", "?q=x&&status=QUEUED", "?repositoryBindingId=bad/path", "?repositoryBindingId=a&repositoryBindingId=b", run + "?pipelineId=a&repositoryBindingId=b", "?status=DEPLOYED", "?q=%00", "?q=%20x", "?pipelineId=", "?after=other", "?q=" + strings.Repeat("s", 97), run, run + "?pipelineId=a&status=FAILED", "/other?pipelineId=a"} {
 		get(query, 400)
 	}
 	if a.calls != 0 {
@@ -2365,6 +2403,11 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request("workflow-models?id=all", "", 400)
 	request("development-tasks?id=all", "", 400)
 	request("development-tasks?owner=other", "", 400)
+	request("development-tasks?view=overview&owner=other", "", 400)
+	request("development-tasks?view=overview&view=overview", "", 400)
+	request("development-tasks?view=overview&checks=x", "", 400)
+	request("development-tasks?view=other", "", 400)
+	request("test-requests?view=overview", "", 400)
 	request("test-requests?reviewerId=other", "", 400)
 	request("test-requests?id=all", "", 400)
 	testRequest := `{"action":"REQUEST","id":"task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requirementId":"req","requirementVersion":1,"mergeCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewerId":"qa","note":"verify","expectedVersion":0}`

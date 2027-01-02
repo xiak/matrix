@@ -2,13 +2,13 @@
 
 import type { KeyboardEvent, ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { ChartNoAxesCombined, Database, DatabaseZap, Grid2X2, MessagesSquare, ScrollText, ShieldCheck, Search, Table2 } from "lucide-react";
+import { ChartNoAxesCombined, Database, DatabaseZap, GitBranch, Grid2X2, MessagesSquare, Package, ScrollText, ShieldCheck, Search, Table2 } from "lucide-react";
 import { managedServiceProducts, type ManagedServiceProductId } from "../domain/managedServiceProduct";
 import { HeaderPopover, HeaderPopoverTrigger, useHeaderPopover } from "./HeaderPopover";
 import styles from "./ProductLauncher.module.css";
 
 const productGlyphs = {
-  identity: ShieldCheck, database: Database, table: Table2, cache: DatabaseZap, search: Search,
+  repository: GitBranch, registry: Package, identity: ShieldCheck, database: Database, table: Table2, cache: DatabaseZap, search: Search,
   messages: MessagesSquare, logs: ScrollText, chart: ChartNoAxesCombined
 };
 

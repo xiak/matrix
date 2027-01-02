@@ -173,6 +173,7 @@ type Repository interface {
 }
 
 type Config struct {
+	GitLabSites []GitLabSite
 	Discoveries RepositoryDiscovery
 	// Zero preserves installations without a configured project ceiling.
 	ProjectLimitPerTenant  uint32
@@ -181,6 +182,7 @@ type Config struct {
 }
 
 type Usecase struct {
+	sites      map[siteKey]GitLabSite
 	repository Repository
 	config     Config
 }
@@ -302,7 +304,11 @@ func NewUsecase(repository Repository, config Config) (*Usecase, error) {
 	if config.MaxTransactionAttempts < 1 || config.MaxTransactionAttempts > 10 {
 		return nil, errors.New("maximum transaction attempts must be between 1 and 10")
 	}
-	return &Usecase{repository: repository, config: config}, nil
+	sites, err := indexGitLabSites(config.GitLabSites)
+	if err != nil {
+		return nil, err
+	}
+	return &Usecase{repository: repository, config: config, sites: sites}, nil
 }
 
 func ValidateMutationRecord(value MutationRecord) error {

@@ -1,6 +1,6 @@
 # FEAT-015　原生 DevOps 与独立研发云服务的固定来源采用记录
 
-对应[跨产品架构](../architecture/ADR-0006-devops-composition.md)和[任务、准入与交付设计](../features/devops/FEAT-015-design.md)。以下仅采用经固定 Git 对象核对的行为或边界。无直接代码复用，两个来源都不进入 Matrix 构建、安装、测试或运行依赖。
+对应[跨产品架构](../architecture/ADR-0006-devops-composition.md)和[任务、准入与交付设计](../features/devops/FEAT-015-design.md)。以下仅采用经固定 Git 对象核对的行为或边界。无直接代码复用，以下来源均不进入 Matrix 构建、安装、测试或运行依赖。
 
 ## 旧 PaaS
 
@@ -24,3 +24,15 @@
 | `pkg/plank/reconciler.go` 的并发与队列约束 | ADAPT | 领取前核实容量，避免并发观察导致超配。Matrix 用持久预留与执行代次处理多工作进程 |
 | `pkg/plank/reconciler.go` 的 Pod 调谐 | REJECT | Pod、ProwJob 和集群访问不能进入产品契约，已有 BuildExecutor 负责执行 |
 | `pkg/tide/tide.go` 的批量合并 | REJECT | 暂不采用自动批量合并。多仓版本按独立的真实合并回执判断，部分完成保留可见状态 |
+
+## 腾讯蓝鲸 BK-CI
+
+固定来源 [TencentBlueKing/bk-ci](https://github.com/TencentBlueKing/bk-ci/tree/74bdc970a434a54c1c712d32c9dcc22bb18514b4)，提交 `74bdc970a434a54c1c712d32c9dcc22bb18514b4`。
+
+| 切片 | 决策 | 适用范围与原因 |
+| --- | --- | --- |
+| [项目列表](https://github.com/TencentBlueKing/bk-ci/blob/74bdc970a434a54c1c712d32c9dcc22bb18514b4/src/frontend/devops-nav/src/views/ProjectManage.vue) | REFERENCE | 区分查看项目和管理项目的入口。Matrix 从项目进入本人负责或分派的工作，权限核对独立展示，操作时按对象重新授权 |
+| [GitLab 仓库设置](https://github.com/TencentBlueKing/bk-ci/blob/74bdc970a434a54c1c712d32c9dcc22bb18514b4/src/frontend/devops-codelib/src/components/CodeLibDialog/Gitlab.vue) | REFERENCE | 区分仓库地址、认证方式与凭据引用。Matrix 由已授权的站点连接解析仓库身份 |
+| [触发记录](https://github.com/TencentBlueKing/bk-ci/blob/74bdc970a434a54c1c712d32c9dcc22bb18514b4/src/frontend/devops-pipeline/src/components/PipelineDetailTabs/TriggerEventTimeline.vue)与[事件条目](https://github.com/TencentBlueKing/bk-ci/blob/74bdc970a434a54c1c712d32c9dcc22bb18514b4/src/frontend/devops-pipeline/src/components/PipelineDetailTabs/TriggerEventChildren.vue) | REFERENCE | 参考按时间查看触发原因与关联构建的方式。Matrix 按持久回执序号回放，区分流水线结束与流程接收结果 |
+| [构建历史](https://github.com/TencentBlueKing/bk-ci/blob/74bdc970a434a54c1c712d32c9dcc22bb18514b4/src/frontend/devops-pipeline/src/components/BuildHistoryTable/index.vue)和[代码来源](https://github.com/TencentBlueKing/bk-ci/blob/74bdc970a434a54c1c712d32c9dcc22bb18514b4/src/frontend/devops-pipeline/src/components/ExecDetail/MaterialItem.vue) | REFERENCE | 站内查看运行，按需前往代码站点查看 MR 或提交。Matrix 只从核实的站点、仓库与对象标识派生链接 |
+| 以 HTML 渲染事件描述、从代码来源字段直接取跳转地址 | REJECT | 外部描述作为文本显示，事件数据不能指定可信跳转目标 |

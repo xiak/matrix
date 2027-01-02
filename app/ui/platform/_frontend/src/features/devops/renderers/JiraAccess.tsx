@@ -16,11 +16,12 @@ type Props = {
   apply?(issue: JiraIssue): void;
 };
 
-export function JiraAccess(props: Props & { embedded?: boolean }) {
+export function JiraAccess(props: Props & { embedded?: boolean; manageTeam?: boolean }) {
   const t = useTranslations("Requirements.jira");
-  const [team, setTeam] = useState(false);
+  const [selectedTeam, setTeam] = useState(false);
+  const team = !!props.manageTeam && !props.apply && selectedTeam;
   const content = <div className={styles.picker}>
-      {!props.apply && <div className={styles.row} role="group" aria-label={t("identity")}>
+      {props.manageTeam && !props.apply && <div className={styles.row} role="group" aria-label={t("identity")}>
         {[false, true].map(value => <Button key={String(value)} aria-pressed={team === value}
           data-action={value ? "jira-team" : "jira-personal"} variant={team === value ? "primary" : "secondary"}
           onClick={() => setTeam(value)}>{t(value ? "team" : "personal")}</Button>)}

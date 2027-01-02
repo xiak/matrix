@@ -184,10 +184,46 @@ export type ChangeReference = Pick<ProjectChange, "pipelineId" | "runId" | "inpu
 export function validReference(ref: ChangeReference) {
   return !!ref && valid(pipelineID, ref.pipelineId) && valid(run, ref.runId) && valid(digest, ref.inputDigest);
 }
-export type ChangeFilters = { q: string; status: ChangeFlow["checkState"] | ""; pipelineId: string };
+export type ChangeFilters = { repositoryBindingId?: string; q: string; status: ChangeFlow["checkState"] | ""; pipelineId: string };
 type ChangeScope = { scope: { tenantId: string }; projectId: string };
 export type ChangePage = ChangeScope & { items: ProjectChange[]; nextAfter?: string };
-export type ChangeEvidence = ChangeScope & Pick<ProjectChange, "pipelineId" | "repositoryBindingId" | "inputDigest"> &
+export const checkReasons = {
+  QUEUED: ["EVENT_ADMITTED"], FETCHING: [], VERIFYING: [], REPORTING: [],
+  SUCCEEDED: ["COMPLETED"], FAILED: ["SOURCE_UNAVAILABLE", "COMMIT_MISMATCH", "EXECUTOR_UNAVAILABLE",
+    "VERIFICATION_FAILED", "DEADLINE_EXCEEDED", "REPORT_UNAVAILABLE", "REPORT_CONFLICT"],
+  CANCELLED: ["CANCELLED"], RECONCILING: ["EXTERNAL_EFFECT_UNCERTAIN"], MANUAL_INTERVENTION: ["RECONCILIATION_EXHAUSTED"]
+} as const satisfies Record<ChangeFlow["checkState"], readonly string[]>;
+
+export type CheckIssue = {
+  stage: "RECEIVE" | "FETCH" | "VERIFY" | "REPORT";
+  reason: typeof checkReasons["FAILED" | "RECONCILING" | "MANUAL_INTERVENTION" | "CANCELLED"][number];
+  mergeConflict?: true;
+};
+
+// A negative verification may be reported successfully and settle at REPORT.
+// The stage alone never identifies the failure.
+export function validCheckIssue(state: ChangeFlow["checkState"], issue?: CheckIssue) {
+  if (issue === undefined) return !["FAILED", "CANCELLED", "RECONCILING", "MANUAL_INTERVENTION"].includes(state);
+  if (!issue || !Object.hasOwn(checkReasons, state) || !(checkReasons[state] as readonly string[]).includes(issue.reason)) return false;
+  const { stage, reason, mergeConflict } = issue;
+  if (mergeConflict !== undefined && !(mergeConflict === true && stage === "FETCH" && reason === "SOURCE_UNAVAILABLE")) return false;
+  switch (reason) {
+    case "SOURCE_UNAVAILABLE": case "COMMIT_MISMATCH": return stage === "FETCH";
+    case "EXECUTOR_UNAVAILABLE": return stage === "VERIFY";
+    case "VERIFICATION_FAILED": return stage === "VERIFY" || stage === "REPORT";
+    case "DEADLINE_EXCEEDED": case "CANCELLED": return ["RECEIVE", "FETCH", "VERIFY", "REPORT"].includes(stage);
+    case "REPORT_CONFLICT": case "REPORT_UNAVAILABLE": case "EXTERNAL_EFFECT_UNCERTAIN": case "RECONCILIATION_EXHAUSTED":
+      return stage === "REPORT";
+    default: return false;
+  }
+}
+
+export type TaskPointer = { id: string; nodeId: string; instanceId: string };
+export function validTaskPointer(value: TaskPointer) {
+  return !!value && valid(/^task-[a-f0-9]{32}$/, value.id) && valid(/^instance-[a-f0-9]{64}$/, value.instanceId) &&
+    valid(pipelineID, value.nodeId);
+}
+export type ChangeEvidence = ChangeScope & { task?: TaskPointer & { title: string }; issue?: CheckIssue; gitLab?: import("./repositoryBindings").GitLabWeb } & Pick<ProjectChange, "pipelineId" | "repositoryBindingId" | "inputDigest"> &
   { flow: ChangeFlow; delivery?: Delivery; target?: Target };
 
 export const validSearch = (q: string) => /^[\x20-\x7e]{0,96}$/.test(q);
@@ -237,7 +273,7 @@ export type DeliveryRoutes =
   | { devops: "/api/devops/v1/"; hosting: "/api/paas/v1/" };
 export const installedRoutes: DeliveryRoutes = { devops: "/api/platform/devops/v1/", hosting: "/api/platform/paas/v1/" };
 
-export type TimingReference = Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest"> & {
+export type TimingReference = Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "inputDigest" | "issue"> & {
   flow: Pick<ChangeFlow, "runId" | "changeNumber" | "checkState" | "startedAt" | "completedAt" | "revisionDigest"> & Partial<Pick<ChangeFlow, "headCommit">>;
 };
 export type WorkbenchRun = Pick<ChangeEvidence, "scope" | "projectId" | "pipelineId" | "flow">;
@@ -291,11 +327,17 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
           (delivery.artifact && delivery.artifact.input.inputDigest !== inputDigest)) reject();
     }
     checkFlow(flow, delivery, target);
+    if (detail.issue !== undefined && !validCheckIssue(flow.checkState, detail.issue)) reject();
+    const task = detail.task;
+    if (task !== undefined && (flow.replayOfRunId || !validTaskPointer(task) || typeof task.title !== "string" ||
+        !task.title.trim() || [...task.title].length > 120)) delete detail.task;
+    if (detail.gitLab && (detail.gitLab.repositoryBindingId !== detail.repositoryBindingId ||
+        typeof detail.gitLab.repositoryPath !== "string")) delete detail.gitLab;
     return detail;
   }
   // Workbench summaries omit the input digest. Resolve it against the same
   // immutable source before requesting the admitted graph, even for a live run.
-  function matchesRun(flow: ChangeFlow, row: ProjectChange | ChangeFlow) {
+  function matchesRun(flow: ChangeFlow, row: Pick<ChangeFlow, "headCommit" | "changeNumber" | "revisionDigest" | "replayOfRunId" | "startedAt">) {
     return flow.headCommit === row.headCommit && flow.changeNumber === row.changeNumber &&
       flow.revisionDigest === row.revisionDigest && flow.replayOfRunId === row.replayOfRunId &&
       instant(row.startedAt) === instant(flow.startedAt);
@@ -330,13 +372,15 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       return result;
     },
     async changes(project: string, filters: ChangeFilters, after: string | undefined, signal: AbortSignal) {
-      const { pipelineId, status } = filters;
+      const { pipelineId, status, repositoryBindingId } = filters;
       const q = filters.q.trim();
       if (!tenant || !valid(pipelineID, project) || (pipelineId && !valid(pipelineID, pipelineId)) ||
+          (repositoryBindingId !== undefined && !valid(pipelineID, repositoryBindingId)) ||
           (after !== undefined && !validCursor(after)) || !validSearch(filters.q) || (status && !states.includes(status))) reject();
       const query = new URLSearchParams();
       if (after) query.set("after", after);
       if (pipelineId) query.set("pipelineId", pipelineId);
+      if (repositoryBindingId) query.set("repositoryBindingId", repositoryBindingId);
       if (q) query.set("q", q);
       if (status) query.set("status", status);
       const page = await read<ChangePage>("projects/" + project + "/changes" + (query.size ? "?" + query : ""), signal);
@@ -345,7 +389,8 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       const seen = new Set<string>();
       for (const row of page.items) {
         checkChange(row);
-        if (seen.has(row.runId) || (pipelineId && pipelineId !== row.pipelineId) || (status && status !== row.checkState)) reject();
+        if (seen.has(row.runId) || (repositoryBindingId && row.repositoryBindingId !== repositoryBindingId) ||
+            (pipelineId && pipelineId !== row.pipelineId) || (status && status !== row.checkState)) reject();
         seen.add(row.runId);
       }
       return page;
@@ -356,6 +401,13 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       const detail = await readChange(project, row.pipelineId, row.runId, signal);
       if (detail.inputDigest !== row.inputDigest || ("repositoryBindingId" in row &&
           (detail.repositoryBindingId !== row.repositoryBindingId || !matchesRun(detail.flow, row)))) reject();
+      return detail;
+    },
+    async taskEvidence(project: string, row: Omit<ProjectChange, "updatedAt" | "checkState" | "replayOfRunId">, signal: AbortSignal) {
+      if (!validReference(row)) reject();
+      const detail = await readChange(project, row.pipelineId, row.runId, signal);
+      if (detail.inputDigest !== row.inputDigest || detail.repositoryBindingId !== row.repositoryBindingId ||
+          !matchesRun(detail.flow, row)) throw new HttpProblem(409, "TASK_CHECK_CHANGED");
       return detail;
     },
     async runEvidence(row: WorkbenchRun, signal: AbortSignal) {

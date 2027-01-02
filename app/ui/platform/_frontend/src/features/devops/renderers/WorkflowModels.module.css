@@ -161,6 +161,19 @@
   .editor:has([data-inspecting=true]) .toolbar[data-floating=true] .toolTitle { display: none; }
 }
 .collapsed { display: none; }
+.history { display: flex; align-items: center; gap: 2px; }
+.history svg { width: 16px; height: 16px; }
+.surface > .history {
+  position: absolute;
+  inset-inline-start: 12px;
+  bottom: 12px;
+  z-index: 3;
+  padding: 3px;
+  border-radius: 8px;
+  border: var(--xiak-border-subtle);
+  background: var(--xiak-color-diagram-heading);
+  box-shadow: var(--xiak-shadow-panel);
+}
 .surface { min-height: 0; position: relative; isolation: isolate; gap: 0; }
 .viewport { min-width: 0; }
 .wire {

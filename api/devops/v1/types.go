@@ -187,11 +187,40 @@ type RepositorySourcePage struct {
 	NextAfter ResourceID         `json:"nextAfter,omitempty"`
 }
 
+// GitLabWeb identifies the browser destination for one authorized binding.
+// Never put transport credentials, private proxy addresses or an MR URL here.
+type GitLabWeb struct {
+	BindingID      ResourceID `json:"repositoryBindingId"`
+	BindingDigest  string     `json:"bindingDigest"`
+	RepositoryPath string     `json:"repositoryPath"`
+	Origin         string     `json:"origin"`
+	IntranetHTTP   bool       `json:"intranetHTTP,omitempty"`
+}
+
+// SourceCreationAccess describes the caller's permission on a proposed ID.
+// It neither indicates whether the ID exists nor authorizes a later write.
+type SourceCreationAccess struct {
+	Scope              ResourceScope `json:"scope"`
+	ProjectID          ResourceID    `json:"projectId"`
+	SourceConnectionID ResourceID    `json:"sourceConnectionId"`
+	CanCreate          bool          `json:"canCreate"`
+}
+
+// RepositoryDirectoryAccess is a snapshot for the visible page only.
+// Discovery never authorizes creating a binding for a future ID.
+type RepositoryDirectoryAccess struct {
+	Address  bool         `json:"address"`
+	Discover bool         `json:"discover"`
+	Recheck  []ResourceID `json:"recheck"`
+}
+
 type RepositoryBindingPage struct {
-	Scope     ResourceScope       `json:"scope"`
-	ProjectID ResourceID          `json:"projectId"`
-	Items     []RepositoryBinding `json:"items"`
-	NextAfter ResourceID          `json:"nextAfter,omitempty"`
+	Access    *RepositoryDirectoryAccess `json:"access,omitempty"`
+	GitLab    []GitLabWeb                `json:"gitLab,omitempty"`
+	Scope     ResourceScope              `json:"scope"`
+	ProjectID ResourceID                 `json:"projectId"`
+	Items     []RepositoryBinding        `json:"items"`
+	NextAfter ResourceID                 `json:"nextAfter,omitempty"`
 }
 
 const (

@@ -12,6 +12,34 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 )
 
+func TestProjectOverviewCountsAllVisibleWorkButBoundsTheOpenPreview(t *testing.T) {
+	page := DevelopmentPage{CanPlan: true}
+	add := func(id string, state string, merged bool, test string) {
+		row := DevelopmentView{DevelopmentTask: domain.DevelopmentTask{ID: id, State: state}, TestStatus: test}
+		if merged {
+			row.Merge = &domain.TaskMerge{MR: 23}
+		}
+		page.Items = append(page.Items, row)
+	}
+	add("newer-merge", domain.TaskInReview, true, "PENDING")
+	add("starting", domain.TaskBranchPending, false, "")
+	add("waiting", domain.TaskTodo, false, "")
+	for i := 1; i <= 12; i++ {
+		add(strings.Repeat("a", i), domain.TaskInReview, false, "")
+	}
+	add("submitted", domain.TaskMRPending, false, "")
+	add("work", domain.TaskDeveloping, false, "")
+	add("tested", domain.TaskInReview, true, "PASSED")
+	add("old", domain.TaskInReview, true, "STALE")
+	work := summarizeWork(page)
+	if !work.CanPlan || work.Todo != 1 || work.Developing != 3 || work.InReview != 12 || work.Merged != 3 || work.Passed != 1 {
+		t.Fatal("incorrect delivery totals", work)
+	}
+	if len(work.Items) != 10 || work.Items[0].ID != "starting" || work.Items[1].ID != "waiting" || work.Items[9].ID != strings.Repeat("a", 8) {
+		t.Fatal("unexpected preview order or cap", work.Items)
+	}
+}
+
 func TestAuthenticatedSourceAdmissionCreatesAtomicOrderedRunsAndAuditFacts(t *testing.T) {
 	repository := readyAdmissionRepository(t, 2)
 	// The use case, not an adapter's incidental query order, owns fan-out order.

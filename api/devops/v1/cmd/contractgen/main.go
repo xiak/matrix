@@ -128,6 +128,9 @@ func buildDocument() object {
 			"RepositoryCandidates":           openapi31.StructType[devopsv1.RepositoryCandidates](),
 			"RepositorySource":               openapi31.StructType[devopsv1.RepositorySource](),
 			"RepositorySourcePage":           openapi31.StructType[devopsv1.RepositorySourcePage](),
+			"GitLabWeb":                      openapi31.StructType[devopsv1.GitLabWeb](),
+			"RepositoryDirectoryAccess":      openapi31.StructType[devopsv1.RepositoryDirectoryAccess](),
+			"SourceCreationAccess":           openapi31.StructType[devopsv1.SourceCreationAccess](),
 			"RepositoryBindingPage":          openapi31.StructType[devopsv1.RepositoryBindingPage](),
 			"CreateRepositoryBindingRequest": openapi31.StructType[devopsv1.CreateRepositoryBindingRequest](),
 			"UpdateRepositoryBindingRequest": openapi31.StructType[devopsv1.UpdateRepositoryBindingRequest](),
@@ -172,25 +175,26 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
-		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":                        object{"get": softwareReleaseOperation(false, false)},
-		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":                  object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
-		"/v1/projects/{projectId}/requirements":                                           object{"get": requirementOperation(false, false)},
-		"/v1/projects/{projectId}/release-integration":                                    object{"get": releaseIntegrationOperation(), "post": jointOperation()},
-		"/v1/projects/{projectId}/requirements/{requirementId}/verifications":             workflowVerifications(),
-		"/v1/projects/{projectId}/requirements/{requirementId}/integration":               object{"get": integrationOperation(), "post": integrationDecisionOperation()},
-		"/v1/projects/{projectId}/requirements/{requirementId}":                           object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
-		"/v1/projects/{projectId}/source-connections":                                     object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
-		"/v1/projects/{projectId}/jira":                                                   object{"post": jiraOperation()},
-		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account": object{"post": gitLabAccountOperation()},
-		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories":   object{"get": repositoryCandidatesOperation(), "post": repositoryAddressOperation()},
-		"/v1/projects/{projectId}/repository-bindings":                                    object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
-		"/v1/projects/{projectId}/go-module-usage":                                        object{"get": moduleUsageOperation()},
-		"/v1/projects/{projectId}/check-metrics":                                          object{"get": checkMetricsOperation()},
-		"/v1/projects/{projectId}/changes":                                                object{"get": projectChangesOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/supply-chain":                           object{"get": supplyOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/timing":                                 object{"get": timingOperation()},
-		"/v1/projects/{projectId}/changes/{runId}/sbom":                                   object{"get": supplyOperation(true)},
-		"/v1/projects/{projectId}/changes/{runId}":                                        object{"get": projectChangesOperation(true)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":                         object{"get": softwareReleaseOperation(false, false)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":                   object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
+		"/v1/projects/{projectId}/requirements":                                            object{"get": requirementOperation(false, false)},
+		"/v1/projects/{projectId}/release-integration":                                     object{"get": releaseIntegrationOperation(), "post": jointOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}/verifications":              workflowVerifications(),
+		"/v1/projects/{projectId}/requirements/{requirementId}/integration":                object{"get": integrationOperation(), "post": integrationDecisionOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}":                            object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/source-connections":                                      object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
+		"/v1/projects/{projectId}/jira":                                                    object{"post": jiraOperation()},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/creation-access": object{"get": sourceCreationAccessOperation()},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account":  object{"post": gitLabAccountOperation()},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories":    object{"get": repositoryCandidatesOperation(), "post": repositoryAddressOperation()},
+		"/v1/projects/{projectId}/repository-bindings":                                     object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
+		"/v1/projects/{projectId}/go-module-usage":                                         object{"get": moduleUsageOperation()},
+		"/v1/projects/{projectId}/check-metrics":                                           object{"get": checkMetricsOperation()},
+		"/v1/projects/{projectId}/changes":                                                 object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/supply-chain":                            object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/timing":                                  object{"get": timingOperation()},
+		"/v1/projects/{projectId}/changes/{runId}/sbom":                                    object{"get": supplyOperation(true)},
+		"/v1/projects/{projectId}/changes/{runId}":                                         object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
 			"get":  deliveryOperation("planPoolClaim", "Read IAM delegation for claiming MR verification tasks in this pool", "", "PoolClaimPlan"),
 			"post": deliveryOperation("delegatePoolClaim", "Bind or revoke consent for claiming MR verification tasks", "PoolVerificationCommand", "PoolVerificationReceipt")},
@@ -932,6 +936,13 @@ func jiraOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "429", "500", "503")
 	responses["200"] = response("Account state or a project-bound issue snapshot. No credentials.", "JiraView", nil)
 	return object{"operationId": "jiraAccess", "summary": "Authorize a personal or project Jira account or preview an issue", "parameters": []any{openapi31.PathIDParameter("projectId")}, "requestBody": openapi31.JSONRequestBody("JiraCommand"), "responses": responses}
+}
+
+func sourceCreationAccessOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "429", "500", "503")
+	responses["200"] = response("IAM permits creating this source ID. The ID may be occupied. Creation checks permission again.", "SourceCreationAccess", nil)
+	return object{"operationId": "checkSourceCreationAccess", "summary": "Check creation access without reading a connection or contacting the provider",
+		"parameters": []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("sourceConnectionId")}, "responses": responses}
 }
 
 func gitLabAccountOperation() object {
@@ -2247,7 +2258,10 @@ func deliverySchemas(s object) {
 	s["ChangeSupplyChain"].(object)["if"] = object{"properties": object{"inventoryStatus": object{"const": "VERIFIED"}}}
 	s["ChangeSupplyChain"].(object)["then"] = object{"required": []string{"inventory", "sbomDigest"}}
 	s["ChangeSupplyChain"].(object)["else"] = object{"properties": object{"inventory": false, "sbomDigest": false}}
-	closed("ProjectChangeDetail", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget")}, "delivery", "target")
+	closed("CheckIssue", object{"stage": ref("PipelineRunStage"), "reason": enum("SOURCE_UNAVAILABLE", "COMMIT_MISMATCH", "EXECUTOR_UNAVAILABLE", "VERIFICATION_FAILED", "DEADLINE_EXCEEDED", "REPORT_UNAVAILABLE", "REPORT_CONFLICT", "CANCELLED", "EXTERNAL_EFFECT_UNCERTAIN", "RECONCILIATION_EXHAUSTED"), "mergeConflict": object{"const": true}}, "mergeConflict")
+	s["CheckIssue"].(object)["if"] = object{"required": []string{"mergeConflict"}}
+	s["CheckIssue"].(object)["then"] = object{"properties": object{"stage": object{"const": "FETCH"}, "reason": object{"const": "SOURCE_UNAVAILABLE"}}}
+	closed("ProjectChangeDetail", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget"), "gitLab": ref("GitLabWeb"), "issue": ref("CheckIssue")}, "delivery", "target", "gitLab", "issue")
 	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
 	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")
 	closed("DeliveryFlow", object{
@@ -2311,6 +2325,11 @@ func applySemanticOverlays(schemas object) {
 	}
 	schemas["RepositorySource"].(object)["properties"].(object)["personal"] = object{"type": "boolean", "const": true, "description": "Present for GitLab connections requiring the current user’s OAuth grant. Does not reveal grant status."}
 	schemas["RepositoryAddress"].(object)["properties"].(object)["provider"] = object{"type": "string", "enum": []string{devopsv1.RepositoryProviderGit, devopsv1.RepositoryProviderGitLab}, "description": "Exact source type. GitLab requires personal authorization."}
+	actions := schemas["RepositoryDirectoryAccess"].(object)["properties"].(object)
+	actions["recheck"] = object{"type": "array", "items": openapi31.Ref("ResourceID"), "uniqueItems": true, "maxItems": devopsv1.RepositoryDirectoryPageSize}
+	actions["address"].(object)["description"] = "At least one visible source supports repository URL entry. Requires discovery access."
+	schemas["RepositoryBindingPage"].(object)["properties"].(object)["gitLab"].(object)["maxItems"] = devopsv1.RepositoryDirectoryPageSize
+	schemas["SourceCreationAccess"].(object)["properties"].(object)["canCreate"] = object{"type": "boolean", "const": true}
 	for _, page := range []string{"RepositorySourcePage", "RepositoryBindingPage"} {
 		fields := schemas[page].(object)["properties"].(object)
 		fields["items"].(object)["maxItems"] = devopsv1.RepositoryDirectoryPageSize

@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	devops "github.com/xiak/matrix/api/devops/v1"
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
 
 func (v *handler) developmentTasks(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +35,8 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 		return
 	}
 	var key, id string
+	var checks []string
+	var overview bool
 	var cmd domain.DevelopmentCommand
 	var test domain.TaskTestCommand
 	if write {
@@ -51,7 +55,11 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 	} else if r.URL.RawQuery != "" || r.URL.ForceQuery {
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		id = q.Get("id")
-		if err != nil || len(q) != 1 || len(q["id"]) != 1 || !domain.ValidDevelopmentID(id) {
+		if err == nil && !testing && len(q) == 1 && len(q["view"]) == 1 && q.Get("view") == "overview" {
+			overview = true
+		} else if err == nil && !testing && len(q) == 1 && len(q["checks"]) == 1 {
+			checks = strings.Split(q.Get("checks"), ",")
+		} else if err != nil || len(q) != 1 || len(q["id"]) != 1 || !domain.ValidDevelopmentID(id) {
 			writeDelivery(w, r, nil, domain.ErrDevelopment)
 			return
 		}
@@ -65,7 +73,12 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 	}
 	var result any
 	var err error
-	if testing && write {
+	if overview {
+		w.Header().Set("Cache-Control", "private, no-store")
+		result, err = v.config.Development.Overview(r.Context(), project, a, authorize)
+	} else if checks != nil {
+		result, err = v.config.Development.WorkflowStates(r.Context(), project, a, checks, authorize)
+	} else if testing && write {
 		result, err = v.config.Development.Test(r.Context(), project, a, test, key, authorize)
 	} else if testing {
 		result, err = v.config.Development.Tests(r.Context(), project, a, id, authorize)
@@ -79,6 +92,15 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 	if errors.Is(err, port.ErrPermissionDenied) || errors.Is(err, port.ErrUnauthenticated) {
 		writeAuthorizationError(w, requestID(r), err)
 		return
+	}
+	if summary, ok := result.(runadmission.TaskOverview); ok && err == nil && summary.Work != nil && len(summary.Work.Items) > 0 {
+		row := summary.Work.Items[0]
+		summary.Work.GitLab = v.gitLabWeb(r, a, project, row.Binding, row.BindingDigest)
+	}
+	if page, ok := result.(runadmission.DevelopmentPage); ok && err == nil && len(page.Items) > 0 {
+		row := page.Items[0]
+		page.GitLab = v.gitLabWeb(r, a, project, row.Binding, row.BindingDigest)
+		result = page
 	}
 	writeDelivery(w, r, result, err)
 }

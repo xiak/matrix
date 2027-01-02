@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ChartNoAxesCombined, GitPullRequest } from "lucide-react";
-import { Alert, Button, CreateButton, EmptyState, ExpandableFilters, FormField, NativeSelect, PageHeader, Spinner, TablePagination, TableToolbar } from "@ui/xiak";
+import { ChartNoAxesCombined, GitPullRequest, X } from "lucide-react";
+import { Alert, Button, CreateButton, EmptyState, ExpandableFilters, FormField, NativeSelect, PageHeader, Spinner, Table, TablePagination, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
+import { GitLabLink } from "./GitLabLink";
 import { SupplyChainDialog } from "./SupplyChain";
 import { CheckMetricsDialog } from "./CheckMetrics";
 import { ChangeTimingDialog } from "./ChangeTiming";
@@ -16,7 +17,7 @@ import {
 import type { Directory } from "../repositories/provisioning";
 import { releaseSource, type ReleaseSource } from "../repositories/softwareReleases";
 import { type changePage, emptyFilters, projectChanges, type ChangeLocation, type Visit } from "./changeNavigation";
-import { moveSelection, Outcome, RunDetails, RunLog, runMarkers } from "./DeliveryWorkbench";
+import { moveSelection, Outcome, RunDetails, RunArchive, runMarkers } from "./DeliveryWorkbench";
 import styles from "./DeliveryWorkbench.module.css";
 
 type Props = {
@@ -24,10 +25,37 @@ type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; directory: Directory;
   location: ChangeLocation; visit: Visit; backLabel: string; onBack(): void; onExpired(): void; onRelated(row: ProjectChange): void;
   onCreateRelease?(source: ReleaseSource): void;
-  fromWork?: boolean;
+  subjectId?: string; salesClosed?: boolean; fromWork?: boolean; fromTask?: boolean;
 };
 type Client = ReturnType<typeof deliveryClient>;
-export default function ProjectChanges({ view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork }: Props) {
+const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
+
+export default function ProjectChanges(props: Props) {
+  const { location, directory, view, visit, routes, credential, subjectId, tenant, salesClosed, onExpired } = props;
+  const { selection } = location;
+  const task = selection?.task;
+  const fromRun = useMemo(() => selection?.task && ({ ...selection.task, runId: selection.runId,
+    pipelineId: selection.pipelineId }), [selection]);
+  const project = directory.projects.find(p => p.id === location.project);
+  const labels = useTranslations("PipelineConsole");
+  const workspace = useTranslations("ProjectWorkspace");
+  const restoreRef = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (task) restoreRef.current = selection.runId;
+  }, [task, selection]);
+  if (project && task && fromRun && !props.fromTask && (!view || ["quality", "pipeline-runs", "project-changes"].includes(view))) {
+    const { pipelineId, runId, stage } = selection;
+    return <Suspense fallback={<Spinner />}>
+      <DevelopmentTasks key={runId + task.id} project={project} routes={routes} tenant={tenant} credential={credential}
+        subjectId={subjectId} salesClosed={!!salesClosed} resumeTask={task.id} fromRun={fromRun}
+        backLabel={labels("returnTo", { page: workspace(`pages.${view ?? "project-changes"}`) })}
+        onExpired={onExpired} onBack={() => visit({ ...location, selection: { pipelineId, runId, stage } }, true)} />
+    </Suspense>;
+  }
+  return <ChangeList {...props} restoreRef={restoreRef} />;
+}
+
+function ChangeList({ restoreRef, view, routes, tenant, credential, directory, location, visit, backLabel, onBack, onExpired, onRelated, onCreateRelease, fromWork, fromTask }: Props & { restoreRef: { current?: string } }) {
   const t = useTranslations("ProjectChanges");
   const workspace = useTranslations("ProjectWorkspace");
   const title = view && view !== "project-changes" ? workspace(`pages.${view}`) : t("title");
@@ -35,16 +63,18 @@ export default function ProjectChanges({ view, routes, tenant, credential, direc
   const toolbar = useTableToolbarLabels();
   const locale = useLocale();
   const { project, cursors, selection, filters } = location;
-  const { q, pipelineId, status } = filters;
-  const focused = fromWork && !!q && !!pipelineId && (!selection || q === selection.runId && pipelineId === selection.pipelineId);
+  const { q, pipelineId, status, repositoryBindingId } = filters;
+  const taskLog = !!fromTask && view === "logs" && !!q && !!pipelineId &&
+    selection?.runId === q && selection.pipelineId === pipelineId;
+  const focused = taskLog || fromWork && !!q && !!pipelineId && (!selection || q === selection.runId && pipelineId === selection.pipelineId);
   const after = cursors.at(-1);
   const [revision, reload] = useState(0);
   const [metrics, setMetrics] = useState(false);
   const [cursorReset, setCursorReset] = useState(false);
   const client = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
   const request = useMemo(() => (signal: AbortSignal) =>
-    client.changes(project, { q, pipelineId, status }, after, signal),
-  [client, project, q, pipelineId, status, after]);
+    client.changes(project, { q, pipelineId, status, repositoryBindingId }, after, signal),
+  [client, project, q, pipelineId, status, repositoryBindingId, after]);
   const result = useProjectRead<ChangePage>(request, onExpired, ({ data, error }) => {
     if (error) setMetrics(false);
     if (error === "changed" && after) {
@@ -73,17 +103,32 @@ export default function ProjectChanges({ view, routes, tenant, credential, direc
   const rows = page?.items ?? [];
   const markers = runMarkers(rows, row => row.pipelineId + "/" + row.changeNumber);
   const selected = rows.find((row) => row.runId === selection?.runId && row.pipelineId === selection.pipelineId);
+  const original = selected?.replayOfRunId && rows.find(row => row.runId === selected.replayOfRunId && !row.replayOfRunId &&
+    row.repositoryBindingId === selected.repositoryBindingId && row.pipelineId === selected.pipelineId &&
+    row.inputDigest === selected.inputDigest && row.changeNumber === selected.changeNumber && row.headCommit === selected.headCommit);
   const search = useRef<HTMLInputElement | HTMLButtonElement>(null);
   const list = useRef<HTMLOListElement>(null);
   useLayoutEffect(() => {
     const container = list.current;
     const active = container?.querySelector('[aria-pressed="true"]');
     if (!container || !active) return;
-    const bounds = container.getBoundingClientRect();
-    const row = active.getBoundingClientRect();
-    if (row.height > bounds.height || row.top < bounds.top) container.scrollTop += row.top - bounds.top;
-    else if (row.bottom > bounds.bottom) container.scrollTop += row.bottom - bounds.bottom;
-  }, [selected]);
+    if (restoreRef.current && selected?.runId === restoreRef.current && active instanceof HTMLElement) {
+      restoreRef.current = undefined;
+      active.focus({ preventScroll: true });
+    }
+    const reveal = () => {
+      const bounds = container.getBoundingClientRect();
+      const row = active.getBoundingClientRect();
+      if (row.height > bounds.height || row.top < bounds.top) container.scrollTop += row.top - bounds.top;
+      else if (row.bottom > bounds.bottom) container.scrollTop += row.bottom - bounds.bottom;
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(container);
+    observer.observe(active);
+    return () => observer.disconnect();
+  }, [selected, restoreRef]);
   const change = (next: Partial<ChangeFilters>) => {
     setCursorReset(false);
     visit({ ...location, filters: { ...filters, ...next }, cursors: [], selection: selection ?? null });
@@ -100,9 +145,9 @@ export default function ProjectChanges({ view, routes, tenant, credential, direc
     .filter(p => p.projectId === project).map(p => ({ value: p.id, label: p.name === p.id ? p.id : p.name + " · " + p.id }))],
   [directory.pipelines, project, t]);
   const invalid = !validSearch(q);
-  const filtered = Boolean(q || pipelineId || status);
+  const filtered = Boolean(q || pipelineId || status || repositoryBindingId);
   return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={title} data-change-view={view}>
-    <PageHeader title={title} back={{ label: focused ? labels("backToWork") : backLabel, onClick: onBack }}
+    <PageHeader title={title} back={{ label: focused && !taskLog ? labels("backToWork") : backLabel, onClick: onBack }}
       context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</bdi>}
       search={focused ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
         labels: toolbar, focusRef: search, value: q, maxLength: 96, invalid, "aria-describedby": invalid ? "flow-search-error" : undefined,
@@ -116,16 +161,21 @@ export default function ProjectChanges({ view, routes, tenant, credential, direc
             options: [{ value: "", label: t("allChecks") }, ...states.map(state => ({ value: state, label: labels(state) }))] }
         ]} />}
       refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, refreshing: !result, disabled: invalid }}
-      actions={focused ? <Button variant="ghost" data-action="all-changes"
+      actions={taskLog ? undefined : focused ? <Button variant="ghost" data-action="all-changes"
         onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
         : <Button className={styles.metrics} variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
           title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>} />
     <div className={styles.board}>
       {!focused && <TableToolbar variant="plain" className={styles.queryBar}
-        controls={<NativeSelect name="project" aria-label={labels("project")} value={project} title={project}
+        controls={<><NativeSelect name="project" aria-label={labels("project")} value={project} title={project}
           onChange={event => visit(projectChanges(event.currentTarget.value), true)}>
           {directory.projects.map(p => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
-        </NativeSelect>} />}
+        </NativeSelect>
+        {repositoryBindingId && <Button variant="ghost" size="small" data-action="clear-repository"
+          className={styles.scope} title={t("clearRepository") + " · " + repositoryBindingId} aria-label={t("clearRepository") + " · " + repositoryBindingId}
+          onClick={() => visit({ ...location, filters: { ...filters, repositoryBindingId: undefined }, cursors: [], selection: undefined }, true)}>
+          <span>{t("scopeRepository")}</span><bdi>{repositoryBindingId}</bdi><X aria-hidden />
+        </Button>}</>} />}
       {cursorReset && <p role="status" className={styles.reason}>{t("resetPage")}</p>}
       {invalid ? <FormField.Feedback id="flow-search" error={t("invalidSearch")} /> :
         result?.error ? <Alert status="warning">{result.error === "changed" ? t("changed") : labels(result.error)}</Alert> :
@@ -135,7 +185,7 @@ export default function ProjectChanges({ view, routes, tenant, credential, direc
             change(emptyFilters); search.current?.focus();
           }}>{toolbar.resetQuery}</Button>}
           icon={<GitPullRequest />} description={filtered ? t("noMatches") : t("noRuns")} /> :
-        <div className={focused ? undefined : styles.split} data-work-evidence={focused && selected ? selected.runId : undefined}>
+        <div className={focused ? undefined : styles.split} data-work-evidence={focused && !taskLog && selected ? selected.runId : undefined}>
           {!focused && <div className={styles.selector}>
             <ol ref={list} className={styles.runs} aria-label={labels("changes")}
               onKeyDown={(event) => moveSelection(event, (index) => { if (rows[index]) select(rows[index], false); })}>
@@ -144,10 +194,10 @@ export default function ProjectChanges({ view, routes, tenant, credential, direc
                   aria-pressed={selected === row} tabIndex={selected === row || (!selected && !i) ? 0 : -1}
                   onClick={() => select(row, true)}>
                   <span><strong><GitPullRequest aria-hidden />MR #{row.changeNumber}</strong>
-                    <span className={styles.check}>{t("check")} <Outcome value={row.checkState} /></span></span>
-                  <span className={styles.binding}>{row.repositoryBindingId}
+                    <span className={styles.check}>{t(row.replayOfRunId ? "rerun" : "check")} <Outcome value={row.checkState} /></span></span>
+                  <span className={styles.binding}>{repositoryBindingId ? row.pipelineId : row.repositoryBindingId}
                     <code title={row.runId} data-workflow-run={row.runId}>{markers.get(row.runId) ?? "…" + row.runId.slice(-8)}</code></span>
-                  <span>{row.pipelineId}
+                  <span>{repositoryBindingId ? <code>{row.headCommit.slice(0, 8)}</code> : row.pipelineId}
                     <time dateTime={row.startedAt} title={new Date(row.startedAt).toLocaleString(locale)}>{new Date(row.startedAt).toLocaleString(locale,
                       { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></span>
                 </Button>
@@ -157,7 +207,8 @@ export default function ProjectChanges({ view, routes, tenant, credential, direc
               previous={after ? () => browse(cursors.slice(0, -1)) : undefined}
               next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
           </div>}
-          {selected ? <Evidence view={view} key={selected.runId} row={selected} marker={markers.get(selected.runId)} location={location} visit={visit}
+          {selected ? <Evidence view={view} fromTask={taskLog} key={selected.runId} row={selected} marker={markers.get(selected.runId)} location={location} visit={visit}
+            openOriginal={original ? () => select(original, true) : undefined}
             listed={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId)} onCreateRelease={onCreateRelease}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
@@ -169,9 +220,9 @@ export default function ProjectChanges({ view, routes, tenant, credential, direc
   </section>;
 }
 
-function Evidence({ view, row, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
-  Pick<Props, "view" | "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
-  { row: ProjectChange; marker?: string; client: Client; listed: boolean }) {
+function Evidence({ view, fromTask, openOriginal, row, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
+  Pick<Props, "view" | "fromTask" | "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
+  { row: ProjectChange; marker?: string; openOriginal?(): void; client: Client; listed: boolean }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const desk = useTranslations("ProjectWorkspace");
@@ -197,19 +248,35 @@ function Evidence({ view, row, marker, location, visit, client, onExpired, onRel
   </Alert>;
   const asset = result.data.delivery?.artifact;
   const source = asset && releaseSource(asset);
-  const { flow } = result.data;
-  if (view === "logs") return <section className={styles.reason} data-log-run={flow.runId}>
-    <p><bdi>{row.pipelineId}</bdi> · !{row.changeNumber} · <bdi>{flow.runId}</bdi></p>
-    <RunLog key={flow.runId} flow={flow} readLog={client.log} onExpired={onExpired} />
-  </section>;
+  const { flow, gitLab, task } = result.data;
+  const mr = <GitLabLink site={gitLab} binding={row.repositoryBindingId} target={{ kind: "mr", iid: flow.changeNumber }}>!{flow.changeNumber}</GitLabLink>;
+  const commit = gitLab && <GitLabLink site={gitLab} binding={row.repositoryBindingId} target={{ kind: "commit", sha: flow.headCommit }}>
+    <code>{flow.headCommit.slice(0, 8)}</code>
+  </GitLabLink>;
+  const timingAction = <Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
+    onClick={() => setOpen("timing")}>{timing("title")}</Button>;
+  const timingDialog = open === "timing" && <ChangeTimingDialog routes={routes} credential={credential} evidence={result.data}
+    onExpired={onExpired} close={() => setOpen(undefined)} invalidate={error => {
+      setOpen(undefined); setTimingError(error);
+    }} />;
+  if (view === "logs") return <RunArchive evidence={result.data} fromTask={fromTask}
+    readLog={client.log} onExpired={onExpired} timingAction={timingAction}>{timingDialog}</RunArchive>;
   const supply = view === "artifacts" || view === "security";
-  return <>
-    {view === "pipeline-runs" && !invalid && <p data-pipeline-run={flow.runId} className={styles.reason}>
-      <bdi>{row.pipelineId}</bdi> · !{row.changeNumber} · <bdi>{flow.runId}</bdi>
-    </p>}
+  return <div className={styles.runContent}>
+    {!invalid && !supply && (view === "pipeline-runs" || gitLab || task || openOriginal) &&
+      <div className={styles.sourceRow} data-pipeline-run={view === "pipeline-runs" ? flow.runId : undefined}>
+        {view === "pipeline-runs" ? <span><bdi>{row.pipelineId}</bdi> · {mr} · <bdi>{flow.runId}</bdi> {commit}</span> :
+          gitLab && <span><bdi>{gitLab.repositoryPath}</bdi> · {mr} · {commit}</span>}
+        {openOriginal && <Table.PrimaryAction data-action="original-check" onClick={openOriginal}>{changes("original")}</Table.PrimaryAction>}
+        {task && <span className={styles.linkedTask}><span>{changes("runTask")}</span><Table.PrimaryAction data-action="open-run-task"
+          onClick={() => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: flow.runId, stage: selection?.stage,
+            task: { id: task.id, nodeId: task.nodeId, instanceId: task.instanceId, inputDigest: row.inputDigest } } }, true)}>
+          {task.title}
+        </Table.PrimaryAction></span>}
+      </div>}
     {invalid ? <Alert status="warning">{chain(invalid)}</Alert> : supply ?
       <section data-artifact-run={flow.runId}>
-        <p><bdi>{row.pipelineId}</bdi> · !{row.changeNumber} · <bdi>{flow.runId}</bdi></p>
+        <p><bdi>{row.pipelineId}</bdi> · {mr} · <bdi>{flow.runId}</bdi> {commit}</p>
         {asset ? <>
           <p><strong>{asset.input.destination.repository}</strong></p>
           <p className={styles.reason}><code>{asset.manifestDigest}</code></p>
@@ -222,8 +289,7 @@ function Evidence({ view, row, marker, location, visit, client, onExpired, onRel
       </section> : <RunDetails marker={marker} pending={false} readLog={client.log} onExpired={onExpired}
         review={{ evidence: result.data, stage: selection?.stage ?? (view === "quality" ? "CHECK" : undefined), related: () => onRelated(row),
           changeActions: <>
-            <Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
-              onClick={() => setOpen("timing")}>{timing("title")}</Button>
+            {timingAction}
             {asset && <Button data-action="supply-chain" size="small" variant="secondary" aria-haspopup="dialog"
               onClick={() => setOpen("supply")}>{chain("title")}</Button>}
             {source && listed && onCreateRelease && <CreateButton data-action="create-release" variant="secondary"
@@ -233,9 +299,6 @@ function Evidence({ view, row, marker, location, visit, client, onExpired, onRel
           openPipeline: listed ? () => visit({ ...location, mode: "pipeline" }, true) : undefined }} />}
     {open === "supply" && <SupplyChainDialog routes={routes} credential={credential} evidence={result.data}
       onExpired={onExpired} close={() => setOpen(undefined)} invalidate={invalidate} />}
-    {open === "timing" && <ChangeTimingDialog routes={routes} credential={credential} evidence={result.data}
-      onExpired={onExpired} close={() => setOpen(undefined)} invalidate={error => {
-        setOpen(undefined); setTimingError(error);
-      }} />}
-  </>;
+    {timingDialog}
+  </div>;
 }

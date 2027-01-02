@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
@@ -9,7 +9,8 @@ import {
 import { Alert, Badge, Button, Dialog, EmptyState, ExpandableFilters, FormActions, Spinner, Table, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import type { ChangeEvidence, ChangeFlow, deliveryClient, Timeline } from "../repositories/delivery";
+import type { ChangeEvidence, ChangeFlow, CheckIssue, deliveryClient, Timeline } from "../repositories/delivery";
+import { GitLabLink } from "./GitLabLink";
 import type { ChangeSelection } from "./changeNavigation";
 import styles from "./DeliveryWorkbench.module.css";
 
@@ -37,6 +38,16 @@ function statusOf(flow: ChangeFlow, item?: Delivery) {
       return flow.reason;
     default: return item?.phase ?? flow.checkState;
   }
+}
+
+export function CheckIssueNotice({ issue }: { issue: CheckIssue }) {
+  const t = useTranslations("CheckIssue");
+  const timing = useTranslations("ChangeTiming");
+  const code = issue.mergeConflict ? "MERGE_CONFLICT" : issue.reason;
+  return <div className={styles.issue} data-check-issue={code} data-check-stage={issue.stage}>
+    <span>{timing(`stage.${issue.stage}`)} · <b>{t(`title.${code}`)}</b></span>
+    <span>{t(`action.${code}`)}</span>
+  </div>;
 }
 
 export function Outcome({ value }: { value: ReturnType<typeof statusOf> }) {
@@ -324,7 +335,7 @@ export function RunDetails(props: DetailProps) {
         {review.changeActions}
       </div>}
     </div>
-    {flow.reason && <p className={styles.reason} role="status"
+    {review?.evidence.issue ? <CheckIssueNotice issue={review.evidence.issue} /> : flow.reason && <p className={styles.reason} role="status"
       data-publication-authorization={flow.reason === "PUBLICATION_AUTHORIZATION_REQUIRED" ? "required" : undefined}>
       {t(`reasons.${flow.reason}`)}
     </p>}
@@ -400,14 +411,41 @@ function Rollback({ handoff, target, online, confirm }: {
 }
 
 // Log reads have their own permission and lifetime. Unmount on run or identity change.
-export function RunLog({ flow, readLog, onExpired }: Pick<Props, "readLog" | "onExpired"> & { flow: ChangeFlow }) {
+export function RunArchive({ evidence, fromTask, readLog, onExpired, timingAction, children }: Pick<Props, "readLog" | "onExpired"> & {
+  evidence: ChangeEvidence; fromTask?: boolean; timingAction: ReactNode; children: ReactNode;
+}) {
+  const { flow, gitLab } = evidence;
+  return <section className={styles.reason} data-log-run={flow.runId}>
+    <div className={styles.logSummary}>
+      <Outcome value={flow.checkState} /><GitLabLink site={gitLab} binding={evidence.repositoryBindingId} target={{ kind: "mr", iid: flow.changeNumber }}>!{flow.changeNumber}</GitLabLink>
+      {gitLab && <GitLabLink site={gitLab} binding={evidence.repositoryBindingId} target={{ kind: "commit", sha: flow.headCommit }}>
+        <code>{flow.headCommit.slice(0, 8)}</code></GitLabLink>}
+      {!fromTask && <bdi>{evidence.pipelineId}</bdi>}
+      <Table.Identifier value={flow.runId} />
+      {timingAction}
+    </div>
+    {evidence.issue && <CheckIssueNotice issue={evidence.issue} />}
+    <RunLog key={flow.runId + (fromTask ? "/task" : "")} initialOpen={fromTask} flow={flow} readLog={readLog} onExpired={onExpired} />
+    {children}
+  </section>;
+}
+
+export function RunLog({ flow, readLog, onExpired, initialOpen }: Pick<Props, "readLog" | "onExpired"> & {
+  flow: ChangeFlow; initialOpen?: boolean;
+}) {
   const t = useTranslations("PipelineConsole");
   const [page, setPage] = useState<Awaited<ReturnType<typeof readLog.page>>>();
   const [following, follow] = useState(false);
   const [error, setError] = useState<"denied" | "logUnavailable">();
   const [loading, setLoading] = useState(false);
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  // The explicit task action requests the archive for this exact run. A
+  // regular change selection still waits for the reader to ask for logs.
+  const openArchive = useEffectEvent(() => { void read(0); });
+  useEffect(() => {
+    const timer = initialOpen ? window.setTimeout(() => openArchive(), 0) : undefined;
+    return () => { window.clearTimeout(timer); active.current?.abort(); };
+  }, [initialOpen]);
   async function read(cursor: number) {
     const controller = new AbortController();
     active.current = controller;

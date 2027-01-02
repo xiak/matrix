@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { CalendarRange } from "lucide-react";
 import { Alert, Badge, Button, ContentPage, PageHeader, Spinner, Table } from "@ui/xiak";
 import type { DeliveryRoutes } from "../repositories/delivery";
-import type { ResourceChoice } from "../repositories/provisioning";
+import type { ProjectAction, ResourceChoice } from "../repositories/provisioning";
 import { requirementsClient, type ReleaseProgress } from "../repositories/requirements";
 import { DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
@@ -15,6 +15,7 @@ const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
 const ProjectRequirements = lazy(() => import("./ProjectRequirements"));
 
 type Props = {
+  grants?: ReadonlySet<ProjectAction>; onRefreshGrants?(): void;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; pipelines?: ResourceChoice[];
   subjectId?: string; salesClosed: boolean; backLabel?: string; onBack(): void; onExpired(): void;
 };

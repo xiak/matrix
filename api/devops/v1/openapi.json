@@ -1049,6 +1049,52 @@
         ],
         "type": "object"
       },
+      "CheckIssue": {
+        "additionalProperties": false,
+        "if": {
+          "required": [
+            "mergeConflict"
+          ]
+        },
+        "properties": {
+          "mergeConflict": {
+            "const": true
+          },
+          "reason": {
+            "enum": [
+              "SOURCE_UNAVAILABLE",
+              "COMMIT_MISMATCH",
+              "EXECUTOR_UNAVAILABLE",
+              "VERIFICATION_FAILED",
+              "DEADLINE_EXCEEDED",
+              "REPORT_UNAVAILABLE",
+              "REPORT_CONFLICT",
+              "CANCELLED",
+              "EXTERNAL_EFFECT_UNCERTAIN",
+              "RECONCILIATION_EXHAUSTED"
+            ],
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/PipelineRunStage"
+          }
+        },
+        "required": [
+          "reason",
+          "stage"
+        ],
+        "then": {
+          "properties": {
+            "reason": {
+              "const": "SOURCE_UNAVAILABLE"
+            },
+            "stage": {
+              "const": "FETCH"
+            }
+          }
+        },
+        "type": "object"
+      },
       "CheckMetrics": {
         "additionalProperties": false,
         "oneOf": [
@@ -5007,6 +5053,39 @@
           "projectId",
           "scope",
           "sourceConnectionId"
+        ],
+        "type": "object"
+      },
+      "GitLabWeb": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingDigest": {
+            "type": "string"
+          },
+          "intranetHTTP": {
+            "type": "boolean"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "repositoryPath": {
+            "maxLength": 257,
+            "minLength": 3,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?)+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingDigest",
+          "origin",
+          "repositoryBindingId",
+          "repositoryPath"
         ],
         "type": "object"
       },
@@ -9355,9 +9434,15 @@
           "flow": {
             "$ref": "#/components/schemas/DeliveryFlow"
           },
+          "gitLab": {
+            "$ref": "#/components/schemas/GitLabWeb"
+          },
           "inputDigest": {
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
+          },
+          "issue": {
+            "$ref": "#/components/schemas/CheckIssue"
           },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
@@ -11429,6 +11514,16 @@
       "RepositoryBindingPage": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/RepositoryDirectoryAccess"
+          },
+          "gitLab": {
+            "items": {
+              "$ref": "#/components/schemas/GitLabWeb"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/RepositoryBinding"
@@ -11632,6 +11727,32 @@
           "scope",
           "sourceConnectionId",
           "sourceConnectionVersion"
+        ],
+        "type": "object"
+      },
+      "RepositoryDirectoryAccess": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "description": "At least one visible source supports repository URL entry. Requires discovery access.",
+            "type": "boolean"
+          },
+          "discover": {
+            "type": "boolean"
+          },
+          "recheck": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceID"
+            },
+            "maxItems": 24,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "address",
+          "discover",
+          "recheck"
         ],
         "type": "object"
       },
@@ -16255,6 +16376,31 @@
           "health",
           "observedAt",
           "reason"
+        ],
+        "type": "object"
+      },
+      "SourceCreationAccess": {
+        "additionalProperties": false,
+        "properties": {
+          "canCreate": {
+            "const": true,
+            "type": "boolean"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "canCreate",
+          "projectId",
+          "scope",
+          "sourceConnectionId"
         ],
         "type": "object"
       },
@@ -24202,6 +24348,72 @@
           }
         },
         "summary": "List connections authorized for repository discovery without contacting the remote or requiring an executor"
+      }
+    },
+    "/v1/projects/{projectId}/source-connections/{sourceConnectionId}/creation-access": {
+      "get": {
+        "operationId": "checkSourceCreationAccess",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceCreationAccess"
+                }
+              }
+            },
+            "description": "IAM permits creating this source ID. The ID may be occupied. Creation checks permission again."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Check creation access without reading a connection or contacting the provider"
       }
     },
     "/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account": {

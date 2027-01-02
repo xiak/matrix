@@ -2,20 +2,20 @@
 
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, ChevronRight, FileText, GitMerge, GitPullRequest, Pencil } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, GitPullRequest, Pencil } from "lucide-react";
 import {
-  Alert, Badge, Button, ContentPage, CreateButton, Dialog, EmptyState, FormActions, FormField, Input, PageHeader, Spinner, Table, Typography, UserReference,
+  Alert, Badge, Button, ContentPage, CreateButton, Dialog, EmptyState, FormActions, FormField, Input, PageHeader, Spinner, Table,
   type CursorPosition
 } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
-import { decisions, validText, type Decision, type RequirementState } from "../domain/requirement";
+import { decisions, validText, type Decision } from "../domain/requirement";
 import { deliveryClient, type DeliveryRoutes, type ChangeReference } from "../repositories/delivery";
-import type { ResourceChoice } from "../repositories/provisioning";
+import { projectActions, type ProjectAction, type ResourceChoice } from "../repositories/provisioning";
 import {
   requirementsClient, type Requirement, type RequirementCommand, type RequirementPage, type RequirementDelivery
 } from "../repositories/requirements";
 import { DirectoryFooter, DirectoryTable, UtcTimestamp, useDirectoryPagination } from "./DirectoryTable";
-import { RunDetails } from "./DeliveryWorkbench";
+import { ChangeDetails, Details, State } from "./RequirementDetails";
 import { IntegrationReviewDialog } from "./IntegrationReviewDialog";
 import { ReleaseDutyDialog } from "./ReleaseDutyDialog";
 import { ReleaseIntegrationDialog } from "./ReleaseIntegrationDialog";
@@ -32,6 +32,7 @@ const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
 
 type Props = {
   calendar?: boolean; jiraAccess?: boolean;
+  grants?: ReadonlySet<ProjectAction>; onRefreshGrants?(): void;
   entry?: Selection & { release: string };
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; linked?: ChangeReference;
   subjectId?: string; salesClosed: boolean; backLabel?: string; onBack(): void; onExpired(): void;
@@ -39,15 +40,15 @@ type Props = {
 type Selection = { id: string; version?: number; latest: number };
 type Client = ReturnType<typeof requirementsClient>;
 type Source = {
+  grants?: ReadonlySet<ProjectAction>; onRefreshGrants?(): void;
   delivery: ReturnType<typeof deliveryClient>; project: string; onExpired(): void; onDenied(): void;
   routes: DeliveryRoutes; tenant: string; credential: string;
 };
 
-function State({ value }: { value: RequirementState }) {
-  const t = useTranslations("Requirements");
-  const tone = value === "ACCEPTED" ? "success" : value === "REVIEWED" ? "info" :
-    value === "DEFECT" ? "danger" : value === "RETURNED" ? "warning" : "neutral";
-  return <Badge status={tone}>{t(value)}</Badge>;
+function mayChange(source: Source, action: RequirementCommand["action"]) {
+  const permission = action === "SAVE" || action === "DEFER" ? projectActions.RequirementEdit :
+    action === "APPROVE" || action === "RETURN" ? projectActions.RequirementReview : projectActions.RequirementAccept;
+  return !!source.grants?.has(permission);
 }
 
 export function TaskGateSummary({ gate, accepted, missingChanges, alongsideDelivery }: {
@@ -79,7 +80,7 @@ export function TaskGateSummary({ gate, accepted, missingChanges, alongsideDeliv
   </section>;
 }
 
-export default function ProjectRequirements({ entry, calendar, jiraAccess, routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
+export default function ProjectRequirements({ entry, grants, onRefreshGrants, calendar, jiraAccess, routes, tenant, credential, project, subjectId, salesClosed, linked, backLabel, onBack, onExpired }: Props) {
   const t = useTranslations("Requirements");
   const [selection, open] = useState<Selection | "new" | undefined>(entry);
   const [jira, showJira] = useState(false);
@@ -92,7 +93,8 @@ export default function ProjectRequirements({ entry, calendar, jiraAccess, route
   const client = useMemo(() => requirementsClient(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
   const delivery = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
   const onDenied = useCallback(() => { deny(true); open(undefined); browse([]); remember(undefined); update({}); }, []);
-  const source = { delivery, project: project.id, onExpired, onDenied, routes, credential, tenant };
+  const source = { delivery, project: project.id, onExpired, onDenied, routes, credential, tenant, grants, onRefreshGrants };
+  const manageTeam = mayChange(source, "SAVE") && !!grants?.has(projectActions.ReleaseActivate);
   const after = pages.at(-1);
   const read = useMemo(() => selection || denied || entry || jiraAccess ? undefined :
     (signal: AbortSignal) => client.list(after, linked, signal, view.release), [selection, denied, entry, jiraAccess, client, after, linked, view.release]);
@@ -105,7 +107,7 @@ export default function ProjectRequirements({ entry, calendar, jiraAccess, route
 
   if (jiraAccess) return <section ref={header} tabIndex={-1} className={styles.workspace} data-jira-project={project.id}>
     <PageHeader title={t("jira.title")} context={project.name} back={{ label: backLabel ?? t("back"), onClick: onBack }} />
-    <JiraAccess embedded key={project.id} client={client} salesClosed={salesClosed} subject={subjectId}
+    <JiraAccess embedded manageTeam={manageTeam} key={project.id} client={client} salesClosed={salesClosed} subject={subjectId}
       expired={onExpired} close={onBack} />
   </section>;
 
@@ -114,12 +116,12 @@ export default function ProjectRequirements({ entry, calendar, jiraAccess, route
     {!selection && <PageHeader title={t("title")} context={project.name}
       back={{ label: linked ? t("backChanges") : backLabel ?? t("back"), onClick: onBack }}
       refresh={entry ? undefined : { action: "refresh-requirements", label: t("refresh"), refreshing: !!read && !result,
-        onClick: () => { deny(false); reload(revision + 1); } }}
+        onClick: () => { deny(false); onRefreshGrants?.(); reload(revision + 1); } }}
       actions={!entry && !denied && !linked && <>
         <Button variant="secondary" data-action="jira-access" aria-haspopup="dialog" onClick={() => showJira(true)}>{t("jira.title")}</Button>
-        {!salesClosed && <CreateButton data-action="new-requirement" label={t("new")} onClick={() => open("new")} />}
+        {!salesClosed && mayChange(source, "SAVE") && <CreateButton data-action="new-requirement" label={t("new")} onClick={() => open("new")} />}
       </>} />}
-    {jira && !selection && !denied && <JiraAccess key={project.id} client={client} salesClosed={salesClosed} subject={subjectId}
+    {jira && !selection && !denied && <JiraAccess manageTeam={manageTeam} key={project.id} client={client} salesClosed={salesClosed} subject={subjectId}
       expired={onExpired} close={() => showJira(false)} />}
     {denied ? <Alert status="warning">{t("denied")}</Alert> :
       !selection ? <Directory salesClosed={salesClosed} subjectId={subjectId} client={client} source={source} linked={linked} result={result} pages={pages}
@@ -173,7 +175,7 @@ function Directory({ client, source, linked, result, pages, browse, initial, rem
     {duty && !linked && view.release && <ReleaseDutyDialog client={client} release={view.release}
       subjectId={subjectId} salesClosed={salesClosed} onExpired={source.onExpired} onDenied={source.onDenied}
       onClose={() => showDuty(false)} />}
-    {inspecting && !linked && view.release && <ReleaseIntegrationDialog subjectId={subjectId} client={client} release={view.release} salesClosed={salesClosed}
+    {inspecting && !linked && view.release && <ReleaseIntegrationDialog canTest={!!source.grants?.has(projectActions.IntegrationTest)} subjectId={subjectId} client={client} release={view.release} salesClosed={salesClosed}
       workflow={report => <WorkflowTrace key={report.digest} {...source} members={report.items} />}
       onExpired={source.onExpired} onDenied={source.onDenied} onClose={() => inspect(false)}
       openMember={({ id, version }) => open({ id, version, latest: version })} />}
@@ -258,7 +260,8 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
   const [editing, edit] = useState(selection === "new");
   const [evidence, inspect] = useState<ChangeReference>();
   const [reviewing, review] = useState(false);
-  const [decision, decide] = useState<Decision>();
+  const [confirmation, decide] = useState<{ action: Decision; grants: Source["grants"] }>();
+  const decision = confirmation?.grants === source.grants ? confirmation?.action : undefined;
   const [busy, pending] = useState(false);
   const [problem, fail] = useState<"changed" | "createConflict" | "jiraConflict" | "unknown" | "invalid">();
   const draftId = useRef<string>(undefined);
@@ -269,7 +272,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
   useEffect(() => { header.current?.focus(); }, [editing, evidence, receipt, problem]);
 
   async function submit(command: RequirementCommand) {
-    if (salesClosed || history || request.current || problem === "changed" ||
+    if (salesClosed || history || !mayChange(source, command.action) || request.current || problem === "changed" ||
         command.expectedVersion !== (item?.version ?? 0) || (!item && selection !== "new")) return;
     if (command.action === "SAVE") {
       if (!editing || item?.state === "ACCEPTED") return;
@@ -317,13 +320,16 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
 
   function refresh() {
     if (busy) return;
+    source.onRefreshGrants?.();
     if (item && (selection === "new" || history)) return open({ id: item.id, latest: item.version });
     fail(undefined);
     setReceipt(undefined);
     edit(false);
     reload(revision + 1);
   }
-  const editable = editing && !salesClosed && !history;
+  const canEdit = !salesClosed && !history && mayChange(source, "SAVE");
+  const editable = editing && canEdit;
+  const permitted = item && !history && !salesClosed ? decisions[item.state].filter(action => mayChange(source, action)) : [];
   const latest = history ? selection.latest : item?.version;
   if (item && tasks) return <Suspense fallback={<Spinner />}>
     <DevelopmentTasks project={project} credential={source.credential} tenant={source.tenant} routes={source.routes}
@@ -356,7 +362,7 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
         </>}
         {history && <Button size="small" variant="ghost" data-action="refresh-requirement" disabled={busy || !result}
           onClick={refresh}>{t("latest")}</Button>}
-        {item && !history && !salesClosed && !editing && !problem && item.state !== "ACCEPTED" &&
+        {item && canEdit && !editing && !problem && item.state !== "ACCEPTED" &&
           <Button data-action="edit-requirement" variant="secondary" size="small" disabled={busy}
             aria-label={t("edit")} title={t("edit")} onClick={() => edit(true)}>
             <Pencil aria-hidden /><span className={styles.editLabel}>{t("edit")}</span></Button>}
@@ -384,78 +390,25 @@ function RecordPage({ client, source, selection, salesClosed, subjectId, open, p
           <WorkflowTrace key={item.version} {...source} members={item.changes} />}
         <Details item={item} busy={busy} inspect={inspect}
           check={!history && !problem && item.changes.length ? () => review(true) : undefined} />
-        {reviewing && <IntegrationReviewDialog client={client} item={item} onExpired={source.onExpired}
+        {reviewing && <IntegrationReviewDialog grants={source.grants} client={client} item={item} onExpired={source.onExpired}
           subjectId={subjectId} salesClosed={salesClosed}
           run={(row, ordinal) => <PipelineEvidence key={row.runId} {...source} observation={row} name={row.pipelineId}
             verification={!history && item.state === "REVIEWED" ? original =>
               <WorkflowVerification {...source} original={original} item={item} row={row} ordinal={ordinal}
-                readOnly={salesClosed || !subjectId} /> : undefined} />}
+                readOnly={salesClosed || !subjectId || !source.grants?.has(projectActions.IntegrationTest)} /> : undefined} />}
           onDenied={source.onDenied} onClose={(stale) => { review(false); if (stale) fail("changed"); }}
           onReload={() => { review(false); refresh(); }} />}
-        {!history && !salesClosed && <FormActions layout="inline"
-          hint={subjectId === item.owner && decisions[item.state].length ? t("separation") : t(`hint.${item.state}`)}>
-          {[...decisions[item.state]].reverse().map((action) => <Button key={action} data-action={action} aria-haspopup="dialog"
+        {permitted.length > 0 && <FormActions layout="inline"
+          hint={subjectId === item.owner && permitted.some(action => action !== "DEFER") ? t("separation") : t(`hint.${item.state}`)}>
+          {[...permitted].reverse().map((action) => <Button key={action} data-action={action} aria-haspopup="dialog"
             variant={action === "APPROVE" || action === "ACCEPT" ? "primary" : "secondary"}
             disabled={busy || problem === "changed" || (action !== "DEFER" && subjectId === item.owner) ||
-              (action === "ACCEPT" && (!canAccept || !!problem))} onClick={() => decide(action)}>{t(action)}</Button>)}
+              (action === "ACCEPT" && (!canAccept || !!problem))} onClick={() => decide({ action, grants: source.grants })}>{t(action)}</Button>)}
         </FormActions>}
-        {decision && !salesClosed && !history && <DecisionPrompt action={decision} item={item} close={() => decide(undefined)}
+        {decision && permitted.includes(decision) && <DecisionPrompt action={decision} item={item} close={() => decide(undefined)}
           onConfirm={(reason) => void submit({ action: decision, expectedVersion: item.version, reason })} />}
       </>}
   </article>;
-}
-
-function Details({ item, busy, inspect, check }: {
-  item: Requirement; busy: boolean; inspect(ref: ChangeReference): void; check?(): void;
-}) {
-  const t = useTranslations("Requirements");
-  return <div className={styles.split}>
-    <section className={styles.content}>
-      <Typography.Title level={2} as="h3">{item.title}</Typography.Title>
-      {item.jira && <div className={styles.row} data-jira-source={item.jira.key}>
-        <strong>{t("jira.source")} · {item.jira.key}</strong><Badge status="info">{item.jira.status}</Badge>
-        <span>{item.jira.updatedAt}</span></div>}
-      <section><h4>{t("design")}</h4><p>{item.design}</p></section>
-      <section><h4>{t("criteria")}</h4><p>{item.criteria}</p></section>
-      <section>
-        <div className={styles.header}>
-          <h4>{t("changes")} · {item.changes.length}</h4>
-          {check && <Button variant="secondary" size="small" data-action="integration-review" aria-haspopup="dialog"
-            disabled={busy} onClick={check}><GitMerge aria-hidden />{t("integration.title")}</Button>}
-        </div>
-        {!item.changes.length && <p>{t("noChanges")}</p>}
-        {item.changes.map((ref) => <div key={ref.runId} className={styles.reference}
-          data-run-id={ref.runId} data-pipeline-id={ref.pipelineId}>
-          <GitPullRequest aria-hidden />
-          <div><strong>{ref.pipelineId}</strong>
-            <details><summary>{t("trace")} · …{ref.runId.slice(-10)}</summary>
-              <code>{ref.runId}</code><code>{ref.inputDigest}</code></details>
-          </div>
-          <Button variant="secondary" size="small" data-action="change-evidence" disabled={busy}
-            onClick={() => inspect(ref)}>{t("evidence")}</Button>
-        </div>)}
-      </section>
-    </section>
-    <aside className={styles.meta}>
-      <h4>{t("plan")}</h4>
-      <dl>
-        <div><dt>{t("release")}</dt><dd>{item.release}</dd></div>
-        <div><dt>{t("planDate")}</dt><dd><UtcTimestamp precision="minute" value={item.plannedAt} /></dd></div>
-        <div><dt>{t("risk")}</dt><dd><Badge status={item.risk === "HIGH" ? "danger" : item.risk === "MEDIUM" ? "warning" : "neutral"}>
-          {t(item.risk)}</Badge></dd></div>
-        <div><dt>{t("owner")}</dt><dd><UserReference label={t("owner")} userId={item.owner}
-          username={item.actors?.find((person) => person.id === item.owner)?.username} /></dd></div>
-      </dl>
-      <h4>{t("revision")}</h4>
-      <dl>
-        <div><dt>{t("operation")}</dt><dd>{t(item.action)}</dd></div>
-        <div><dt>{t("actor")}</dt><dd><UserReference label={t("actor")} userId={item.actor}
-          username={item.actors?.find((person) => person.id === item.actor)?.username} /></dd></div>
-        <div><dt>{t("updatedAt")}</dt><dd><UtcTimestamp precision="minute" value={item.updatedAt} /></dd></div>
-      </dl>
-      {item.reason && <p>{item.reason}</p>}
-    </aside>
-  </div>;
 }
 
 function DecisionPrompt({ action, item, close, onConfirm }: {
@@ -479,21 +432,4 @@ function DecisionPrompt({ action, item, close, onConfirm }: {
       </FormField>
     </div>
   </Dialog>;
-}
-
-function ChangeDetails({ source, reference, onBack }: { source: Source; reference: ChangeReference; onBack(): void }) {
-  const t = useTranslations("Requirements");
-  const back = useRef<HTMLButtonElement>(null);
-  useEffect(() => { back.current?.focus(); }, []);
-  const { delivery, project } = source;
-  const request = useMemo(() => (signal: AbortSignal) => delivery.change(project, reference, signal), [delivery, project, reference]);
-  const result = useProjectRead(request, source.onExpired, ({ error }) => {
-    if (error === "denied") source.onDenied();
-  });
-  return <>
-    <PageHeader title={reference.pipelineId} back={{ ref: back, action: "back-evidence", label: t("returnDetails"), onClick: onBack }} />
-    {!result ? <Spinner /> : result.data ?
-      <RunDetails pending={false} readLog={delivery.log} onExpired={source.onExpired} review={{ evidence: result.data }} /> :
-      <Alert status="warning">{t(result.error)}</Alert>}
-  </>;
 }

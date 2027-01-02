@@ -12,6 +12,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
 
 func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
@@ -32,12 +33,12 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for name, values := range q {
-		if len(values) != 1 || values[0] == "" || (name != "pipelineId" && name != "q" && name != "status" && name != "after") {
+		if len(values) != 1 || values[0] == "" || (name != "pipelineId" && name != "repositoryBindingId" && name != "q" && name != "status" && name != "after") {
 			invalid()
 			return
 		}
 	}
-	filter := mainline.ChangeFilter{Pipeline: devops.ResourceID(q.Get("pipelineId")), Status: devops.PipelineRunState(q.Get("status")), Query: q.Get("q"), After: q.Get("after")}
+	filter := mainline.ChangeFilter{Binding: devops.ResourceID(q.Get("repositoryBindingId")), Pipeline: devops.ResourceID(q.Get("pipelineId")), Status: devops.PipelineRunState(q.Get("status")), Query: q.Get("q"), After: q.Get("after")}
 	if !filter.Valid() || (run != "" && (devops.ValidatePipelineRunID("runId", run) != nil || len(q) != 1 || filter.Pipeline == "")) {
 		invalid()
 		return
@@ -75,7 +76,22 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		detail, e := v.config.Mainline.Change(r.Context(), project, filter.Pipeline, run, a, pipeline, current)
-		writeDelivery(w, r, detail, e)
+		if e != nil {
+			writeDelivery(w, r, nil, e)
+			return
+		}
+		detail.GitLab = v.gitLabWeb(r, a, project, detail.BindingID, detail.BindingDigest)
+		response := struct {
+			mainline.ChangeDetail
+			Task *runadmission.RunTask `json:"task,omitempty"`
+		}{ChangeDetail: detail}
+		if detail.Flow.ReplayOf == "" && v.config.Development != nil {
+			response.Task = v.config.Development.TaskForRun(r.Context(), project, a, run, filter.Pipeline, detail.InputDigest,
+				func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+					return v.authorizeRelated(r, a, action, kind, target)
+				})
+		}
+		writeDelivery(w, r, response, nil)
 		return
 	}
 	collection, ok := v.authorizeResource(w, r, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
@@ -110,11 +126,17 @@ func (v *handler) personalWork(w http.ResponseWriter, r *http.Request) {
 		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
 		return
 	}
+	var tasks mainline.TaskInbox
+	if service := v.config.Development; service != nil {
+		tasks = func(viewer port.Authorization, check mainline.ProjectAuthorization) ([]domain.PersonalTask, error) {
+			return service.PersonalTasks(r.Context(), viewer, runadmission.TaskAuthorization(check))
+		}
+	}
 	page, err := v.config.Mainline.PersonalWork(r.Context(), a, devops.ResourceID(after), func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
 		return v.authorizeRelated(r, a, action, kind, id)
 	}, func() (port.Authorization, error) {
 		return v.authorizeRelatedResource(r, a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
-	})
+	}, tasks)
 	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
 		writeAuthorizationError(w, requestID(r), err)
 		return

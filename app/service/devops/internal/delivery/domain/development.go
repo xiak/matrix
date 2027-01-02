@@ -57,6 +57,18 @@ type DevelopmentCommand struct {
 	RequirementVersion uint64  `json:"requirementVersion,omitempty"`
 }
 
+const taskBranchPrefix = "feat/devops-candidates/"
+
+// A branch supplies a lookup hint only. The task, instance and invocation
+// must still agree before a task can be associated with a run.
+func CandidateTaskID(branch string) string {
+	id, ok := strings.CutPrefix(branch, taskBranchPrefix)
+	if !ok || !ValidDevelopmentID(id) {
+		return ""
+	}
+	return id
+}
+
 func ValidDevelopmentID(id string) bool { return developmentID.MatchString(id) }
 func (c DevelopmentCommand) Valid() bool {
 	if c.FixFor != "" || c.ReturnVersion != 0 || c.FailedCommit != "" {
@@ -118,7 +130,7 @@ func NewDevelopmentTask(r DevelopmentRoute, b devops.RepositoryBinding, source d
 	id := "task-" + ContentDigest(body)[7:39]
 	d := DevelopmentTask{DevelopmentRoute: r.Execution(), ID: id, Title: c.Title, Requirement: c.Requirement, RequirementVersion: reqVersion,
 		Binding: b.Metadata.ID, BindingDigest: b.ContentDigest, SourceDigest: SourceSpecDigest(source.Spec), Path: b.Spec.RepositoryPath, Target: b.Spec.TrustedDefaultBranch,
-		Branch: "feat/devops-candidates/" + id, State: TaskTodo, Version: 1, Updated: at}
+		Branch: taskBranchPrefix + id, State: TaskTodo, Version: 1, Updated: at}
 	if c.Assignee != "" && c.Assignee != r.Owner || !c.Valid() || c.Action != "CREATE" || !d.Valid() || c.RequirementVersion != reqVersion || !d.Matches(r, b, source) || devops.ValidateDigest("key", key) != nil {
 		return DevelopmentTask{}, ErrDevelopment
 	}
@@ -136,7 +148,7 @@ func (d DevelopmentTask) Valid() bool {
 	if !d.Repair.validFor(d) || d.CanTest || d.CanPlan || d.AssignedBy != "" && (d.AssignedBy == d.Owner || !validProjectText(d.AssignedBy, 128, false)) || !d.DevelopmentRoute.Valid() || !developmentID.MatchString(d.ID) || d.Updated.IsZero() || !validProjectText(d.Title, 120, false) ||
 		(d.Requirement != "" && (!ValidRequirementID(d.Requirement) || d.RequirementVersion == 0)) || d.Requirement == "" && d.RequirementVersion != 0 ||
 		devops.ValidateDigest("sourceDigest", d.SourceDigest) != nil || devops.ValidateID("binding", string(d.Binding)) != nil || devops.ValidateDigest("bindingDigest", d.BindingDigest) != nil ||
-		devops.ValidateRepositoryBindingSpec(d.Spec()) != nil || d.Branch != "feat/devops-candidates/"+d.ID || d.Branch == d.Target || devops.ValidateTrustedDefaultBranch(d.Target) != nil || devops.ValidateTrustedDefaultBranch(d.Branch) != nil {
+		devops.ValidateRepositoryBindingSpec(d.Spec()) != nil || d.Branch != taskBranchPrefix+d.ID || d.Branch == d.Target || devops.ValidateTrustedDefaultBranch(d.Target) != nil || devops.ValidateTrustedDefaultBranch(d.Branch) != nil {
 		return false
 	}
 	states := [...]string{"", TaskTodo, TaskBranchPending, TaskDeveloping, TaskMRPending, TaskInReview}

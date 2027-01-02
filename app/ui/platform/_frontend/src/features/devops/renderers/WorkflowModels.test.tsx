@@ -829,3 +829,33 @@ it("rejects another tenant, a catalog with a wrong permanent code, and changed a
   await expect(api.catalog(signal)).rejects.toMatchObject({ status: 409 });
   await expect(api.write({ action: "ACTIVATE", current: { ...latest, graph } }, "token", signal)).rejects.toMatchObject({ status: 409 });
 });
+
+it("undoes and redoes a gesture, respects field editing and clears redo when the graph diverges", async () => {
+  desktopCanvas();
+  const api = service();
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=release]"));
+  await waitFor(() => expect(field("n1-jira-direction")?.disabled).toBe(false));
+  const canvas = query("[data-model-editor]");
+  expect(action("undo-edit").disabled).toBe(true);
+  fireEvent.click(query("[data-step-for=n1-jira-direction][data-step=next]"));
+  expect(field("n1-jira-direction").value).toBe("PUSH");
+  expect(fireEvent.keyDown(field("n6-timeout-hours"), { key: "z", ctrlKey: true })).toBe(true);
+  expect(field("n1-jira-direction").value).toBe("PUSH");
+  fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
+  expect(field("n1-jira-direction").value).toBe("PULL");
+  fireEvent.keyDown(canvas, { key: "Z", metaKey: true, shiftKey: true });
+  expect(field("n1-jira-direction").value).toBe("PUSH");
+  click("undo-edit");
+  click("add-stage");
+  expect(action("redo-edit").disabled).toBe(true);
+  expect(query("[data-model-stage=s7]")).toBeTruthy();
+  click("undo-edit");
+  expect(query("[data-model-stage=s7]")).toBeNull();
+  expect(canvas.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true, shiftKey: true });
+  expect(query("[data-model-stage=s7]")).toBeTruthy();
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});

@@ -15,6 +15,39 @@ var (
 	ErrPipelineRunCancellationSet   = errors.New("PipelineRun cancellation is already requested")
 )
 
+// CheckIssue is the actionable, public part of an observed run. No executor
+// message, provider response or log payload is needed to explain a stop.
+type CheckIssue struct {
+	Stage         devopsv1.PipelineRunStage  `json:"stage"`
+	Reason        devopsv1.PipelineRunReason `json:"reason"`
+	MergeConflict bool                       `json:"mergeConflict,omitempty"`
+}
+
+// InspectCheck preserves the stage at which the run stopped. A failed
+// verification can settle at REPORT without the reporting operation failing.
+func InspectCheck(run devopsv1.PipelineRun) (*CheckIssue, error) {
+	status := run.Status
+	if devopsv1.ValidatePipelineRunStatus(status) != nil || run.MergeTrial != nil && !run.MergeTrial.ValidFor(status, run.Input.Change) {
+		return nil, ErrInvalidPipelineRunTransition
+	}
+	switch status.State {
+	case devopsv1.PipelineRunFailed:
+		previous := map[devopsv1.PipelineRunStage]devopsv1.PipelineRunState{
+			devopsv1.PipelineRunStageReceive: devopsv1.PipelineRunQueued,
+			devopsv1.PipelineRunStageFetch:   devopsv1.PipelineRunFetching,
+			devopsv1.PipelineRunStageVerify:  devopsv1.PipelineRunVerifying,
+			devopsv1.PipelineRunStageReport:  devopsv1.PipelineRunReporting,
+		}
+		if !failureReasonAllowed(previous[status.Stage], status.Reason) {
+			return nil, ErrInvalidPipelineRunTransition
+		}
+	case devopsv1.PipelineRunCancelled, devopsv1.PipelineRunReconciling, devopsv1.PipelineRunManualIntervention:
+	default:
+		return nil, nil
+	}
+	return &CheckIssue{Stage: status.Stage, Reason: status.Reason, MergeConflict: run.MergeTrial != nil && run.MergeTrial.Status == "CONFLICT"}, nil
+}
+
 // AdvancePipelineRun applies one durable, externally visible state change.
 // Lease changes and observation attempts are deliberately absent: they are
 // worker coordination, not public PipelineRun status.

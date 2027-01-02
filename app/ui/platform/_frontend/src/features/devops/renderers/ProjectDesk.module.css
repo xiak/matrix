@@ -42,3 +42,59 @@
 .scope { column-gap: var(--xiak-space-16); }
 .row + .scope { margin-block-start: var(--xiak-space-8); }
 .scope [data-granted="true"] { color: var(--xiak-color-text-strong); }
+
+.work, .requirements {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--xiak-space-8);
+}
+.work { container-type: inline-size; }
+.work .counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--xiak-space-8) var(--xiak-space-24);
+  padding-block: var(--xiak-space-8);
+}
+.counts > div, .review {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xiak-space-8);
+}
+.counts > div { flex-wrap: nowrap; }
+.desk .counts dt, .parent {
+  font-weight: 400;
+  font-size: var(--xiak-font-size-small);
+  color: var(--xiak-color-text-muted);
+}
+.desk .counts dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--xiak-color-text-strong);
+}
+.taskRow { cursor: pointer; }
+.parent { display: block; margin-block-start: 2px; }
+.requirements li { padding-block: var(--xiak-space-8); }
+.desk > nav { border-block-start: var(--xiak-border-subtle); padding-block-start: var(--xiak-space-16); }
+@container (min-width: 56rem) {
+  .work thead th:first-child { width: 38%; }
+  .work thead th:nth-child(2) { width: 17%; }
+  .work thead th:nth-child(3) { width: 31%; }
+}
+@container (max-width: 32.5rem) {
+  .work .counts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.3fr);
+    gap: 4px;
+  }
+  .counts > div {
+    flex-direction: column;
+    justify-content: space-between;
+    text-align: center;
+    gap: 4px;
+  }
+  .desk .counts dt { font-size: var(--xiak-font-size-caption); }
+  .review { column-gap: 4px; }
+}

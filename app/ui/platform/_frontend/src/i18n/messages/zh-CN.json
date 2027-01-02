@@ -1,5 +1,20 @@
 {
   "ProjectWorkspace": {
+    "returnDesk": "返回项目概览",
+    "moreWork": "项目入口",
+    "deliveryWorkspace": "交付工作台",
+    "myTests": "待我测试 · {count} 项",
+    "assignedWork": "我负责和分派的任务",
+    "ownedWork": "我负责的任务",
+    "work": {
+      "todo": "待开始",
+      "developing": "开发中",
+      "inReview": "待合入",
+      "merged": "已合入",
+      "passed": "测试通过"
+    },
+    "latestWork": "展示 {total} 项未合入任务中最近更新的 {count} 项，需处理的检查优先。",
+    "noOpenWork": "当前没有待开发或待合入的任务。",
     "groups": {
       "planning": "规划与协作",
       "development": "研发与集成",
@@ -119,7 +134,7 @@
     "risk": "风险等级",
     "poolHint": "按代码源查看执行器、最近心跳和流水线分配。",
     "sourcesHint": "查看此项目可用的代码源，按站点管理 GitLab 授权。",
-    "noSources": "没有可见的代码源。添加仓库时可以连接 GitLab。",
+    "noSources": "当前账号没有可用的代码源连接。请联系项目管理员核对连接和仓库发现权限。",
     "personal": "个人",
     "members": "查看执行器",
     "authorize": "管理授权",
@@ -139,7 +154,6 @@
     "noIterations": "暂无迭代，未排期任务可从下表查看。",
     "iterationCount": "{requirements} 项需求 · {tasks} 项任务",
     "openLog": "查看运行日志",
-    "verifyRun": "按已提 MR 的任务查找。打开任务核对流程实例、触发状态和各节点输出。",
     "noRuns": "暂无已提交 MR 的任务",
     "runSource": "流水线运行按变更列出。先选择运行，再查看该次运行的节点输出。"
   },
@@ -304,6 +318,16 @@
         "name": "Kibana 数据可视化",
         "description": "连接受管 Elasticsearch，浏览数据与创建可视化",
         "keywords": "kibana elastic elk dashboard 数据视图 仪表板 可视化"
+      },
+      "gitea": {
+        "name": "Gitea 代码托管",
+        "description": "管理 Git 仓库、分支和合并请求",
+        "keywords": "gitea git 代码仓库 代码托管 分支 合并请求"
+      },
+      "zot": {
+        "name": "Zot 制品仓库",
+        "description": "存储 OCI 镜像和制品，按摘要定位版本",
+        "keywords": "zot oci docker 制品 镜像 仓库 registry"
       },
       "keycloak": {
         "name": "Keycloak 身份服务",
@@ -551,6 +575,63 @@
     "assigned": "由 {reviewer} 验证"
   },
   "DevelopmentTasks": {
+    "playback": {
+      "open": "回放流程 v{version}",
+      "hide": "收起回放",
+      "graph": "流程回放",
+      "trigger": "MR 更新",
+      "PIPELINE_INVOKED": "调用流水线",
+      "PIPELINE_COMPLETED": "流程收到结果",
+      "INVOCATION_BLOCKED": "调用被阻止",
+      "current": "最新进度",
+      "past": "历史时刻",
+      "position": "{index} / {total}",
+      "snapshot": "流程 v{version} · 启用记录 #{revision}",
+      "digest": "流程摘要",
+      "base": "基线提交",
+      "history": "流程事件",
+      "previous": "上一条",
+      "next": "下一条",
+      "pipeline": "流水线 v{revision}",
+      "byDefinition": "由流程指定",
+      "pipelineDigest": "流水线摘要",
+      "atStart": "启动时锁定",
+      "needs": "直接前置",
+      "historical": "正在查看历史。回到最新进度可查看检查详情与日志。"
+    },
+    "requirementIteration": "需求 / 迭代",
+    "returnView": "返回{page}",
+    "editSchedule": "调整排期",
+    "anyIteration": "不限迭代",
+    "checksLabel": "按未合入 MR 的流程结果筛选",
+    "checks": {
+      "all": "全部",
+      "attention": "需处理",
+      "waiting": "待结果",
+      "passed": "已通过",
+      "unknown": "未核实"
+    },
+    "periodIssues": "{count} 项需处理",
+    "inspectIssue": "{name} · {reason}，共 {count} 个异常节点，定位首个异常",
+    "checksUnavailable": "暂时无法核实流程结果。任务仍可查看，请刷新后重试。",
+    "verdict": {
+      "PENDING": "等待触发",
+      "RUNNING": "流程运行中",
+      "SUCCEEDED": "流程通过",
+      "FAILED": "流程失败"
+    },
+    "readHint": "这里只显示当前账号可查看的任务。",
+    "noWrite": "你已没有执行该操作的权限，请返回任务列表。",
+    "linkedRequirement": "关联需求",
+    "currentRequirement": "需求最新版本",
+    "showCurrent": "查看最新版本",
+    "returnLinked": "返回关联版本 v{version}",
+    "newVersion": "已有 v{version}",
+    "returnTask": "返回任务详情",
+    "me": "我",
+    "member": "成员 · {id}",
+    "openGitLab": "在 GitLab 新标签页打开 {resource}（{host}）",
+    "openIntranet": "在 GitLab 新标签页打开 {resource}（{host}，内网 HTTP）",
     "plan": "迭代排期",
     "owner": "负责人",
     "assignedBy": "分派人",
@@ -583,7 +664,7 @@
     "save": "创建任务",
     "back": "返回任务列表",
     "refresh": "刷新",
-    "search": "搜索任务、分支或 MR",
+    "search": "搜索任务、需求、分支或 MR",
     "state": "进度",
     "repo": "代码仓库",
     "branch": "开发分支",
@@ -608,7 +689,6 @@
     "waiting": "等待仓库确认 MR 与本次提交，随后将自动运行检查。",
     "pending": "正在等待 GitLab 确认，重试将先核对已有结果。",
     "success": "检查已通过，等待合并评审。",
-    "error": "检查未通过，请核对下方流水线。",
     "run": "流水线运行",
     "running": "正在检查，结果将自动更新。",
     "TODO": "待开发",
@@ -627,6 +707,9 @@
     "BLOCKED": "已阻塞"
   },
   "WorkflowModels": {
+    "undo": "撤销",
+    "redo": "重做",
+    "editHistory": "流程图编辑历史",
     "resizeStage": "调整阶段大小",
     "resizeNode": "调整节点大小",
     "resizeHint": "拖动或按方向键调整大小，双击或按 Home 恢复。尺寸随模型保存。",
@@ -995,6 +1078,42 @@
     "hide": "收起研发流程",
     "show": "查看研发流程"
   },
+  "CheckIssue": {
+    "inspect": "检查详情",
+    "acknowledgment": "等待流程接收结果",
+    "blocked": {
+      "CHANGE_SUPERSEDED": "变更已更新。请在 MR 中核对最新提交。",
+      "WORKFLOW_CHANGED": "流程版本已变更。请联系流程负责人核对启用的版本。",
+      "REVISION_CHANGED": "流水线版本已变更。请核对流程引用的版本。",
+      "SALES_CLOSED": "项目已暂停启动新的运行，请联系项目管理员。"
+    },
+    "title": {
+      "MERGE_CONFLICT": "试合并冲突",
+      "SOURCE_UNAVAILABLE": "未能获取源码",
+      "COMMIT_MISMATCH": "提交与检查记录不符",
+      "EXECUTOR_UNAVAILABLE": "执行器不可用",
+      "VERIFICATION_FAILED": "核验未通过",
+      "DEADLINE_EXCEEDED": "超过时限",
+      "REPORT_UNAVAILABLE": "未能回写检查结果",
+      "REPORT_CONFLICT": "回写结果冲突",
+      "CANCELLED": "本次运行已取消",
+      "EXTERNAL_EFFECT_UNCERTAIN": "正在核对回写结果",
+      "RECONCILIATION_EXHAUSTED": "回写结果待人工核对"
+    },
+    "action": {
+      "MERGE_CONFLICT": "在 MR 中核对目标分支，解决冲突后推送新提交。",
+      "SOURCE_UNAVAILABLE": "核对 MR 提交是否仍可访问，以及仓库连接是否有读取权限。",
+      "COMMIT_MISMATCH": "对照 MR 最新提交与本次检查的提交，再确认目标分支。",
+      "EXECUTOR_UNAVAILABLE": "请流水线负责人核对执行器在线状态和可用容量。",
+      "VERIFICATION_FAILED": "在检查详情中查看失败步骤和对应的输出。",
+      "DEADLINE_EXCEEDED": "查看检查耗时，核对排队时间和最后一次尝试。",
+      "REPORT_UNAVAILABLE": "先核对 MR 的检查状态，再请连接管理员确认回写权限。",
+      "REPORT_CONFLICT": "对照 MR 的提交和已有检查结果，确认后再处理。",
+      "CANCELLED": "请核对 MR 是否仍需要本次检查。",
+      "EXTERNAL_EFFECT_UNCERTAIN": "等回写结果确认后再操作，避免重复提交。",
+      "RECONCILIATION_EXHAUSTED": "请负责人核对仓库中的提交与检查状态，避免重复回写。"
+    }
+  },
   "ChangeTiming": {
     "sourceDirectory": "本次检查范围仅限以下目录。",
     "title": "检查耗时与结果",
@@ -1079,6 +1198,7 @@
       "MISSING": "只记录了检查起止时间，无法拆分任务耗时。"
     },
     "stage": {
+      "RECEIVE": "排队等候",
       "FETCH": "获取代码",
       "VERIFY": "执行检查",
       "REPORT": "回写结果"
@@ -2215,6 +2335,15 @@
     "targetUnavailable": "暂时无法核对"
   },
   "ProjectRepositories": {
+    "setupAccess": "核对 GitLab 接入权限",
+    "setupHint": "请输入计划使用的连接编号。核对通过后可配置站点和凭据，核对时不会访问 GitLab。",
+    "checkAccess": "核对权限",
+    "setupDenied": "当前账号无权使用这个编号创建连接。请联系管理员核对授权范围。",
+    "setupUnavailable": "暂时无法确认接入权限，请重试。",
+    "viewChanges": "查看变更",
+    "viewConnections": "查看连接",
+    "accessUnknown": "操作权限暂未确认，请刷新后重试。",
+    "emptyConnections": "没有可用的连接。前往连接管理核对访问权限，或由管理员接入 GitLab。",
     "repositoryType": "仓库类型",
     "address": "仓库地址",
     "connect": "连接",
@@ -2835,7 +2964,8 @@
     "cancel": "取消",
     "empty": "项目暂无需求",
     "noRelated": "这次变更没有关联需求",
-    "noChanges": "尚未关联变更",
+    "selectedChanges": "本版选定的变更",
+    "noChanges": "本版还未选择流水线运行。关联任务的 MR 不会自动计入。",
     "noRuns": "没有匹配的变更",
     "release": "计划版本",
     "plannedAt": "计划时间（UTC）",
@@ -2951,6 +3081,12 @@
     "name": "需求标题"
   },
   "ProjectChanges": {
+    "backToRepositories": "返回代码仓库",
+    "scopeRepository": "仓库",
+    "clearRepository": "清除仓库筛选",
+    "rerun": "重跑",
+    "original": "查看原检查",
+    "runTask": "关联任务",
     "allChanges": "全部变更",
     "metrics": "检查度量",
     "related": "关联需求",
@@ -3354,6 +3490,11 @@
     "myWork": "我的工作",
     "manageProjects": "项目管理",
     "recent": "最近访问",
+    "inboxCount": "共 {count} 项",
+    "inboxTasks": "任务",
+    "workDevelopment": "我的开发任务",
+    "failedReplay": "重跑失败",
+    "workTaskLimit": "每个项目最多显示最近更新的 20 项，全部记录请进入项目查看。",
     "workQueue": "待我处理",
     "workType": "待办类型",
     "allWork": "全部待办",
@@ -3396,8 +3537,10 @@
     },
     "environmentHint": "查看当前身份可读的就绪组件。可在执行器池内查看仓库与部署绑定。",
     "firstPipeline": "项目还没有流水线。选择已授权的代码仓库和执行器池，配置第一条交付路径。",
-    "connected": "已连接",
-    "notConnected": "尚未连接",
+    "sourceAccess": "代码源连接",
+    "visibleConnections": "可见 {count} 个",
+    "artifactRegistry": "制品仓库",
+    "pipelineDestination": "按流水线配置",
     "register": "注册执行器",
     "manage": "管理执行器池",
     "poolShort": "执行器池",
@@ -3713,7 +3856,8 @@
     "createProject": "创建项目",
     "pipelineCount": "{count} 条流水线",
     "noPipeline": "当前项目暂无可见的流水线。",
-    "noProjectConnection": "暂无可用的交付连接。可先添加代码仓库，或管理需求与计划。",
+    "noPipelineRead": "无查看权限",
+    "noProjectConnection": "当前账号没有可用于创建流水线的代码源连接。已绑定的仓库可在「项目仓库」查看。",
     "pickProject": "请重新选择项目",
     "readingDirectory": "正在读取{label}…",
     "retryDirectory": "重新读取{label}",
@@ -8632,6 +8776,8 @@
     "instanceInformation": "实例信息",
     "catalogVisibilityHelp": "哪些产品可以查看",
     "bindingHelp": "服务绑定与授权的关系",
+    "giteaAccessHint": "此端点位于安装主机。请通过受信网络访问。项目需单独授权后才能使用仓库。",
+    "zotAccessHint": "此端点位于安装主机。请通过受信网络访问。推送到 team/ 需要发布权限，拉取使用只读凭据。",
     "keycloakLoginHint": "通过 HTTPS 访问实例。请联系安装管理员，将企业身份源注册到对应租户。创建实例不会自动启用用户单点登录。",
     "redisConnectionHint": "请使用 Redis 客户端连接上方端点，业务用户名为 matrix。向平台管理员领取本实例的密码；Matrix 登录密码不能用于 Redis。",
     "kibanaLoginHint": "在浏览器中打开上方端点，使用关联 Elasticsearch 的业务账号登录。请向平台管理员领取该实例的业务凭据；Matrix 登录账号不能用于 Kibana 登录。",

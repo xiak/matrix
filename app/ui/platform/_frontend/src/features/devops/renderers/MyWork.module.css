@@ -37,15 +37,8 @@
 .heading button svg { width: var(--xiak-icon-size); height: var(--xiak-icon-size); }
 .tabs { align-self: stretch; border: 0; }
 .tabs [role="tab"] { font-size: var(--xiak-font-size-body); }
-@container xiak-search (width < 12rem) {
-  .tabs { gap: var(--xiak-spacing-micro); }
-}
-@container xiak-search (width < 10rem) {
-  .tabs { gap: 0; }
-  .tabs [role="tab"] { padding-inline: var(--xiak-spacing-narrow); }
-  .tabs .count { display: none; }
-}
-.count, .foot, .desk small, .row time, .empty {
+.total { display: none; }
+.count, .total, .foot, .desk small, .row time, .empty {
   color: var(--xiak-color-text-muted);
   font-weight: var(--xiak-font-weight-regular);
   font-size: var(--xiak-font-size-caption);
@@ -115,18 +108,28 @@
   .desk { grid-template-columns: minmax(0, 1fr); }
   .secondary { border-inline-start: none; padding-inline-start: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@container (max-width: 36rem) {
+  .bar { flex-wrap: wrap; row-gap: 0; }
+  .tabs { flex: 1 0 100%; flex-wrap: wrap; gap: var(--xiak-spacing-micro); }
+  .total { display: flex; align-items: center; }
+}
 @container (max-width: 32rem) {
   .secondary { grid-template-columns: minmax(0, 1fr); }
   .row, .link { padding-inline: 0; }
   .row { grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--xiak-spacing-micro) var(--xiak-spacing-tight); }
   .row > :last-child { grid-row: 1; }
   .row time { grid-column: 2 / -1; }
-  .row[data-work-kind="change"]:not([data-uniform]) time { display: none; }
+  .row[data-work-kind="task"] time, .row[data-work-kind="change"]:not([data-uniform]) time { display: none; }
   .desk, .secondary { gap: var(--xiak-space-16); }
-  .tabs [role="tab"] { font-size: var(--xiak-font-size-small); }
+  .tabs [role="tab"] { font-size: var(--xiak-font-size-small); padding-inline: var(--xiak-spacing-narrow); }
 }
 @container (max-width: 20rem) {
-  .bar { gap: var(--xiak-spacing-micro); }
+  .bar { column-gap: var(--xiak-spacing-micro); }
+  .tabs:has([role="tab"]:nth-child(4)) .count { display: none; }
+  .row[data-work-kind="task"] .subject { display: contents; }
+  .row[data-work-kind="task"] strong { grid-column: 1 / -1; -webkit-line-clamp: 3; }
+  .row[data-work-kind="task"] small { margin-block-start: 0; }
+  .row[data-work-kind="task"] > :last-child { grid-row: 2; }
   .row, .row[data-uniform] { grid-template-columns: minmax(0, 1fr) auto; }
   .row > .subject:last-child, .row time { grid-column: 1 / -1; }
   .row[data-uniform] time { grid-column: 2; }

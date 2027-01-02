@@ -116,8 +116,20 @@ func run(ctx context.Context) error {
 		return err
 	}
 	closed := os.Getenv("MATRIX_PRODUCT_SALES_CLOSED") != ""
+	var sites []pipelineconfiguration.GitLabSite
+	if path := os.Getenv("MATRIX_DEVOPS_GITLAB_WEB_FILE"); path != "" {
+		data, err := processconfig.ReadFile(path, devopsv1.MaxDocumentBytes, true)
+		if err != nil {
+			return err
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if !json.Valid(data) || decoder.Decode(&sites) != nil || len(sites) == 0 {
+			return errors.New("invalid GitLab browser sites")
+		}
+	}
 	workflow, err := pipelineconfiguration.NewUsecase(
-		repository, pipelineconfiguration.Config{Discoveries: repository,
+		repository, pipelineconfiguration.Config{Discoveries: repository, GitLabSites: sites,
 			SalesClosed: closed, MaxTransactionAttempts: 5, ProjectLimitPerTenant: config.projectLimitPerTenant,
 		},
 	)

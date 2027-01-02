@@ -17,14 +17,26 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 it.each([
   { actions: [], roles: [] },
-  { actions: [actions.RequirementRead, actions.IntegrationTest], roles: ["product", "testing"] },
+  { actions: [actions.RequirementRead, actions.IntegrationTest], roles: ["product"] },
+  { actions: [actions.RequirementRead, actions.RequirementReview], roles: ["testing", "product"] },
   { actions: [actions.ReleaseExecute, actions.DistributionRead], roles: ["release", "distribution"] },
   { actions: [actions.RiskRead, actions.RiskReview], roles: ["response"] }
 ])("shows the current viewer's independent duties for $roles", async row => {
-  vi.stubGlobal("fetch", async () => Response.json({ ...grant, actions: row.actions }));
+  const read = vi.fn(async (path: string) => {
+    if (path.endsWith("/workspace")) return Response.json({ ...grant, actions: row.actions });
+    if (path.endsWith("/requirements")) return Response.json({ scope, projectId: "shop", items: [] });
+    if (path.endsWith("?view=overview")) return Response.json({ scope, projectId: "shop", ownerId: "member",
+      ...(row.roles.includes("testing") ? { pendingTests: 2, work: {
+        todo: 0, developing: 0, inReview: 0, merged: 0, passed: 0, canPlan: false, items: [] } } : {}) });
+    throw new Error(path);
+  });
+  vi.stubGlobal("fetch", read);
   render(<LocaleProvider><ProjectDesk {...props} page="project-desk" /></LocaleProvider>);
-  await screen.findByText("member");
-  expect(Array.from(document.querySelectorAll<HTMLElement>("[data-duty]"), el => el.dataset.duty)).toEqual(row.roles);
+  await screen.findByRole("button", { name: /我的项目权限|My project access/i });
+  await waitFor(() => expect(Array.from(document.querySelectorAll<HTMLElement>("[data-duty]"), el => el.dataset.duty)).toEqual(row.roles));
+  expect(screen.queryByText("member")).toBeNull();
+  expect(document.querySelector("[data-granted], [data-overview], [data-action=open-work]")).toBeNull();
+  if (!row.roles.includes("product")) expect(read).toHaveBeenCalledTimes(1);
   if (row.roles.includes("testing")) {
     fireEvent.click(document.querySelector("[data-duty=testing] button")!);
     expect(props.open).toHaveBeenCalledWith("test-management");

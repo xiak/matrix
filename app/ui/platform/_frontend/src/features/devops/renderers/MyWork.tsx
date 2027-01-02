@@ -1,14 +1,14 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, Folder, GitPullRequest, History, Workflow } from "lucide-react";
+import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, ListChecks, Folder, GitPullRequest, History, Workflow } from "lucide-react";
 import { RefreshButton, Badge, Button, Card, ExpandableFilters, ExpandableSearch, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { useProjectRead } from "./useProjectRead";
-import { personalWork, type ResourceChoice, type WorkChange, type WorkReview } from "../repositories/provisioning";
+import { personalWork, type ResourceChoice, type WorkChange, type WorkReview, type WorkTarget } from "../repositories/provisioning";
 import styles from "./MyWork.module.css";
 
 export type VisitRecord = { project: string; page: string };
-type Tab = "pending" | "changes" | "releases";
+type Tab = "pending" | "tasks" | "changes" | "releases";
 export type WorkView = { tab?: Tab; query?: string; filter?: string; page?: number; anchor?: string };
 type Props = {
   projects: ResourceChoice[]; subjectId?: string; closed: boolean;
@@ -16,6 +16,7 @@ type Props = {
   menu: SiderAction[]; recent: VisitRecord[]; reviewRef: Ref<HTMLButtonElement>;
   view: WorkView; setView(value: WorkView): void;
   openProject(id: string): void; openDirectory(): void; openPage(id: string, project?: string): void;
+  openTask(project: string, target: WorkTarget): void;
   openReview(project?: string, review?: WorkReview): void; openChange(project: string, change: WorkChange): void;
 };
 
@@ -25,11 +26,13 @@ const pageSize = 6;
 const releaseOrder = { FAILED: 0, BLOCKED: 1, APPROVED: 2, RELEASING: 3, WAITING_APPROVAL: 4, SUCCEEDED: 5, REJECTED: 6, EXPIRED: 7, CANCELLED: 8 };
 
 export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, openProject, openDirectory, openPage,
-  view, setView, openReview, openChange, tenant, credential, routes, onExpired, refreshing, refresh }: Props) {
+  view, setView, openTask, openReview, openChange, tenant, credential, routes, onExpired, refreshing, refresh }: Props) {
   const t = useTranslations("PipelineConsole");
   const metrics = useTranslations("CheckMetrics");
   const [history, showHistory] = useState(false);
   const review = useTranslations("ReleaseFlow");
+  const development = useTranslations("DevelopmentTasks");
+  const testing = useTranslations("TaskTesting");
   const collection = useTranslations("Collection");
   const locale = useLocale();
   const [now, setNow] = useState(Date.now);
@@ -64,37 +67,53 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
     ? [{ project, item: summary.release, kind: "release" as const }] : [])
     .sort((a, b) => releaseOrder[a.item.state] - releaseOrder[b.item.state]), [work]);
   const failures = useMemo(() => changes.filter(({ item }) => item.checkState === "FAILED"), [changes]);
-  const pending = useMemo(() => [...approvals, ...failures], [approvals, failures]);
-  const onlyReviews = complete && !!approvals.length && !failures.length;
-  const onlyFailures = complete && !!failures.length && !approvals.length;
+  const tasks = useMemo(() => work.flatMap(({ project, summary }) =>
+    (summary.tasks ?? []).map(item => ({ project, item, kind: "task" as const })))
+    .sort((a, b) => Date.parse(b.item.updatedAt) - Date.parse(a.item.updatedAt)), [work]);
+  const actionable = useMemo(() => tasks.filter(({ item }) => item.state !== "IN_REVIEW" || item.nodeId)
+    .sort((a, b) => Number(!!b.item.nodeId) - Number(!!a.item.nodeId)), [tasks]);
+  const pending = useMemo(() => [...approvals, ...actionable, ...failures], [approvals, actionable, failures]);
+  const onlyReviews = complete && !!approvals.length && !failures.length && !actionable.length;
+  const onlyFailures = complete && !!failures.length && !approvals.length && !actionable.length;
   const names = { pending: onlyReviews ? review("review.title") : onlyFailures ? t("fixCheck") : t("workQueue"),
-    changes: t("myChanges"), releases: t("workReleases") };
+    tasks: t("inboxTasks"), changes: t("myChanges"), releases: t("workReleases") };
   // One inbox, driven by the person's work, never by a role name or an implicit project.
   const available: Tab[] = [];
-  if (pending.length || !complete || (!changes.length && !releases.length)) available.push("pending");
+  if (pending.length || !complete || (!changes.length && !releases.length && !tasks.length)) available.push("pending");
+  if (tasks.length) available.push("tasks");
   if (changes.length) available.push("changes");
   if (releases.length) available.push("releases");
   const sections = pendingTools?.sections ?? available;
   const tab = view.tab && sections.includes(view.tab) ? view.tab : sections[0] ?? "pending";
   const query = tab === view.tab ? view.query : undefined;
-  const source = tab === "changes" ? changes : tab === "releases" ? releases : pending;
+  const source = tab === "tasks" ? tasks : tab === "changes" ? changes : tab === "releases" ? releases : pending;
   const options = useMemo(() => {
-    if (tab === "pending") return approvals.length && failures.length
-      ? [{ value: "review", label: review("review.title") }, { value: "change", label: t("fixCheck") }] : [];
+    if (tab === "pending") return [
+      ...(approvals.length ? [{ value: "review", label: review("review.title") }] : []),
+      ...(actionable.length ? [{ value: "task", label: t("inboxTasks") }] : []),
+      ...(failures.length ? [{ value: "change", label: actionable.length ? t("failedReplay") : t("fixCheck") }] : [])
+    ];
+    if (tab === "tasks") return [
+      ...(tasks.some(row => row.item.state !== "VERIFY") ? [{ value: "development", label: t("workDevelopment") }] : []),
+      ...(tasks.some(row => row.item.state === "VERIFY") ? [{ value: "testing", label: testing("pending") }] : [])
+    ];
     if (tab === "changes") return [...new Set(changes.map(row => row.item.checkState))].map(value => ({
       value, label: t(value === "FAILED" ? "fixCheck" : "SUCCEEDED")
     }));
     return [...new Set(releases.map(row => row.item.state))].map(value => ({ value, label: review(`state.${value}`) }));
-  }, [tab, approvals, failures, changes, releases, review, t]);
+  }, [tab, approvals, failures, actionable, tasks, changes, releases, review, testing, t]);
   const filter = tab === view.tab && options.length > 1 && options.some(option => option.value === view.filter) ? view.filter : undefined;
-  const uniform = tab === "pending" && (onlyReviews || onlyFailures || !!filter);
+  const uniform = tab === "pending" && (onlyReviews || onlyFailures || !!filter && filter !== "task");
   const items = filter ? source.filter(row => filter === (row.kind === "release" ? row.item.state :
+    row.kind === "task" && tab === "tasks" ? row.item.state === "VERIFY" ? "testing" : "development" :
     row.kind === "change" && tab === "changes" ? row.item.checkState : row.kind)) : source;
   const term = query?.trim().toLowerCase();
-  const matches = term ? items.filter(({ item, project }) =>
-    ["runId" in item ? "" : item.title ?? "", project.name, project.id, ...("runId" in item
-      ? [item.pipelineId, item.runId, t("changeRef", { number: item.changeNumber })] : ["v" + item.version])]
-      .some(value => value.toLowerCase().includes(term))) : items;
+  const matches = term ? items.filter(({ item, project }) => {
+    const mr = "runId" in item ? item.changeNumber : "id" in item ? item.mergeRequest : undefined;
+    const refs = "runId" in item ? [item.pipelineId, item.runId] : "id" in item ? [item.title, item.id] : [item.title ?? "", "v" + item.version];
+    if (mr) refs.push(t("changeRef", { number: mr }), "!" + mr);
+    return [project.name, project.id, ...refs].some(value => value.toLowerCase().includes(term));
+  }) : items;
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   const page = tab === view.tab ? Math.min(view.page ?? 1, pages) : 1;
   const offset = (page - 1) * pageSize;
@@ -115,20 +134,33 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
     setPendingTools({ sections, search: showSearch, filter: showFilter });
     refresh();
   }
-  const navigation = sections.length > 1 ? <Tabs.List variant="highlight" className={styles.tabs} aria-label={t("myWork")}>
+  const multiple = sections.length > 1;
+  const navigation = multiple ? <Tabs.List variant="highlight" className={styles.tabs} aria-label={t("myWork")}>
     {sections.map(key => <Tabs.Trigger key={key} value={key} disabled={loading} data-work-tab={key}>
       {names[key]}{key === "pending" && count}
     </Tabs.Trigger>)}
-  </Tabs.List> : <div className={styles.heading}><Typography.Title as="h2" level={3}>{names[tab]}</Typography.Title>{count}</div>;
+  </Tabs.List> : null;
+  function taskStatus(item: WorkTarget) {
+    if (item.workflowState) return item.nodeId && item.workflowState === "RUNNING"
+      ? development("checks.attention") : development(`verdict.${item.workflowState}`);
+    if (item.state === "VERIFY") return testing("pending");
+    if (item.state === "RETURNED") return testing("returned");
+    if (item.state === "AVAILABLE") return testing("available");
+    return development(item.state);
+  }
   const canOpenFlow = menu.some(item => item.id === "compose" && !item.disabled);
 
   return <div className={styles.desk} data-my-work data-inbox={complete ? "ready" : response?.error ?? (loading ? "loading" : "project")}>
     <Tabs.Root className={styles.primary} value={tab} onValueChange={changeTab}>
       <div className={styles.bar}>
+        {navigation}
         <ExpandableSearch available={showSearch} disabled={loading} name="work-search" toggleAction="filter-work" label={t("workSearch")}
           labels={{ clearSearch: collection("clearSearch"), collapseSearch: collection("collapseSearch") }}
           expanded={query !== undefined} onExpandedChange={open => setView({ tab, filter, page: !open && term ? 1 : page, query: open ? "" : undefined })}
-          maxLength={120} value={query ?? ""} onChange={query => setView({ tab, filter, query })}>{navigation}</ExpandableSearch>
+          maxLength={120} value={query ?? ""} onChange={query => setView({ tab, filter, query })}>
+          {multiple ? <span className={styles.total}>{complete && t("inboxCount", { count: matches.length })}</span>
+            : <div className={styles.heading}><Typography.Title as="h2" level={3}>{names[tab]}</Typography.Title>{count}</div>}
+        </ExpandableSearch>
         {showFilter && <ExpandableFilters key={tab} label={collection("filters")} filter={{
           id: "work-" + tab, label: tab === "pending" ? t("workType") : collection("status"), disabled: loading,
           value: filter ?? "", defaultValue: "", onChange: value => setView({ tab, query, filter: value }),
@@ -141,6 +173,23 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
         {response?.error && <div role="alert" className={styles.empty}>{t("workUnavailable")}</div>}
         {matches.slice(offset, offset + pageSize).map(row => {
           const { project } = row;
+          if (row.kind === "task") {
+            const { title, updatedAt, ...target } = row.item;
+            const key = project.id + "/task/" + target.id;
+            const tone = target.nodeId ? "danger" : target.state === "RETURNED" ? "warning"
+              : target.workflowState === "SUCCEEDED" ? "success" : "info";
+            return <Button key={key} ref={key === view.anchor ? origin : undefined} variant="ghost" className={styles.row}
+              data-work-kind="task" data-work-task={target.id} onClick={() => {
+                setView({ ...view, tab, page, anchor: key });
+                openTask(project.id, target);
+              }}>
+              <span className={styles.symbol}><ListChecks aria-hidden /></span>
+              <span className={styles.subject}><strong title={title}>{title}</strong>
+                <small><bdi>{project.name}</bdi>{target.mergeRequest && <> · {t("changeRef", { number: target.mergeRequest })}</>}</small></span>
+              <time dateTime={updatedAt} title={updatedAt}>{fmt.format(new Date(updatedAt))}</time>
+              <Badge status={tone}>{taskStatus(target)}</Badge>
+            </Button>;
+          }
           const key = project.id + "/" + (row.kind === "change" ? row.item.runId : row.kind + "/" + row.item.version);
           const Icon = row.kind === "review" ? ClipboardCheck : row.kind === "change" ? GitPullRequest : Workflow;
           const stamp = row.kind === "review" ? row.item.expiresAt : row.kind === "change" ? row.item.updatedAt : undefined;
@@ -148,7 +197,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
             : row.item.title ?? t("reviewBatch", { version: row.item.version });
           const caption = row.kind === "change" ? row.item.pipelineId : row.item.title ? t("reviewBatch", { version: row.item.version }) : "";
           const status = row.kind === "review" ? t("waitingReview") : row.kind === "change"
-            ? t(row.item.checkState === "FAILED" ? "fixCheck" : "SUCCEEDED") : review(`state.${row.item.state}`);
+            ? t(row.item.checkState === "FAILED" ? tasks.length ? "failedReplay" : "fixCheck" : "SUCCEEDED") : review(`state.${row.item.state}`);
           const tone = row.kind === "review" ? "warning" : row.kind === "change"
             ? row.item.checkState === "FAILED" ? "danger" : "success"
             : row.item.state === "SUCCEEDED" ? "success" : ["BLOCKED", "FAILED"].includes(row.item.state) ? "danger"
@@ -182,6 +231,8 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
         {complete && !matches.length && <Typography.Text tone="muted" className={styles.empty}>
           {term ? collection("noMatchingItems") : t("emptyWork")}
         </Typography.Text>}
+        {tab === "tasks" && work.some(({ summary }) => summary.tasks?.length === 20) &&
+          <Typography.Text tone="muted" className={styles.foot}>{t("workTaskLimit")}</Typography.Text>}
         {(pages > 1 || (tab === "changes" && !!changes.length)) && <div className={styles.foot}>
           {tab === "changes" && <span>{t("replayLimit")}</span>}
           {pages > 1 && <TablePagination mode="cursor" labels={{ previous: collection("previous"), next: collection("next"),

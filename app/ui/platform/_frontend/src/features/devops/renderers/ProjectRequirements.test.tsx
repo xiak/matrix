@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { planTime, validRequirementId, validText } from "../domain/requirement";
 import { installedRoutes } from "../repositories/delivery";
+import { projectActions, type ProjectAction } from "../repositories/provisioning";
 import { requirementsClient } from "../repositories/requirements";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import ProjectRequirements from "./ProjectRequirements";
@@ -45,7 +46,9 @@ function service(...items: (number | object)[]) {
   vi.stubGlobal("fetch", f);
   return f;
 }
-const entry = (subjectId = "reviewer", salesClosed = false) => <LocaleProvider><ProjectRequirements project={project}
+const allGrants = new Set(Object.values(projectActions));
+const entry = (subjectId = "reviewer", salesClosed = false, grants: ReadonlySet<ProjectAction> = allGrants) =>
+  <LocaleProvider><ProjectRequirements grants={grants} project={project}
   tenant="store" routes={installedRoutes} subjectId={subjectId} credential="session" onBack={() => {}} onExpired={expire}
   salesClosed={salesClosed} /></LocaleProvider>;
 const btn = (key: string) => document.querySelector<HTMLButtonElement>(`button[data-action="${key}"]`)!;
@@ -55,6 +58,36 @@ const state = (value: string) => waitFor(() => expect(document.querySelector("[d
 async function select() {
   fireEvent.click(await screen.findByRole("button", { name: row.title }));
 }
+it("keeps the visible requirement when edit and review access change independently", async () => {
+  const read = service(list, draft);
+  const view = (actions: ProjectAction[]) => entry("reviewer", false, new Set([projectActions.RequirementRead, ...actions]));
+  const ui = render(view([]));
+  await screen.findByText(row.title);
+  expect(btn("new-requirement")).toBeNull();
+  ui.rerender(view([projectActions.RequirementEdit]));
+  expect(btn("new-requirement")).toBeTruthy();
+  await select();
+  await state("DRAFT");
+  expect(btn("edit-requirement")).toBeTruthy();
+  expect(btn("DEFER")).toBeTruthy();
+  expect(btn("RETURN")).toBeNull();
+  expect(btn("APPROVE")).toBeNull();
+  ui.rerender(view([projectActions.RequirementReview]));
+  expect(btn("edit-requirement")).toBeNull();
+  expect(btn("DEFER")).toBeNull();
+  expect(btn("RETURN")).toBeTruthy();
+  click("APPROVE");
+  expect(document.querySelector("[data-confirm=APPROVE]")).toBeTruthy();
+  ui.rerender(view([]));
+  expect(document.querySelector("[data-confirm=APPROVE]")).toBeNull();
+  expect(btn("APPROVE")).toBeNull();
+  await state("DRAFT");
+  ui.rerender(view([projectActions.RequirementReview]));
+  expect(btn("APPROVE")).toBeTruthy();
+  expect(document.querySelector("[data-confirm=APPROVE]")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 function decide(action: string) {
   click(action);
   const confirm = document.querySelector<HTMLButtonElement>(`button[data-confirm="${action}"]`)!;
@@ -99,6 +132,18 @@ it("imports only the selected Jira issue, preserves plan fields and saves the re
   expect(JSON.parse(f.mock.calls[4]?.[1].body)).toMatchObject({ action: "SAVE", jira: revision, release: row.release, design: draft.design });
   expect(document.querySelector('[data-jira-source="TEST-41"]')).toBeTruthy();
 });
+
+it.each([[], [projectActions.RequirementEdit], [projectActions.ReleaseActivate]])(
+  "opens personal Jira without loading a team account with only partial permissions %j", async (...actions) => {
+    const f = service(list, { ...base, account: personal });
+    render(entry("reviewer", false, new Set<ProjectAction>([projectActions.RequirementRead, ...actions])));
+    await screen.findByText(row.title);
+    click("jira-access");
+    await screen.findByText(personal.display);
+    expect(btn("jira-team")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(f.mock.calls[1]?.[1].body)).toEqual({ team: false, action: "STATUS" });
+  });
 
 it("keeps team changes explicit and never reuses a personal preview after switching or losing access", async () => {
   const team = { ...personal, team: true, allowsTransition: true, version: 7, display: "Automation" };
@@ -175,8 +220,13 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     const cursor = row.id + "." + "e".repeat(64);
     const f = service({ scope, items: [{ id: "other", name: "Other" }, project] }, { scope, items: [] }, { scope, items: [] },
       { ...list, nextAfter: cursor }, list, list, draft, evidence, 403);
+    const permissions = vi.fn(async () => Response.json({ ...base, viewerId: "reviewer",
+      actions: [projectActions.RequirementRead, projectActions.RequirementReview] }));
+    vi.stubGlobal("fetch", (url: string, options: RequestInit) =>
+      url === routes.devops + "risk-subscriptions" ? Response.json({}, { status: 403 }) :
+        url === routes.devops + "projects/sales/workspace" ? permissions() : f(url, options));
     const view = (credential: string) => <LocaleProvider><DevOpsWorkspace routes={routes} tenant="store" credential={credential}
-      sessionId="session" version="1" git zot hosting canProvision salesClosed={false} /></LocaleProvider>;
+      subjectId="reviewer" sessionId="session" version="1" git zot hosting canProvision salesClosed={false} /></LocaleProvider>;
     const page = render(view("token"));
     await screen.findByRole("option", { name: /Sales/ });
     fill("project", "sales");
@@ -184,6 +234,8 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     click("requirements");
     await screen.findByText(row.title);
     expect(f).toHaveBeenCalledTimes(4);
+    expect(permissions).toHaveBeenCalledTimes(1);
+    expect(btn("new-requirement")).toBeNull();
     expect(f.mock.calls[3]?.[0]).toBe(routes.devops + root);
     expect(f.mock.calls[3]?.[1]).toMatchObject({ method: "GET", cache: "no-store", headers: { Authorization: "Bearer token" } });
     fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
@@ -1984,7 +2036,7 @@ const planProgress = { ...base, release: row.release, observedAt: row.updatedAt,
     digest: "sha256:" + "2".repeat(64), plan: { release: row.release, opensAt: row.plannedAt, closesAt: "2027-02-12T12:00:00Z",
       requirements: [{ id: row.id, version: 2 }] }
   } };
-const workspace = <LocaleProvider><ReleasePlans project={project} routes={installedRoutes} tenant="store"
+const workspace = <LocaleProvider><ReleasePlans grants={allGrants} project={project} routes={installedRoutes} tenant="store"
   credential="session" subjectId="reviewer" onExpired={expire} onBack={() => {}} salesClosed={false} /></LocaleProvider>;
 
 it("opens the original acceptance from a plan, rechecks on return and clears the whole snapshot after access loss", async () => {

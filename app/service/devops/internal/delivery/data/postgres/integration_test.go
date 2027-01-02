@@ -2170,6 +2170,31 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			seen[row.RunID] = true
 			previous = row
 		}
+		t.Run("exact repository scope and scoped cursors", func(t *testing.T) {
+			q := mainline.ChangeFilter{Binding: first.Items[0].BindingID}
+			page, e := lookup(q)
+			if e != nil || q.Binding == "" || len(page.Items) == 0 || page.Items[0].RunID != first.Items[0].RunID {
+				t.Fatal("missing repository runs", e)
+			}
+			for _, item := range page.Items {
+				if item.BindingID != q.Binding {
+					t.Fatal("foreign binding")
+				}
+			}
+			if page.NextAfter != "" {
+				q.After = page.NextAfter
+				if more, e := lookup(q); e != nil || len(more.Items) == 0 {
+					t.Fatal("scoped continuation", e)
+				}
+			}
+			q.After = first.NextAfter
+			if _, e := lookup(q); !errors.Is(e, mainline.ErrStale) {
+				t.Fatal("reused an unfiltered cursor", e)
+			}
+			if none, e := lookup(mainline.ChangeFilter{Binding: "unrelated-repository"}); e != nil || len(none.Items) != 0 {
+				t.Fatal("empty scope", e)
+			}
+		})
 		t.Run("recompute authorized checks across pages", func(t *testing.T) {
 			window := domain.CheckWindow{From: previous.StartedAt.Truncate(time.Second), Until: first.Items[0].StartedAt.Truncate(time.Second).Add(time.Second)}
 			var excluded devopsv1.ResourceID
@@ -4816,7 +4841,7 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				a, _ := permit(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, "collection")
 				a.List = true
 				return a, nil
-			})
+			}, nil)
 			if e != nil || got.SubjectID != user || got.Scope.TenantID != tenant || got.Items == nil {
 				t.Fatal("work scope", e)
 			}
@@ -5267,6 +5292,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if _, err := tasks.Read(ctx, project, another, "", permit); !errors.Is(err, port.ErrPermissionDenied) {
 			t.Fatal("foreign owner", err)
 		}
+		if ov, e := tasks.Overview(ctx, project, another, permit); e != nil || ov.Work != nil || ov.PendingTests != nil || ov.Owner != another.Subject.ID {
+			t.Fatal("exposed unrelated task route", ov, e)
+		}
 		req := domain.RequirementCommand{Action: "SAVE", Expected: &zero, Title: "Address", Release: "march", PlannedAt: time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC), Risk: "MEDIUM", Design: "delivery", Criteria: "check address", Changes: []domain.RequirementChange{}}
 		if _, err := ledger.Requirement(ctx, "", project, "address", 0, actor, &req, "task-req", permit); err != nil {
 			t.Fatal("requirement", err)
@@ -5331,6 +5359,76 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if err != nil || review.Base != strings.Repeat("7", 40) || review.MR != 23 {
 			t.Fatal("submit", err)
 		}
+		inbox := func(service *runadmission.Development, user port.Authorization, check mainline.ProjectAuthorization, id string) domain.PersonalTask {
+			t.Helper()
+			list := user
+			list.Resource.ID = "collection"
+			list.List = true
+			page, e := ledger.PersonalWork(ctx, list, "", check, func() (port.Authorization, error) {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}, func(viewer port.Authorization, auth mainline.ProjectAuthorization) ([]domain.PersonalTask, error) {
+				return service.PersonalTasks(ctx, viewer, runadmission.TaskAuthorization(auth))
+			})
+			if e != nil {
+				t.Fatal("personal tasks", e)
+			}
+			for _, entry := range page.Items {
+				if entry.Project != project {
+					continue
+				}
+				for _, item := range entry.Tasks {
+					if item.ID == id {
+						return item
+					}
+				}
+			}
+			return domain.PersonalTask{}
+		}
+		assertList := func(row domain.DevelopmentTask, state string) {
+			t.Helper()
+			if item := inbox(tasks, actor, permit, row.ID); item.Title != row.Title || item.State != domain.TaskInReview || item.MR != row.MR || item.WorkflowState != state || (state == "FAILED") != (item.Node != "") {
+				t.Fatal("wrong inbox workflow", item, state)
+			}
+			list, e := tasks.WorkflowStates(ctx, project, actor, []string{row.ID, "task-" + strings.Repeat("9", 32)}, permit)
+			if e != nil || len(list.Items) != 1 || list.Items[0].State != state || list.Items[0].ID != row.ID || list.Items[0].MR != row.MR || list.Items[0].Head != row.Head || list.Items[0].Digest != row.Digest || list.Items[0].BindingDigest != row.BindingDigest {
+				t.Fatal("incorrect directory workflow", state, list, e)
+			}
+			if inst := list.Items[0].Instance; state == "PENDING" && inst != "" || state != "PENDING" && inst != row.InstanceID() {
+				t.Fatal("wrong workflow instance in directory", inst, state)
+			}
+			if state != "FAILED" && list.Items[0].Attention != nil {
+				t.Fatal("predicted interruption before workflow acknowledged result", list)
+			}
+		}
+		if ov, e := tasks.Overview(ctx, project, actor, permit); e != nil || ov.Work == nil || ov.Work.InReview != 1 || ov.PendingTests != nil || len(ov.Work.Items) == 0 || ov.Work.Items[0].ID != review.ID || ov.Work.Items[0].StateOfFlow != "" || ov.Work.Items[0].Trace != nil || ov.Work.Items[0].Runs != nil {
+			t.Fatal("incorrect open review overview", ov, e)
+		}
+		noRepo := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if a == iamv1.ActionDevOpsRepositoryBindingRead {
+				return port.Authorization{}, port.ErrActionDenied
+			}
+			return permit(a, k, id)
+		}
+		if ov, e := tasks.Overview(ctx, project, actor, noRepo); e != nil || ov.Work != nil || ov.PendingTests != nil {
+			t.Fatal("overview after binding denial", ov, e)
+		}
+		if ov, e := tasks.Overview(ctx, project, actor, func(iamv1.Action, iamv1.ResourceKind, devopsv1.ResourceID) (port.Authorization, error) {
+			return port.Authorization{}, port.ErrAuthorizationUnavailable
+		}); !errors.Is(e, port.ErrAuthorizationUnavailable) || ov.Work != nil {
+			t.Fatal("unavailable authority reported a queue", ov, e)
+		}
+		if item := inbox(tasks, actor, noRepo, review.ID); item.ID != "" {
+			t.Fatal("denied binding", item)
+		}
+		assertList(review, "PENDING")
+		if pending := get(); pending.Trace != nil || pending.StateOfFlow != "PENDING" {
+			t.Fatal("fabricated a trace before the MR trigger", pending)
+		}
+		for _, q := range [][]string{nil, {review.ID, review.ID}, {"bad-id"}, make([]string, 11)} {
+			if _, e := tasks.WorkflowStates(ctx, project, actor, q, permit); !errors.Is(e, domain.ErrDevelopment) {
+				t.Fatal("accepted invalid workflow selection", e)
+			}
+		}
 		provider.observed = review
 		provider.observed.Head = strings.Repeat("f", 40)
 		if err := tasks.Poll(ctx); !errors.Is(err, domain.ErrFlowConflict) || get().Instance != "" {
@@ -5344,6 +5442,24 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if running.Instance != review.InstanceID() || len(running.Runs) != 2 || running.Runs[0].Run == "" || running.Runs[1].State != "WAITING" {
 			t.Fatal("running", running)
 		}
+		trace := running.Trace
+		if trace == nil || trace.Version == 0 || trace.Start.Revision <= trace.Version || trace.Start.Digest != review.Digest ||
+			trace.Start.Trigger != review.Trigger() || trace.Start.ID != running.Instance || !trace.Graph.Valid(true) ||
+			len(trace.Events) != 1 || trace.Events[0].Sequence != 1 || trace.Events[0].Kind != domain.WorkflowInvoked ||
+			trace.Events[0].Run != running.Runs[0].Run || trace.Events[0].Node != running.Runs[0].Node ||
+			trace.Events[0].Input != running.Runs[0].Check.Input || trace.Events[0].At.Before(trace.Start.At) ||
+			trace.Start.Targets[running.Runs[0].Pipeline].ContentDigest != running.Runs[0].Check.Revision {
+			t.Fatal("wrong activation or invocation in workflow trace", trace)
+		}
+		if directory, err := tasks.Read(ctx, project, actor, "", permit); err != nil || len(directory.Items) == 0 {
+			t.Fatal("missing task directory", err)
+		} else {
+			for _, row := range directory.Items {
+				if row.Trace != nil || row.Runs != nil {
+					t.Fatal("disclosed trace in directory")
+				}
+			}
+		}
 		denied := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
 			if a == iamv1.ActionDevOpsRunRead {
 				return port.Authorization{}, port.ErrActionDenied
@@ -5353,6 +5469,20 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if got, err := tasks.Read(ctx, project, actor, d.ID, denied); !errors.Is(err, port.ErrPermissionDenied) || len(got.Items) > 0 {
 			t.Fatal("disclosed run", err)
 		}
+		if summary, e := tasks.WorkflowStates(ctx, project, actor, []string{review.ID}, denied); e != nil || len(summary.Items) != 0 {
+			t.Fatal("exposed flow status without run grant", summary, e)
+		}
+		invoked := running.Runs[0]
+		link := tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, invoked.Check.Input, permit)
+		if link == nil || link.ID != review.ID || link.Title != review.Title || link.Instance != running.Instance || link.Node != invoked.Node {
+			t.Fatal("missing exact task", link)
+		}
+		if tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, invoked.Check.Input, denied) != nil ||
+			tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, "different", permit) != nil ||
+			tasks.TaskForRun(ctx, project, actor, invoked.Run, "other-pipeline", invoked.Check.Input, permit) != nil {
+			t.Fatal("disclosed unauthorized or mismatched task")
+		}
+		assertList(review, "RUNNING")
 		succeed(running.Runs[0].Run)
 		if err := tasks.Poll(ctx); err != nil {
 			t.Fatal(err)
@@ -5361,13 +5491,27 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if next.Run == "" || next.Run == running.Runs[0].Run {
 			t.Fatal("second step", next)
 		}
+		if link := tasks.TaskForRun(ctx, project, actor, next.Run, next.Pipeline, next.Check.Input, permit); link == nil || link.Node != next.Node || link.ID != review.ID {
+			t.Fatal("wrong subsequent node", link)
+		}
+		if tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, invoked.Check.Input, func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if id == next.Run {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}
+			return permit(a, k, id)
+		}) != nil {
+			t.Fatal("disclosed task without sibling grant")
+		}
 		succeed(next.Run)
 		for range 2 {
 			if err := tasks.Poll(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if done := get(); done.StateOfFlow != "SUCCEEDED" || done.Runs[1].Run != next.Run || done.Instance != running.Instance {
+		if done := get(); done.StateOfFlow != "SUCCEEDED" || done.Runs[1].Run != next.Run || done.Instance != running.Instance ||
+			done.Trace == nil || len(done.Trace.Events) != 4 || done.Trace.Events[0] != trace.Events[0] ||
+			done.Trace.Events[1].Outcome != devopsv1.PipelineRunSucceeded || done.Trace.Events[2].Run != next.Run ||
+			done.Trace.Events[3].Kind != domain.WorkflowCompleted || done.Trace.Events[3].Run != next.Run {
 			t.Fatal("result", done)
 		}
 
@@ -5426,6 +5570,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if _, e := qa.Test(ctx, project, actor, wrong, "test", permit); !errors.Is(e, domain.ErrFlowConflict) {
 			t.Fatal("substituted merge", e)
 		}
+		if item := inbox(qa, actor, permit, review.ID); item.State != "AVAILABLE" {
+			t.Fatal("missing testing prompt", item)
+		}
 		first, e := qa.Test(ctx, project, actor, handoff, "test", permit)
 		if e != nil || first.Event.Actor != lead.Owner {
 			t.Fatal("handoff", e)
@@ -5444,6 +5591,21 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		if g := gate(); g.Pending != 1 || g.Passed != 0 {
 			t.Fatal(g)
+		}
+		if item := inbox(qa, another, asPeer, review.ID); item.State != "VERIFY" || item.TestVersion != 1 || item.WorkflowState != "" {
+			t.Fatal("missing test", item)
+		}
+		if item := inbox(qa, another, refused, review.ID); item.ID != "" {
+			t.Fatal("denied reviewer", item)
+		}
+		if item := inbox(qa, actor, permit, review.ID); item.ID != "" {
+			t.Fatal("developer got QA task", item)
+		}
+		if ov, e := qa.Overview(ctx, project, another, asPeer); e != nil || ov.PendingTests == nil || *ov.PendingTests != 1 || ov.Work == nil || len(ov.Work.Items) != 0 {
+			t.Fatal("task data in reviewer overview or missing pending count", ov, e)
+		}
+		if ov, e := qa.Overview(ctx, project, another, refused); e != nil || ov.PendingTests != nil {
+			t.Fatal("review count without review grant", ov, e)
 		}
 		if p, e := qa.Tests(ctx, project, another, "", asPeer); e != nil || len(p.Items) != 1 || p.Items[0].TestStatus != "PENDING" || p.Items[0].ID != review.ID || !p.Testing {
 			t.Fatal("inbox scope", e)
@@ -5468,6 +5630,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if p, e := qa.Read(ctx, project, actor, review.ID, permit); e != nil || p.Items[0].TestStatus != "RETURNED" || p.Items[0].Tests.Events[1].Note != decision.Note {
 			t.Fatal("return not visible", e)
 		}
+		if item := inbox(qa, actor, permit, review.ID); item.State != "RETURNED" || item.TestVersion != 2 {
+			t.Fatal("missing return", item)
+		}
 		handoff.Expected, handoff.Note = 2, "Included alternate address evidence"
 		if _, e := qa.Test(ctx, project, actor, handoff, "test", permit); !errors.Is(e, domain.ErrFlowConflict) {
 			t.Fatal("changed replay", e)
@@ -5478,6 +5643,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if _, e := qa.Test(ctx, project, another, decision, "stale", asPeer); !errors.Is(e, domain.ErrFlowConflict) {
 			t.Fatal("stale verdict", e)
 		}
+		if item := inbox(qa, another, asPeer, review.ID); item.State != "VERIFY" || item.TestVersion != 3 {
+			t.Fatal("missing retest", item)
+		}
 		decision.Action, decision.Expected, decision.Note = "PASS", 3, "Both address cases verified"
 		verdicts := make(chan error, 2)
 		for _, key := range []string{"pass-one", "pass-two"} {
@@ -5486,6 +5654,12 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		a1, a2 := <-verdicts, <-verdicts
 		if !(a1 == nil && errors.Is(a2, domain.ErrFlowConflict) || a2 == nil && errors.Is(a1, domain.ErrFlowConflict)) {
 			t.Fatal("duplicate verdict", a1, a2)
+		}
+		if item := inbox(qa, another, asPeer, review.ID); item.ID != "" {
+			t.Fatal("completed test still in inbox", item)
+		}
+		if ov, e := qa.Overview(ctx, project, actor, permit); e != nil || ov.Work == nil || ov.Work.Merged != 1 || ov.Work.Passed != 1 || ov.Work.InReview != 0 {
+			t.Fatal("merge and independent test verdict not reconciled", ov, e)
 		}
 		if g := gate(); g.Passed != 1 || g.OpenDefects != 0 {
 			t.Fatal(g)
@@ -5556,6 +5730,16 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if e != nil || len(member.Items) != 1 || member.Items[0].ID != delegated.ID || len(member.Plan.Requirements) != 1 || member.CanPlan || len(member.Assignees) != 1 {
 			t.Fatal("assignee scope", e)
 		}
+		if item := inbox(team, actor, permit, delegated.ID); item.ID != "" {
+			t.Fatal("assigned to someone else", item)
+		}
+		if item := inbox(team, another, asPeer, delegated.ID); item.State != domain.TaskTodo {
+			t.Fatal("assignee missing", item)
+		}
+		ov, oe := team.Overview(ctx, project, actor, permit)
+		if oe != nil || ov.Work == nil || !ov.Work.CanPlan || len(ov.Work.Items) == 0 || ov.Work.Items[0].ID != delegated.ID || ov.Work.Items[0].Owner != another.Subject.ID {
+			t.Fatal("missing assigned work", ov, oe)
+		}
 		if mine, e := team.Read(ctx, project, actor, delegated.ID, permit); e != nil || len(mine.Items) != 1 {
 			t.Fatal("planner visibility", e)
 		}
@@ -5608,12 +5792,62 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if other.Instance == running.Instance || len(other.Runs) != 2 || other.Runs[0].Run == running.Runs[0].Run {
 			t.Fatal("task reused previous check", other)
 		}
+		if a, b := other.Runs[0], other.Runs[1]; a.Name == "" || a.Check == nil || a.Check.State != "QUEUED" || a.Check.Issue != nil || a.Check.Input == "" || a.Check.Input == running.Runs[0].Check.Input || b.Check != nil {
+			t.Fatal("wrong invoked run or exposed a waiting node", a, b)
+		}
 		finishRun(other.Runs[0].Run, true)
+		pending := get()
+		assertList(pending.DevelopmentTask, "RUNNING")
+		if pending.Trace == nil || len(pending.Trace.Events) != 1 || pending.Trace.Events[0].Outcome != "" {
+			t.Fatal("added an unacknowledged pipeline result to the journal", pending.Trace)
+		}
+		if n := pending.Runs[0]; pending.StateOfFlow != "RUNNING" || n.State != "RUNNING" || n.Check == nil || n.Check.State != "FAILED" || n.Check.Issue == nil || n.Check.Issue.Stage != "FETCH" || n.Check.Issue.Reason != "DEADLINE_EXCEEDED" || n.Check.CompletedAt == nil {
+			t.Fatal("pipeline settlement must not stand in for the workflow acknowledgement", pending.Runs)
+		}
+		if got, err := tasks.Read(ctx, project, actor, d.ID, denied); !errors.Is(err, port.ErrPermissionDenied) || len(got.Items) > 0 {
+			t.Fatal("disclosed failure after run grant loss", err)
+		}
 		if err := restart().Poll(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if failed := get(); failed.StateOfFlow != "FAILED" || failed.Runs[0].State != "FAILED" || failed.Runs[1].State != "SKIPPED" || failed.Runs[1].Run != "" {
+		if failed := get(); failed.Trace == nil || len(failed.Trace.Events) != 2 || failed.Trace.Events[1].Outcome != devopsv1.PipelineRunFailed ||
+			failed.Trace.Events[1].Run != pending.Runs[0].Run || failed.StateOfFlow != "FAILED" || failed.Runs[0].State != "FAILED" || failed.Runs[1].State != "SKIPPED" || failed.Runs[1].Run != "" ||
+			failed.Runs[1].Check != nil || failed.Runs[0].Check == nil || failed.Runs[0].Check.Input != pending.Runs[0].Check.Input || failed.Runs[0].Check.Issue == nil || *failed.Runs[0].Check.Issue != *pending.Runs[0].Check.Issue {
 			t.Fatal("continued after checkout timeout", failed)
+		}
+		assertList(pending.DevelopmentTask, "FAILED")
+		t.Run("task access withdrawn before sending the personal page", func(t *testing.T) {
+			list := actor
+			list.Resource.ID = "collection"
+			list.List = true
+			read := false
+			got, err := ledger.PersonalWork(ctx, list, "", func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if read && a == iamv1.ActionDevOpsRunRead && id == pending.Runs[0].Run {
+					return port.Authorization{}, port.ErrPermissionDenied
+				}
+				return permit(a, k, id)
+			}, func() (port.Authorization, error) { return port.Authorization{}, port.ErrPermissionDenied }, func(viewer port.Authorization, auth mainline.ProjectAuthorization) ([]domain.PersonalTask, error) {
+				items, e := tasks.PersonalTasks(ctx, viewer, runadmission.TaskAuthorization(auth))
+				read = true
+				return items, e
+			})
+			if !errors.Is(err, port.ErrPermissionDenied) || got.Items != nil {
+				t.Fatal("withdrawn grant", got, err)
+			}
+		})
+		if item := inbox(tasks, actor, denied, pending.ID); item.ID != "" {
+			t.Fatal("workflow after run denial", item)
+		}
+		issues, err := tasks.WorkflowStates(ctx, project, actor, []string{pending.ID}, permit)
+		if err != nil || len(issues.Items) != 1 {
+			t.Fatal("missing interruption", issues, err)
+		}
+		if a := issues.Items[0].Attention; a == nil || a.Node != pending.Runs[0].Node || a.Name != pending.Runs[0].Name || a.Count != 1 ||
+			a.State != "FAILED" || a.Reason != "" || a.Issue == nil || *a.Issue != *pending.Runs[0].Check.Issue {
+			t.Fatal("interruption must agree with the first failed node", a)
+		}
+		if hidden, e := tasks.WorkflowStates(ctx, project, actor, []string{pending.ID}, denied); e != nil || len(hidden.Items) != 0 {
+			t.Fatal("exposed interruption after revocation", hidden, e)
 		}
 		handoff.ID, handoff.Expected = d.ID, 0
 		if _, e := qa.Test(ctx, project, actor, handoff, "failed-test", permit); !errors.Is(e, domain.ErrFlowConflict) {
@@ -5642,6 +5876,18 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		original, e := service.Change(ctx, project, actor, create, "defective", permit)
 		if e != nil {
 			t.Fatal(e)
+		}
+		for _, deny := range []iamv1.Action{"", iamv1.ActionDevOpsRequirementEdit, iamv1.ActionDevOpsReleaseStart} {
+			check := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if action == deny {
+					return port.Authorization{}, port.ErrActionDenied
+				}
+				return permit(action, kind, id)
+			}
+			view, err := service.Read(ctx, project, actor, original.ID, check)
+			if err != nil || len(view.Items) != 1 || view.CanDevelop != (deny == "") || view.CanRequestTest != (deny != iamv1.ActionDevOpsRequirementEdit) {
+				t.Fatalf("denied %s: develop=%v request=%v %v", deny, view.CanDevelop, view.CanRequestTest, err)
+			}
 		}
 		read := func(who port.Authorization, grant runadmission.TaskAuthorization, id string) runadmission.DevelopmentView {
 			p, e := service.Read(ctx, project, who, id, grant)
@@ -5772,17 +6018,17 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			t.Fatal(g)
 		}
 		req.Expected = &v1
-		req.Criteria = "New criteria"
+		req.Title, req.Criteria = "Address updated", "New criteria"
 		if _, e := ledger.Requirement(ctx, "", project, "address", 0, actor, &req, "next-revision", permit); e != nil {
 			t.Fatal("new revision", e)
 		}
 		if g := gate(); g.Status != "STALE" || g.Total != 0 || g.Revision != 2 {
 			t.Fatal(g)
 		}
-		if v := read(actor, permit, original.ID); v.Defect.Status != "STALE" {
-			t.Fatal("outdated defect")
+		if v := read(actor, permit, original.ID); v.Defect.Status != "STALE" || v.RequirementTitle != "Address" || v.RequirementVersion != 1 || v.LatestRequirementVersion != 2 {
+			t.Fatal("repair lost its original requirement")
 		}
-		if p, e := qa.Tests(ctx, project, another, review.ID, asPeer); e != nil || p.Items[0].TestStatus != "STALE" || p.Items[0].Tests.Criteria != "check address" || len(p.Items[0].Tests.Events) != 4 {
+		if p, e := qa.Tests(ctx, project, another, review.ID, asPeer); e != nil || p.Items[0].TestStatus != "STALE" || p.Items[0].RequirementTitle != "Address" || p.Items[0].LatestRequirementVersion != 2 || p.Items[0].Tests.Criteria != "check address" || len(p.Items[0].Tests.Events) != 4 {
 			t.Fatal("QA followed another requirement revision", e)
 		}
 
