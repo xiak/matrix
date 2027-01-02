@@ -78,6 +78,38 @@ export function gitLabURL(site: GitLabWeb | undefined, binding: string, target: 
   }
 }
 
+// Treat a pasted URL as an identifier only. Never resolve its host or send it
+// to a service. Compare against links this project can already display.
+export function gitLabMR(value: string) {
+  const text = value.trim();
+  if (text.length > 820) return;
+  const match = /^(https?:\/\/[^/?#\\]+)\/([^?#\\]+)\/-\/merge_requests\/([1-9]\d{0,15})\/?$/i.exec(text);
+  if (!match?.[1] || !match[2] || !match[3] || !validRepositoryPath(match[2])) return;
+  const origin = match[1].toLowerCase();
+  const iid = Number(match[3]);
+  if (!validGitLabOrigin(origin.replace(/^http:/, "https:")) || !Number.isSafeInteger(iid)) return;
+  return { iid, href: origin + text.slice(match[1].length).replace(/\/$/, "") };
+}
+
+export async function matchGitLabMR(client: Pick<ReturnType<typeof repositoryBindingsClient>, "list">,
+  mr: NonNullable<ReturnType<typeof gitLabMR>>, scope: string | undefined, signal: AbortSignal) {
+  let after: string | undefined;
+  let match: GitLabWeb | undefined;
+  do {
+    const page = await client.list(after, signal);
+    signal.throwIfAborted();
+    for (const site of page.gitLab ?? []) {
+      const binding = site.repositoryBindingId;
+      if (scope && scope !== binding || gitLabURL(site, binding, { kind: "mr", iid: mr.iid }) !== mr.href) continue;
+      if (match) return "ambiguous";
+      match = site;
+    }
+    if (scope && page.items.some(item => item.metadata.id === scope)) break;
+    after = page.nextAfter;
+  } while (after);
+  return match ?? "unmatched";
+}
+
 // Split the original text before URL normalization can silently remove a
 // path component. Never forward userinfo, query strings or fragments.
 export function repositoryAddress(value: string, provider: RepositorySource["provider"]): RepositoryAddress | undefined {

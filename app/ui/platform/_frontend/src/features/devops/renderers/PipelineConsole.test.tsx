@@ -6658,6 +6658,112 @@ const selectedRun = () => document.querySelector("section[data-flow-id]")?.getAt
 const selectStage = (key: string) => fireEvent.click(document.querySelector('button[data-stage="' + key + '"]')!);
 const reloadChanges = () => fireEvent.click(document.querySelector('[data-action="refresh-changes"]')!);
 
+const linkedMR = "https://gitlab." + "long-host-label-".repeat(3) + "example.test/shop/checkout/-/merge_requests/23";
+const linkedBinding = (id: string) => {
+  const record = repoItem(id, "gitlab-team");
+  const item = { ...record, status: { health: "READY", reason: "OBSERVED", observedAt: record.metadata.updatedAt } };
+  const site = { bindingDigest: digest, repositoryBindingId: id, repositoryPath: item.spec.repositoryPath, origin: new URL(linkedMR).origin };
+  return { item, site };
+};
+function pasteMR(input: HTMLElement, text: string) {
+  fireEvent.paste(input, { clipboardData: { getData: () => text } });
+}
+
+it("resolves a pasted GitLab MR across authorized pages without storing or forwarding the address", async () => {
+  const { item, site } = linkedBinding(archiveRow.repositoryBindingId);
+  const calls = changesAPI(path => {
+    if (path === "projects/sales/repository-bindings") return repoPage([repoItem("apple")], { nextAfter: "apple" });
+    if (path.endsWith("repository-bindings?after=apple")) return repoPage([item], { gitLab: [site] });
+    if (path.endsWith("/changes")) return listPage([archiveRow]);
+    if (path.includes("/changes?")) {
+      const query = new URLSearchParams(path.split("?")[1] ?? "");
+      return page([archiveRow], { projectId: "sales", changeNumber: Number(query.get("changeNumber")), bindingDigest: query.get("bindingDigest") ?? undefined });
+    }
+    return Response.json(archive);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
+  const input = screen.getByRole("searchbox") as HTMLInputElement;
+  expect(linkedMR.length).toBeGreaterThan(input.maxLength);
+  pasteMR(input, linkedMR);
+  expect(selectedRun()).toBeUndefined();
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(input.value).toBe("!23");
+  const run = document.querySelector("[data-run-id]")?.textContent;
+  expect(run).toContain(archiveRow.headCommit.slice(0, 8));
+  expect(run).not.toContain(archiveRow.repositoryBindingId);
+  expect(document.querySelector("[data-action=clear-repository]")?.textContent).toContain(archiveRow.repositoryBindingId);
+  expect(calls.mock.calls.some(([url]) => url.endsWith("?repositoryBindingId=checkout-bind&bindingDigest=" + encodeURIComponent(digest) + "&changeNumber=23"))).toBe(true);
+  expect(JSON.stringify(window.history.state)).not.toContain(site.origin);
+  fireEvent.change(input, { target: { value: "MR !23" } });
+  expect(document.querySelector("[data-action=clear-repository]")).toBeNull();
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(calls.mock.calls.some(([url]) => url.endsWith("/changes?changeNumber=23"))).toBe(true);
+  expect(calls.mock.calls.every(([url]) => !url.includes("gitlab") && !url.includes("/merge_requests/"))).toBe(true);
+});
+
+it("rejects malformed, foreign and ambiguous GitLab MR links without a number-only fallback", async () => {
+  const east = linkedBinding("a-east"), west = linkedBinding("b-west");
+  const calls = changesAPI(path => path.endsWith("/repository-bindings") ?
+    repoPage([east.item, west.item], { gitLab: [east.site, west.site] }) :
+    path.endsWith("/changes") ? listPage([archiveRow]) : Response.json(archive));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
+  const input = screen.getByRole("searchbox");
+  const reads = calls.mock.calls.length;
+  for (const value of [linkedMR + "?token=private", linkedMR + "#private", linkedMR.replace("gitlab.", "private@gitlab."),
+    linkedMR.replace("shop", "other/../shop"), linkedMR + "00000000000000000", "!00023", "#9007199254740992"]) {
+    if (value.startsWith("http")) pasteMR(input, value);
+    else fireEvent.change(input, { target: { value } });
+    expect(document.querySelector("[data-mr-error]")).toBeTruthy();
+    expect(selectedRun()).toBeUndefined();
+    expect(JSON.stringify(window.history.state)).not.toContain("private");
+  }
+  expect(calls.mock.calls.length).toBe(reads);
+  pasteMR(input, linkedMR.replace("gitlab.", "other."));
+  await screen.findByText(/没有可核对的仓库|No verifiable repository/);
+  pasteMR(input, linkedMR);
+  await screen.findByText(/多个仓库绑定|Multiple bindings/);
+  expect(calls.mock.calls.slice(reads).every(([url]) => url.endsWith("/repository-bindings"))).toBe(true);
+  expect(document.querySelector("[data-run-id]")).toBeNull();
+});
+
+it("discards a late GitLab MR lookup and rejects a wrong MR or binding digest in the page", async () => {
+  const { item, site } = linkedBinding(archiveRow.repositoryBindingId);
+  let finish!: (value: Response) => void;
+  const late = new Promise<Response>(resolve => { finish = resolve; });
+  let requests = 0;
+  const calls = changesAPI(path => {
+    if (path.endsWith("/repository-bindings")) return ++requests === 1 ? late : repoPage([item], { gitLab: [site] });
+    if (path.endsWith("/changes")) return listPage([archiveRow]);
+    if (path.includes("/changes?")) return page([archiveRow], {
+      projectId: "sales", changeNumber: path.includes("changeNumber=24") ? 24 : 23
+    });
+    return Response.json(archive);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
+  const input = screen.getByRole("searchbox") as HTMLInputElement;
+  pasteMR(input, linkedMR);
+  await waitFor(() => expect(requests).toBe(1));
+  fireEvent.change(input, { target: { value: "!24" } });
+  await act(async () => finish(repoPage([item], { gitLab: [site] })));
+  await screen.findByText(/无法确认交付结果|could not be verified/);
+  expect(input.value).toBe("!24");
+  expect(document.querySelector("[data-run-id]")).toBeNull();
+  pasteMR(input, linkedMR);
+  await screen.findByText(/无法确认交付结果|could not be verified/);
+  expect(requests).toBe(2);
+  expect(document.querySelector("[data-run-id]")).toBeNull();
+  expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(1);
+});
+
 it("opens the exact archive directly from a task, keeps regular selections on demand, and clears output after revocation", async () => {
   let denied = false;
   const logPath = "runs/" + runId + "/logs?afterSequence=0";

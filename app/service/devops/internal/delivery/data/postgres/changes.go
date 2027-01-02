@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -17,26 +18,28 @@ func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anc
 	sql := `SELECT r.id,r.pipeline_id,r.created_at,r.state,r.document
 	FROM delivery.repository_checks r WHERE r.tenant_id=$1 AND r.project_id=$2
 	AND ($7='' OR r.repository_binding_id=$7)
+	AND ($8='0' OR r.document#>>'{input,change,number}'=$8)
+	AND ($9='' OR r.document#>>'{input,repositoryBindingDigest}'=$9)
 	AND ($3='' OR r.pipeline_id=$3) AND ($4='' OR r.state=$4)
 	AND ($5='' OR strpos(lower(r.pipeline_id),$5)>0 OR strpos(lower(r.repository_binding_id),$5)>0
 		OR strpos(r.id,$5)>0 OR strpos(r.document#>>'{input,change,headCommit}',$5)>0
 		OR strpos('mr #'||(r.document#>>'{input,change,number}'),$5)>0)`
-	args := []any{t.auth.TenantID, t.auth.Resource.ID, q.Pipeline, q.Status, strings.ToLower(q.Query), limit, q.Binding}
+	args := []any{t.auth.TenantID, t.auth.Resource.ID, q.Pipeline, q.Status, strings.ToLower(q.Query), limit, q.Binding, strconv.FormatUint(q.Number, 10), q.BindingDigest}
 	if q.OwnReplays {
 		if anchor != "" || t.auth.Subject.Kind != devops.SubjectUser {
 			return nil, domain.ErrPublicationDenied
 		}
-		sql += " AND r.state IN ('FAILED','SUCCEEDED') AND r.document#>>'{replay,requestedBy,kind}'='USER' AND r.document#>>'{replay,requestedBy,id}'=$8"
+		sql += " AND r.state IN ('FAILED','SUCCEEDED') AND r.document#>>'{replay,requestedBy,kind}'='USER' AND r.document#>>'{replay,requestedBy,id}'=$10"
 		args = append(args, t.auth.Subject.ID)
 	}
 	if anchor != "" {
-		sql += " AND r.id=$8"
+		sql += " AND r.id=$10"
 		args = append(args, anchor)
 	} else if after.RunID != "" {
 		if q.OwnReplays {
-			sql += " AND (r.created_at,r.id)<($9,$10)"
+			sql += " AND (r.created_at,r.id)<($11,$12)"
 		} else {
-			sql += " AND (r.created_at,r.id)<($8,$9)"
+			sql += " AND (r.created_at,r.id)<($10,$11)"
 		}
 		args = append(args, after.StartedAt, after.RunID)
 	}
@@ -60,6 +63,7 @@ func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anc
 			return nil, domain.ErrPublicationDenied
 		}
 		row.StartedAt, row.UpdatedAt = r.CreatedAt.UTC(), r.UpdatedAt.UTC()
+		row.BindingDigest = r.Input.RepositoryBindingDigest
 		row.BindingID, row.InputDigest = r.Input.RepositoryBindingID, r.InputDigest
 		row.Number, row.Head, row.Revision = r.Input.Change.Number, r.Input.Change.HeadCommit, r.Input.PipelineRevisionDigest
 		if r.Replay != nil {

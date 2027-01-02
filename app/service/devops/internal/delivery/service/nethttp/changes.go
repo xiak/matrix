@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,12 +34,21 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for name, values := range q {
-		if len(values) != 1 || values[0] == "" || (name != "pipelineId" && name != "repositoryBindingId" && name != "q" && name != "status" && name != "after") {
+		if len(values) != 1 || values[0] == "" || (name != "pipelineId" && name != "repositoryBindingId" && name != "changeNumber" && name != "bindingDigest" && name != "q" && name != "status" && name != "after") {
 			invalid()
 			return
 		}
 	}
 	filter := mainline.ChangeFilter{Binding: devops.ResourceID(q.Get("repositoryBindingId")), Pipeline: devops.ResourceID(q.Get("pipelineId")), Status: devops.PipelineRunState(q.Get("status")), Query: q.Get("q"), After: q.Get("after")}
+	filter.BindingDigest = q.Get("bindingDigest")
+	if raw := q.Get("changeNumber"); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || n == 0 || strconv.FormatUint(n, 10) != raw {
+			invalid()
+			return
+		}
+		filter.Number = n
+	}
 	if !filter.Valid() || (run != "" && (devops.ValidatePipelineRunID("runId", run) != nil || len(q) != 1 || filter.Pipeline == "")) {
 		invalid()
 		return
@@ -124,11 +134,24 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A pasted MR link may only identify a currently readable GitLab destination.
+	// Recheck once the per-pipeline lookups finish, including on cursor errors.
+	visible := func() bool {
+		return filter.BindingDigest == "" || v.gitLabWeb(r, a, project, filter.Binding, filter.BindingDigest) != nil
+	}
+	if !visible() {
+		writeDelivery(w, r, nil, domain.ErrPublicationDenied)
+		return
+	}
 	page, e := v.config.Mainline.Changes(r.Context(), project, a, collection, filter, func(id devops.ResourceID) (port.Authorization, error) {
 		return v.authorizeMember(r, collection, id)
 	})
 	if errors.Is(e, port.ErrUnauthenticated) {
 		writeAuthorizationError(w, requestID(r), e)
+		return
+	}
+	if !visible() {
+		writeDelivery(w, r, nil, domain.ErrPublicationDenied)
 		return
 	}
 	writeDelivery(w, r, page, e)

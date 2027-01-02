@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,16 +21,20 @@ const changePageSize = 20
 var cursorPattern = regexp.MustCompile("^(pipeline-run-[a-f0-9]{48})[.][a-f0-9]{64}$")
 
 type ChangeFilter struct {
-	OwnReplays bool
-	Binding    devops.ResourceID
-	Pipeline   devops.ResourceID
-	Query      string
-	Status     devops.PipelineRunState
-	After      string
+	OwnReplays    bool
+	Binding       devops.ResourceID
+	Pipeline      devops.ResourceID
+	Query         string
+	Number        uint64
+	BindingDigest string
+	Status        devops.PipelineRunState
+	After         string
 }
 
 func (q ChangeFilter) Valid() bool {
-	if q.Binding != "" && devops.ValidateID("repositoryBindingId", string(q.Binding)) != nil ||
+	if q.Number > devops.MaximumContractInteger || q.Number != 0 && (q.Query != "" || q.OwnReplays) ||
+		q.BindingDigest != "" && (q.Binding == "" || q.Number == 0 || devops.ValidateDigest("bindingDigest", q.BindingDigest) != nil) ||
+		q.Binding != "" && devops.ValidateID("repositoryBindingId", string(q.Binding)) != nil ||
 		q.Pipeline != "" && devops.ValidateID("pipelineId", string(q.Pipeline)) != nil ||
 		q.Status != "" && !slices.Contains(devops.PipelineRunStates(), q.Status) ||
 		q.After != "" && !cursorPattern.MatchString(q.After) ||
@@ -47,24 +52,33 @@ func (q ChangeFilter) Valid() bool {
 // Only immutable source identifiers and the current check are listed.
 // A successful check alone is never a deployment receipt.
 type ProjectChange struct {
-	PipelineID  devops.ResourceID       `json:"pipelineId"`
-	BindingID   devops.ResourceID       `json:"repositoryBindingId"`
-	InputDigest string                  `json:"inputDigest"`
-	RunID       devops.ResourceID       `json:"runId"`
-	Number      uint64                  `json:"changeNumber"`
-	Head        string                  `json:"headCommit"`
-	Revision    string                  `json:"revisionDigest"`
-	CheckState  devops.PipelineRunState `json:"checkState"`
-	StartedAt   time.Time               `json:"startedAt"`
-	UpdatedAt   time.Time               `json:"updatedAt"`
-	ReplayOf    devops.ResourceID       `json:"replayOfRunId,omitempty"`
+	BindingDigest string                  `json:"-"`
+	PipelineID    devops.ResourceID       `json:"pipelineId"`
+	BindingID     devops.ResourceID       `json:"repositoryBindingId"`
+	InputDigest   string                  `json:"inputDigest"`
+	RunID         devops.ResourceID       `json:"runId"`
+	Number        uint64                  `json:"changeNumber"`
+	Head          string                  `json:"headCommit"`
+	Revision      string                  `json:"revisionDigest"`
+	CheckState    devops.PipelineRunState `json:"checkState"`
+	StartedAt     time.Time               `json:"startedAt"`
+	UpdatedAt     time.Time               `json:"updatedAt"`
+	ReplayOf      devops.ResourceID       `json:"replayOfRunId,omitempty"`
+}
+
+func (q ChangeFilter) matches(row ProjectChange) bool {
+	return (q.Binding == "" || row.BindingID == q.Binding) &&
+		(q.Number == 0 || row.Number == q.Number) &&
+		(q.BindingDigest == "" || row.BindingDigest == q.BindingDigest)
 }
 
 type ChangePage struct {
-	Scope     devops.ResourceScope `json:"scope"`
-	ProjectID devops.ResourceID    `json:"projectId"`
-	Items     []ProjectChange      `json:"items"`
-	NextAfter string               `json:"nextAfter,omitempty"`
+	Number        uint64               `json:"changeNumber,omitempty"`
+	BindingDigest string               `json:"bindingDigest,omitempty"`
+	Scope         devops.ResourceScope `json:"scope"`
+	ProjectID     devops.ResourceID    `json:"projectId"`
+	Items         []ProjectChange      `json:"items"`
+	NextAfter     string               `json:"nextAfter,omitempty"`
 }
 
 type ChangeDetail struct {
@@ -113,6 +127,9 @@ func (q ChangeFilter) cursor(a port.Authorization, row ProjectChange) string {
 	binding := strings.Join([]string{"devops-changes-v1", string(a.TenantID), string(a.Subject.Kind), a.Subject.ID,
 		a.Resource.ID, string(q.Binding), string(q.Pipeline), q.Query, string(q.Status), string(row.PipelineID), string(row.RunID),
 		row.StartedAt.UTC().Format(time.RFC3339Nano), row.InputDigest}, "\x00")
+	if q.Number != 0 {
+		binding += "\x00" + strconv.FormatUint(q.Number, 10) + "\x00" + q.BindingDigest
+	}
 	return string(row.RunID) + "." + strings.TrimPrefix(domain.ContentDigest([]byte(binding)), "sha256:")
 }
 
@@ -127,7 +144,7 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 	if !canListChanges(project, a, collection) || !q.Valid() || authorize == nil {
 		return ChangePage{}, domain.ErrPublicationDenied
 	}
-	page := ChangePage{Scope: devops.ResourceScope{TenantID: a.TenantID}, ProjectID: project, Items: []ProjectChange{}}
+	page := ChangePage{Number: q.Number, BindingDigest: q.BindingDigest, Scope: devops.ResourceScope{TenantID: a.TenantID}, ProjectID: project, Items: []ProjectChange{}}
 	permissions := make(map[devops.ResourceID]bool)
 	visible := func(id devops.ResourceID) (bool, error) {
 		if allow, ok := permissions[id]; ok {
@@ -166,7 +183,7 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 			return ChangePage{}, err
 		}
 		if anchor != "" {
-			if len(rows) != 1 || rows[0].RunID != anchor || q.Binding != "" && rows[0].BindingID != q.Binding || q.cursor(a, rows[0]) != q.After {
+			if len(rows) != 1 || rows[0].RunID != anchor || !q.matches(rows[0]) || q.cursor(a, rows[0]) != q.After {
 				return ChangePage{}, ErrStale
 			}
 			ok, e := visible(rows[0].PipelineID)
@@ -180,7 +197,7 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 			continue
 		}
 		for _, row := range rows {
-			if q.Binding != "" && row.BindingID != q.Binding ||
+			if !q.matches(row) ||
 				after.RunID != "" && (row.StartedAt.After(after.StartedAt) || row.StartedAt.Equal(after.StartedAt) && row.RunID >= after.RunID) {
 				return ChangePage{}, errEvidence
 			}

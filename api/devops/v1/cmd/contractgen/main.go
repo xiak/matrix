@@ -991,6 +991,8 @@ func projectChangesOperation(detail bool) object {
 	} else {
 		params = append(params,
 			object{"name": "repositoryBindingId", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Restrict the search and its cursor to one repository binding."},
+			object{"name": "changeNumber", "in": "query", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "description": "Exact positive MR number in decimal without leading zeros. Mutually exclusive with q."},
+			object{"name": "bindingDigest", "in": "query", "schema": object{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "description": "Resolve a GitLab MR only against its readable current binding and the same frozen binding in each run. Requires repositoryBindingId and changeNumber."},
 			object{"name": "after", "in": "query", "schema": projectCursor(), "description": "Use nextAfter from the same authorized search. Restart on 409."},
 			object{"name": "status", "in": "query", "schema": openapi31.Ref("PipelineRunState"), "description": "Filter the check, independently of deployment."},
 			object{"name": "q", "in": "query", "schema": object{"type": "string", "maxLength": 96, "pattern": "^[!-~]([ -~]*[!-~])?$"}, "description": "Literal case-insensitive match on MR number, head commit, run, pipeline or binding ID."})
@@ -2006,7 +2008,7 @@ func deliverySchemas(s object) {
 		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,
 	}, "replayOfRunId")
-	closed("ProjectChangePage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ProjectChange", 0, 20), "nextAfter": projectCursor()}, "nextAfter")
+	closed("ProjectChangePage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ProjectChange", 0, 20), "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "bindingDigest": digest, "nextAfter": projectCursor()}, "changeNumber", "bindingDigest", "nextAfter")
 	modulePath := object{"type": "string", "maxLength": 256, "pattern": "^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$"}
 	versionText := object{"type": "string", "maxLength": 96, "pattern": "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?([+]incompatible)?$"}
 	closed("GoModuleVersion", object{"path": modulePath, "version": versionText})

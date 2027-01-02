@@ -361,6 +361,12 @@
   .project .selector .runs { padding: .25rem 0; max-height: 14rem; }
   .project .detail { border-block-start: var(--xiak-border-subtle); }
 }
+@container changes (max-width: 18rem) {
+  /* Keep a four-digit MR visible beside the full-size touch target. */
+  .project [data-clearable] input[name="flow-search"] {
+    padding-inline: var(--xiak-spacing-narrow) calc(var(--xiak-control-height-small) + var(--xiak-spacing-narrow));
+  }
+}
 @container changes (max-width: 38rem) {
   .metrics span { display: none; }
   button.metrics { width: var(--xiak-control-height); padding-inline: 0; }

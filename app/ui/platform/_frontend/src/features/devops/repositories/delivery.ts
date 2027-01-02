@@ -193,9 +193,9 @@ export type ChangeReference = Pick<ProjectChange, "pipelineId" | "runId" | "inpu
 export function validReference(ref: ChangeReference) {
   return !!ref && valid(pipelineID, ref.pipelineId) && valid(run, ref.runId) && valid(digest, ref.inputDigest);
 }
-export type ChangeFilters = { repositoryBindingId?: string; q: string; status: ChangeFlow["checkState"] | ""; pipelineId: string };
+export type ChangeFilters = { repositoryBindingId?: string; gitLab?: { binding: string; digest: string }; q: string; status: ChangeFlow["checkState"] | ""; pipelineId: string };
 type ChangeScope = { scope: { tenantId: string }; projectId: string };
-export type ChangePage = ChangeScope & { items: ProjectChange[]; nextAfter?: string };
+export type ChangePage = ChangeScope & { changeNumber?: number; bindingDigest?: string; items: ProjectChange[]; nextAfter?: string };
 export const checkReasons = {
   QUEUED: ["EVENT_ADMITTED"], FETCHING: [], VERIFYING: [], REPORTING: [],
   SUCCEEDED: ["COMPLETED"], FAILED: ["SOURCE_UNAVAILABLE", "COMMIT_MISMATCH", "EXECUTOR_UNAVAILABLE",
@@ -242,7 +242,23 @@ type RunTask = TaskPointer & {
 export type ChangeEvidence = ChangeScope & { task?: RunTask; issue?: CheckIssue; gitLab?: import("./repositoryBindings").GitLabWeb } & Pick<ProjectChange, "pipelineId" | "repositoryBindingId" | "inputDigest"> &
   { flow: ChangeFlow; delivery?: Delivery; target?: Target };
 
-export const validSearch = (q: string) => /^[\x20-\x7e]{0,96}$/.test(q);
+// GitLab shorthand is exact. Keep "MR #..." as the existing free-text search.
+export function exactMR(text: string) {
+  const digits = /^(?:(?:mr\s*)?!|#)(\d+)$/i.exec(text.trim())?.[1];
+  if (!digits) return;
+  const n = Number(digits);
+  return n > 0 && Number.isSafeInteger(n) && String(n) === digits ? n : null;
+}
+
+export const looksLikeAddress = (value: string) => /[\/\\@?&=]|^https?:/i.test(value.trim());
+export const validSearch = (q: string) => /^[\x20-\x7e]{0,96}$/.test(q) && !looksLikeAddress(q) && exactMR(q) !== null;
+
+export function validMRScope(filters: ChangeFilters) {
+  const link = filters.gitLab;
+  return link === undefined || (!!link && valid(pipelineID, link.binding) && valid(digest, link.digest) &&
+    (filters.repositoryBindingId === undefined || filters.repositoryBindingId === link.binding) &&
+    !!exactMR(filters.q));
+}
 export const validCursor = (value: string) => valid(/^pipeline-run-[a-f0-9]{48}\.[a-f0-9]{64}$/, value);
 
 // Keep fractional seconds when the source uses microsecond timestamps.
@@ -400,24 +416,29 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       return result;
     },
     async changes(project: string, filters: ChangeFilters, after: string | undefined, signal: AbortSignal) {
-      const { pipelineId, status, repositoryBindingId } = filters;
+      const { pipelineId, status, gitLab } = filters;
+      const repositoryBindingId = gitLab?.binding ?? filters.repositoryBindingId;
       const q = filters.q.trim();
+      const number = exactMR(q);
       if (!tenant || !valid(pipelineID, project) || (pipelineId && !valid(pipelineID, pipelineId)) ||
           (repositoryBindingId !== undefined && !valid(pipelineID, repositoryBindingId)) ||
-          (after !== undefined && !validCursor(after)) || !validSearch(filters.q) || (status && !states.includes(status))) reject();
+          (after !== undefined && !validCursor(after)) || !validSearch(filters.q) || !validMRScope(filters) || (status && !states.includes(status))) reject();
       const query = new URLSearchParams();
       if (after) query.set("after", after);
       if (pipelineId) query.set("pipelineId", pipelineId);
       if (repositoryBindingId) query.set("repositoryBindingId", repositoryBindingId);
-      if (q) query.set("q", q);
+      if (gitLab) query.set("bindingDigest", gitLab.digest);
+      if (number) query.set("changeNumber", String(number));
+      else if (q) query.set("q", q);
       if (status) query.set("status", status);
       const page = await read<ChangePage>("projects/" + project + "/changes" + (query.size ? "?" + query : ""), signal);
+      if (page.changeNumber !== number || page.bindingDigest !== gitLab?.digest) reject();
       if (page.scope.tenantId !== tenant || page.projectId !== project || !Array.isArray(page.items) || page.items.length > 20 ||
           (page.nextAfter !== undefined && (!validCursor(page.nextAfter) || page.nextAfter === after || !page.items.length))) reject();
       const seen = new Set<string>();
       for (const row of page.items) {
         checkChange(row);
-        if (seen.has(row.runId) || (repositoryBindingId && row.repositoryBindingId !== repositoryBindingId) ||
+        if (seen.has(row.runId) || (number && row.changeNumber !== number) || (repositoryBindingId && row.repositoryBindingId !== repositoryBindingId) ||
             (pipelineId && pipelineId !== row.pipelineId) || (status && status !== row.checkState)) reject();
         seen.add(row.runId);
       }

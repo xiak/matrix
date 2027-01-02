@@ -6,12 +6,13 @@ import { ChartNoAxesCombined, GitPullRequest, X } from "lucide-react";
 import { Alert, Button, CreateButton, EmptyState, ExpandableFilters, FormField, NativeSelect, PageHeader, Spinner, Table, TablePagination, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { GitLabLink } from "./GitLabLink";
+import { gitLabMR, matchGitLabMR, repositoryBindingsClient } from "../repositories/repositoryBindings";
 import { SupplyChainDialog } from "./SupplyChain";
 import { CheckMetricsDialog } from "./CheckMetrics";
 import { ChangeTimingDialog } from "./ChangeTiming";
 import { useProjectRead } from "./useProjectRead";
 import {
-  deliveryClient, isOriginalCheck, states, validSearch, type ChangeEvidence, type ChangeFilters, type ChangePage,
+  deliveryClient, exactMR, isOriginalCheck, looksLikeAddress, states, validSearch, type ChangeEvidence, type ChangeFilters, type ChangePage,
   type DeliveryRoutes, type ProjectChange
 } from "../repositories/delivery";
 import type { Directory } from "../repositories/provisioning";
@@ -65,7 +66,8 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
   const toolbar = useTableToolbarLabels();
   const locale = useLocale();
   const { project, cursors, selection, filters } = location;
-  const { q, pipelineId, status, repositoryBindingId } = filters;
+  const { q, pipelineId, status, repositoryBindingId, gitLab } = filters;
+  const scoped = gitLab?.binding ?? repositoryBindingId;
   const taskLog = !!fromTask && view === "logs" && !!q && !!pipelineId &&
     selection?.runId === q && selection.pipelineId === pipelineId;
   const replay = selection?.replay;
@@ -75,9 +77,23 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
   const [metrics, setMetrics] = useState(false);
   const [cursorReset, setCursorReset] = useState(false);
   const client = useMemo(() => deliveryClient(tenant, credential, routes), [tenant, credential, routes]);
-  const request = useMemo(() => (signal: AbortSignal) =>
-    client.changes(project, { q, pipelineId, status, repositoryBindingId }, after, signal),
-  [client, project, q, pipelineId, status, repositoryBindingId, after]);
+  // Keep the pasted address out of navigation state. A lookup belongs only
+  // to this location and session, and hides the previous record immediately.
+  const [lookup, setLookup] = useState<{ at: ChangeLocation; client: Client; mr: ReturnType<typeof gitLabMR> }>();
+  const pending = lookup?.at === location && lookup.client === client ? lookup : undefined;
+  const mr = pending?.mr;
+  const resolve = useMemo(() => mr ? (signal: AbortSignal) =>
+    matchGitLabMR(repositoryBindingsClient(routes, tenant, project, credential), mr, repositoryBindingId, signal) : undefined,
+  [mr, routes, tenant, project, credential, repositoryBindingId]);
+  const match = useProjectRead(resolve, onExpired, ({ data }) => {
+    if (!mr || !data || typeof data === "string") return;
+    setLookup(undefined);
+    visit({ ...location, filters: { ...filters, q: "!" + mr.iid, gitLab: { binding: data.repositoryBindingId, digest: data.bindingDigest } },
+      cursors: [], selection: undefined });
+  }, 0, revision);
+  const request = useMemo(() => pending || !validSearch(q) ? undefined : (signal: AbortSignal) =>
+    client.changes(project, { q, pipelineId, status, repositoryBindingId, gitLab }, after, signal),
+  [client, project, q, pipelineId, status, repositoryBindingId, gitLab, after, pending]);
   const result = useProjectRead<ChangePage>(request, onExpired, ({ data, error }) => {
     if (error) setMetrics(false);
     if (error === "changed" && after) {
@@ -136,7 +152,13 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
   }, [selected, restoreRef]);
   const change = (next: Partial<ChangeFilters>) => {
     setCursorReset(false);
-    visit({ ...location, filters: { ...filters, ...next }, cursors: [], selection: selection ?? null });
+    setLookup(undefined);
+    if (next.q !== undefined && looksLikeAddress(next.q)) {
+      setLookup({ at: location, client, mr: gitLabMR(next.q) });
+      return;
+    }
+    visit({ ...location, filters: { ...filters, ...next, gitLab: next.q === undefined ? gitLab : undefined },
+      cursors: [], selection: next.q && exactMR(next.q) ? undefined : selection ?? null });
   };
   const select = (row: ProjectChange, push: boolean) => {
     if (selected !== row) visit({ ...location, selection: { runId: row.runId, pipelineId: row.pipelineId } }, push);
@@ -159,13 +181,24 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
   const pipelineOptions = useMemo(() => [{ value: "", label: t("allPipelines") }, ...directory.pipelines
     .filter(p => p.projectId === project).map(p => ({ value: p.id, label: p.name === p.id ? p.id : p.name + " · " + p.id }))],
   [directory.pipelines, project, t]);
-  const invalid = !validSearch(q);
+  const lookupError = !mr ? t("invalidLink") : match?.error ? labels(match.error) :
+    typeof match?.data === "string" ? t(match.data) : undefined;
+  const message = pending ? lookupError : exactMR(q) === null ? t("invalidNumber") : !validSearch(q) ? t("invalidSearch") : undefined;
   const filtered = Boolean(q || pipelineId || status || repositoryBindingId);
-  return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={title} data-change-view={view}>
+  return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={title} data-change-view={view}
+    onPasteCapture={event => {
+      if (event.target !== search.current) return;
+      const value = event.clipboardData.getData("text/plain");
+      if (!looksLikeAddress(value)) return;
+      // Inspect before the ordinary free-text input truncates at 96 characters.
+      event.preventDefault();
+      change({ q: value });
+    }}>
     <PageHeader title={replay ? t("originalTitle") : title} back={back}
       context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {selection?.pipelineId ?? pipelineId}</bdi>}
       search={focused ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
-        labels: toolbar, focusRef: search, value: q, maxLength: 96, invalid, "aria-describedby": invalid ? "flow-search-error" : undefined,
+        labels: toolbar, focusRef: search, value: pending ? mr ? "!" + mr.iid : "" : q,
+        maxLength: 96, invalid: !!message, "aria-describedby": message ? "flow-search-error" : undefined,
         onChange: value => change({ q: value }) }}
       filters={!focused && <ExpandableFilters key={project} label={toolbar.filters} applyLabel={toolbar.applyFilters}
         clearLabel={toolbar.clearFilters} onApply={values => change({ pipelineId: values.pipelineId, status: values.status as ChangeFilters["status"] })}
@@ -175,7 +208,7 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
           { id: "status", label: t("checkStatus"), value: status, defaultValue: "",
             options: [{ value: "", label: t("allChecks") }, ...states.map(state => ({ value: state, label: labels(state) }))] }
         ]} />}
-      refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, refreshing: !result, disabled: invalid }}
+      refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, refreshing: !message && !result, disabled: !!message }}
       actions={taskLog || replay ? undefined : focused ? <Button variant="ghost" data-action="all-changes"
         onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
         : <Button className={styles.metrics} variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
@@ -186,13 +219,19 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
           onChange={event => visit(projectChanges(event.currentTarget.value), true)}>
           {directory.projects.map(p => <option value={p.id} key={p.id}>{p.name}{p.name === p.id ? "" : " · " + p.id}</option>)}
         </NativeSelect>
-        {repositoryBindingId && <Button variant="ghost" size="small" data-action="clear-repository"
-          className={styles.scope} title={t("clearRepository") + " · " + repositoryBindingId} aria-label={t("clearRepository") + " · " + repositoryBindingId}
-          onClick={() => visit({ ...location, filters: { ...filters, repositoryBindingId: undefined }, cursors: [], selection: undefined }, true)}>
-          <span>{t("scopeRepository")}</span><bdi>{repositoryBindingId}</bdi><X aria-hidden />
+        {scoped && !pending && <Button variant="ghost" size="small" data-action="clear-repository"
+          className={styles.scope} title={t("clearRepository") + " · " + scoped} aria-label={t("clearRepository") + " · " + scoped}
+          onClick={() => visit({ ...location, filters: { ...filters, repositoryBindingId: undefined, gitLab: undefined, q: gitLab ? "" : q }, cursors: [], selection: undefined }, true)}>
+          <span>{t("scopeRepository")}</span><bdi>{scoped}</bdi><X aria-hidden />
         </Button>}</>} />}
       {cursorReset && <p role="status" className={styles.reason}>{t("resetPage")}</p>}
-      {invalid ? <FormField.Feedback id="flow-search" error={t("invalidSearch")} /> :
+      {message ? <div data-mr-error={pending ? "link" : "query"}>
+        <FormField.Feedback id="flow-search" error={message} />
+        {pending && <Button variant="ghost" size="small" onClick={() => {
+          change({ q: "" }); search.current?.focus();
+        }}>{toolbar.clearSearch}</Button>}
+      </div> :
+        pending ? <div role="status" className={styles.wait}><Spinner />{t("matching")}</div> :
         result?.error ? <Alert status="warning">{result.error === "changed" ? t("changed") : labels(result.error)}</Alert> :
         !page ? <div role="status" className={styles.wait}><Spinner />{t("read")}</div> :
         !rows.length && !after ? <EmptyState compact title={filtered ? labels("noMatches") : labels("noRuns")}
@@ -210,9 +249,9 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
                   onClick={() => select(row, true)}>
                   <span><strong><GitPullRequest aria-hidden />MR #{row.changeNumber}</strong>
                     <span className={styles.check}>{t(row.replayOfRunId ? "rerun" : "check")} <Outcome value={row.checkState} /></span></span>
-                  <span className={styles.binding}>{repositoryBindingId ? row.pipelineId : row.repositoryBindingId}
+                  <span className={styles.binding}>{scoped ? row.pipelineId : row.repositoryBindingId}
                     <code title={row.runId} data-workflow-run={row.runId}>{markers.get(row.runId) ?? "…" + row.runId.slice(-8)}</code></span>
-                  <span>{repositoryBindingId ? <code>{row.headCommit.slice(0, 8)}</code> : row.pipelineId}
+                  <span>{scoped ? <code>{row.headCommit.slice(0, 8)}</code> : row.pipelineId}
                     <time dateTime={row.startedAt} title={new Date(row.startedAt).toLocaleString(locale)}>{new Date(row.startedAt).toLocaleString(locale,
                       { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></span>
                 </Button>

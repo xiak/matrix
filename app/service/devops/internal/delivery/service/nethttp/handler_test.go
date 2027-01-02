@@ -1938,7 +1938,10 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	run := "/pipeline-run-" + strings.Repeat("a", 48)
-	for _, query := range []string{"?tenantId=a", "?q=", "?q=x&q=y", "?q=x&&status=QUEUED", "?repositoryBindingId=bad/path", "?repositoryBindingId=a&repositoryBindingId=b", run + "?pipelineId=a&repositoryBindingId=b", "?status=DEPLOYED", "?q=%00", "?q=%20x", "?pipelineId=", "?after=other", "?q=" + strings.Repeat("s", 97), run, run + "?pipelineId=a&status=FAILED", "/other?pipelineId=a"} {
+	digest := domain.ContentDigest([]byte("source"))
+	for _, query := range []string{"?changeNumber=0", "?changeNumber=01", "?changeNumber=%2b1", "?changeNumber=1.0", "?changeNumber=9007199254740992", "?changeNumber=1&changeNumber=1", "?changeNumber=1&q=42",
+		"?bindingDigest=" + digest + "&changeNumber=1", "?bindingDigest=" + digest + "&repositoryBindingId=source", "?bindingDigest=bad&repositoryBindingId=source&changeNumber=1", run + "?pipelineId=a&changeNumber=42",
+		"?tenantId=a", "?q=", "?q=x&q=y", "?q=x&&status=QUEUED", "?repositoryBindingId=bad/path", "?repositoryBindingId=a&repositoryBindingId=b", run + "?pipelineId=a&repositoryBindingId=b", "?status=DEPLOYED", "?q=%00", "?q=%20x", "?pipelineId=", "?after=other", "?q=" + strings.Repeat("s", 97), run, run + "?pipelineId=a&status=FAILED", "/other?pipelineId=a"} {
 		get(query, 400)
 	}
 	if a.calls != 0 {
@@ -1948,6 +1951,12 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 	if err := json.Unmarshal(get("?q=MR+%2342&status=SUCCEEDED", 200), &page); err != nil || page.ProjectID != "shop" || page.Scope.TenantID != "tenant-authorized" || len(page.Items) != 2 || a.calls != 4 {
 		t.Fatalf("unexpected change page or duplicate IAM call: %v (%d) %+v", err, a.calls, page)
 	}
+	if err := json.Unmarshal(get("?changeNumber=42", 200), &page); err != nil || page.Number != 42 || len(page.Items) != 2 || page.BindingDigest != "" {
+		t.Fatalf("exact MR filter: %v %+v", err, page)
+	}
+	// The fake store always returns MR 42. A mismatched row must fail closed.
+	get("?changeNumber=4", 503)
+	get("?repositoryBindingId=source&changeNumber=42&bindingDigest="+digest, 403)
 	get("?after="+run[1:]+"."+strings.Repeat("0", 64), 409)
 	get(run+"?pipelineId=visible", 403)
 	if a.request.Action != iamv1.ActionDevOpsRunRead || a.request.Resource.ID != run[1:] || a.request.List {

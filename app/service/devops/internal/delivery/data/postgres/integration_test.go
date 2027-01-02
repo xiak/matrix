@@ -2276,6 +2276,36 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 		}
 		r := firstAdmission.Admission.Runs[0]
+		t.Run("exact MR and frozen GitLab binding", func(t *testing.T) {
+			filter := mainline.ChangeFilter{Number: r.Input.Change.Number, Binding: r.Input.RepositoryBindingID, BindingDigest: r.Input.RepositoryBindingDigest}
+			if filter.Number < 10 || filter.BindingDigest == "" {
+				t.Fatal("need multi-digit MR with frozen input")
+			}
+			matches, err := lookup(filter)
+			if err != nil || matches.Number != filter.Number || matches.BindingDigest != filter.BindingDigest || len(matches.Items) == 0 {
+				t.Fatal("missing exact matches", err)
+			}
+			for _, item := range matches.Items {
+				if item.Number != filter.Number || item.BindingID != filter.Binding || item.BindingDigest != filter.BindingDigest {
+					t.Fatal("unrelated run")
+				}
+			}
+			for _, modify := range []func(*mainline.ChangeFilter){
+				func(q *mainline.ChangeFilter) { q.Number /= 10 },
+				func(q *mainline.ChangeFilter) { q.BindingDigest = domain.ContentDigest([]byte("rotated")) },
+				func(q *mainline.ChangeFilter) { q.Binding = "foreign" },
+			} {
+				q := filter
+				modify(&q)
+				if other, err := lookup(q); err != nil || len(other.Items) != 0 {
+					t.Fatal("matched another repository or MR", err)
+				}
+			}
+			filter.After = first.NextAfter
+			if _, err := lookup(filter); !errors.Is(err, mainline.ErrStale) {
+				t.Fatal("accepted unscoped cursor", err)
+			}
+		})
 		match, e := lookup(mainline.ChangeFilter{Query: string(r.ID)})
 		if e != nil || len(match.Items) != 1 || match.Items[0].RunID != r.ID {
 			t.Fatalf("run lookup %d: %v", len(match.Items), e)

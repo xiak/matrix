@@ -9548,6 +9548,15 @@
       "ProjectChangePage": {
         "additionalProperties": false,
         "properties": {
+          "bindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "changeNumber": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/ProjectChange"
@@ -21252,6 +21261,25 @@
             "name": "repositoryBindingId",
             "schema": {
               "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "description": "Exact positive MR number in decimal without leading zeros. Mutually exclusive with q.",
+            "in": "query",
+            "name": "changeNumber",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Resolve a GitLab MR only against its readable current binding and the same frozen binding in each run. Requires repositoryBindingId and changeNumber.",
+            "in": "query",
+            "name": "bindingDigest",
+            "schema": {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "type": "string"
             }
           },
           {

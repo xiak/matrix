@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import type { WorkTarget } from "../repositories/provisioning";
-import { pipelineID, stages, states, validCursor, validSearch, validTaskPointer, type TaskPointer, type ChangeFilters } from "../repositories/delivery";
+import { pipelineID, stages, states, validCursor, validMRScope, validSearch, validTaskPointer, type TaskPointer, type ChangeFilters } from "../repositories/delivery";
 
 export function changePage(tab?: string) {
   return (["project-changes", "pipeline-runs", "quality", "logs", "artifacts", "security"] as const).find(id => id === tab);
@@ -33,7 +33,7 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
   if (!value || !id(value.project) || !["changes", "pipeline"].includes(value.mode) ||
       !Array.isArray(value.cursors) || !value.cursors.every(validCursor)) return;
   const { filters, selection } = value;
-  if (!filters || typeof filters.q !== "string" || !validSearch(filters.q) ||
+  if (!filters || typeof filters.q !== "string" || !validSearch(filters.q) || !validMRScope(filters) ||
       (filters.repositoryBindingId !== undefined && !id(filters.repositoryBindingId)) ||
       (filters.pipelineId !== "" && !id(filters.pipelineId)) ||
       (filters.status !== "" && !states.includes(filters.status))) return;
