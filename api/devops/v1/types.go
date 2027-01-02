@@ -187,6 +187,24 @@ type RepositorySourcePage struct {
 	NextAfter ResourceID         `json:"nextAfter,omitempty"`
 }
 
+// A visible binding reveals the connection ID alone. Source is present
+// only for callers who may also discover repositories through this source.
+// Health counters cover only the caller's readable bindings in this project.
+type RepositoryConnection struct {
+	ID           ResourceID        `json:"id"`
+	Source       *RepositorySource `json:"source,omitempty"`
+	Repositories int               `json:"repositories"`
+	Ready        int               `json:"ready"`
+	Unavailable  int               `json:"unavailable"`
+}
+
+type RepositoryConnectionPage struct {
+	Scope     ResourceScope          `json:"scope"`
+	ProjectID ResourceID             `json:"projectId"`
+	Items     []RepositoryConnection `json:"items"`
+	NextAfter ResourceID             `json:"nextAfter,omitempty"`
+}
+
 // GitLabWeb identifies the browser destination for one authorized binding.
 // Never put transport credentials, private proxy addresses or an MR URL here.
 type GitLabWeb struct {
@@ -215,12 +233,13 @@ type RepositoryDirectoryAccess struct {
 }
 
 type RepositoryBindingPage struct {
-	Access    *RepositoryDirectoryAccess `json:"access,omitempty"`
-	GitLab    []GitLabWeb                `json:"gitLab,omitempty"`
-	Scope     ResourceScope              `json:"scope"`
-	ProjectID ResourceID                 `json:"projectId"`
-	Items     []RepositoryBinding        `json:"items"`
-	NextAfter ResourceID                 `json:"nextAfter,omitempty"`
+	SourceConnectionID ResourceID                 `json:"sourceConnectionId,omitempty"`
+	Access             *RepositoryDirectoryAccess `json:"access,omitempty"`
+	GitLab             []GitLabWeb                `json:"gitLab,omitempty"`
+	Scope              ResourceScope              `json:"scope"`
+	ProjectID          ResourceID                 `json:"projectId"`
+	Items              []RepositoryBinding        `json:"items"`
+	NextAfter          ResourceID                 `json:"nextAfter,omitempty"`
 }
 
 const (

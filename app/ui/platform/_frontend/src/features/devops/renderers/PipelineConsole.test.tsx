@@ -5476,7 +5476,50 @@ it("keeps first connection setup reachable from an empty authorized repository l
   await waitFor(() => expect(document.querySelector("[data-gitlab-connection]")).toBeTruthy());
   expect(document.querySelectorAll("[data-project-page=connections] [data-page-header]")).toHaveLength(1);
   expect(f.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET", "GET", "GET"]);
-  expect(f.mock.calls[3]?.[0]).toBe(installedRoutes.devops + "projects/sales/source-connections");
+  expect(f.mock.calls[3]?.[0]).toBe(installedRoutes.devops + "projects/sales/repository-connections");
+});
+
+it("returns through one visible source without offering discovery or reusing its grants", async () => {
+  const access = { discover: false, address: false, recheck: [] };
+  const row = { id: "git:east", repositories: 1, ready: 0, unavailable: 0 };
+  const item = repoItem("east", row.id);
+  const connections = () => page([row], { projectId: "sales" });
+  const f = await visitRepositories([
+    repoPage([item], { access }), connections(),
+    repoPage([item], { access, sourceConnectionId: row.id }), connections(), repoPage([item], { access })
+  ]);
+  await waitFor(() => expect(projectAction("view-connections")).toBeTruthy());
+  fireEvent.click(projectAction("view-connections"));
+  await waitFor(() => expect(projectAction("connection-repositories")).toBeTruthy());
+  expect(projectAction("connection-access")).toBeNull();
+  expect(projectAction("connection-setup")).toBeNull();
+  fireEvent.click(projectAction("connection-repositories"));
+  await waitFor(() => expect(bindingRow("east")).toBeTruthy());
+  expect(f.mock.calls.at(-1)?.[0]).toBe(repositoryPath + "?sourceConnectionId=git%3Aeast");
+  expect(projectAction("view-connections")).toBeNull();
+  expect(projectAction("add-repository")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /返回.*代码源连接|Back to Source connections/i }));
+  await waitFor(() => expect(projectAction("connection-repositories")).toBeTruthy());
+  expect(document.activeElement).toBe(projectAction("connection-repositories"));
+  fireEvent.click(screen.getByRole("button", { name: /返回代码仓库|Back to repositories/i }));
+  await waitFor(() => expect(projectAction("view-connections")).toBeTruthy());
+  expect(f.mock.calls.at(-1)?.[0]).toBe(repositoryPath);
+  expect(f.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+});
+
+it("refuses a repository page without the exact requested source and matching rows", async () => {
+  const client = repositoryBindingsClient(installedRoutes, "tenant", "sales", "browser");
+  const f = vi.fn()
+    .mockResolvedValueOnce(repoPage([repoItem()]))
+    .mockResolvedValueOnce(repoPage([repoItem()], { sourceConnectionId: "west" }))
+    .mockResolvedValueOnce(repoPage([repoItem()], { sourceConnectionId: "gitea-east" }));
+  vi.stubGlobal("fetch", f);
+  const signal = new AbortController().signal;
+  await expect(client.list(undefined, signal, "gitea-east")).rejects.toThrow();
+  await expect(client.list(undefined, signal, "west")).rejects.toThrow();
+  await expect(client.list(undefined, signal)).rejects.toThrow();
+  await expect(client.list(undefined, signal, "../")).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(3);
 });
 
 it("shows team discovery separately from personal URL entry and rechecks only permitted bindings", async () => {

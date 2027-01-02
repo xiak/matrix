@@ -303,6 +303,36 @@ func TestProjectBindingDirectoryRequiresProjectAndIndividualAccess(t *testing.T)
 	}
 }
 
+func TestRepositoryConnectionReadAndBindingScope(t *testing.T) {
+	for _, tc := range []struct {
+		path         string
+		deny, status int
+	}{
+		{"repository-connections", 0, 200}, {"repository-connections", 1, 403}, {"repository-connections", 2, 403},
+		{"repository-connections?after=source-a", 0, 200}, {"repository-connections?after=one&after=two", 0, 400},
+		{"repository-connections?origin=https://git.example.com", 0, 400}, {"repository-connections?sourceConnectionId=source-a", 0, 400},
+		{"source-connections?sourceConnectionId=source-a", 0, 400},
+		{"repository-bindings?sourceConnectionId=one&sourceConnectionId=two", 0, 400},
+		{"repository-bindings?sourceConnectionId=", 0, 400}, {"repository-bindings?sourceConnectionId=a%2Fb", 0, 400},
+		{"repository-bindings?sourceConnectionId=connection-one", 0, 200},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/project-one/"+tc.path, nil)
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, newFakeWorkflow(t)).ServeHTTP(res, req)
+		if res.Code != tc.status || tc.status == 400 && a.calls != 0 || strings.Contains(res.Body.String(), "secret-") {
+			t.Fatalf("%s status %d", tc.path, res.Code)
+		}
+		if res.Code == 200 && strings.HasPrefix(tc.path, "repository-bindings") {
+			var page devopsv1.RepositoryBindingPage
+			if json.Unmarshal(res.Body.Bytes(), &page) != nil || page.SourceConnectionID != "connection-one" || len(page.Items) != 1 {
+				t.Fatal("missing binding scope")
+			}
+		}
+	}
+}
+
 func TestRepositorySourceDirectoryIsProjectScopedAndReturnsOnlyLabels(t *testing.T) {
 	const path = "/v1/projects/project-one/source-connections"
 	for _, tc := range []struct {
@@ -1295,6 +1325,9 @@ func (workflow *fakeWorkflow) DiscoverRepositories(_ context.Context, q pipeline
 	return devopsv1.RepositoryCandidates{Scope: workflow.binding.Metadata.Scope, ProjectID: q.ProjectID, SourceConnectionID: q.SourceID, SourceConnectionVersion: 1, ObservedAt: workflow.binding.Metadata.CreatedAt, Page: q.Page, Items: []devopsv1.RepositoryBindingSpec{workflow.binding.Spec}}, workflow.err
 }
 
+func (workflow *fakeWorkflow) ListRepositoryConnections(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositoryConnectionPage, error) {
+	return devopsv1.RepositoryConnectionPage{Scope: workflow.binding.Metadata.Scope, ProjectID: q.ProjectID, Items: []devopsv1.RepositoryConnection{}}, workflow.err
+}
 func (workflow *fakeWorkflow) ListRepositorySources(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositorySourcePage, error) {
 	c := workflow.connection.Metadata
 	out := devopsv1.RepositorySourcePage{Scope: c.Scope, ProjectID: q.ProjectID, Items: []devopsv1.RepositorySource{}}
@@ -1313,7 +1346,7 @@ func (workflow *fakeWorkflow) ListRepositorySources(_ context.Context, q pipelin
 }
 func (workflow *fakeWorkflow) ListRepositoryBindings(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositoryBindingPage, error) {
 	b := workflow.binding
-	page := devopsv1.RepositoryBindingPage{ProjectID: q.ProjectID, Scope: b.Metadata.Scope, Items: []devopsv1.RepositoryBinding{}}
+	page := devopsv1.RepositoryBindingPage{SourceConnectionID: q.SourceID, ProjectID: q.ProjectID, Scope: b.Metadata.Scope, Items: []devopsv1.RepositoryBinding{}}
 	if q.Directory.Action != iamv1.ActionDevOpsRepositoryBindingList || q.ProjectRead.Action != iamv1.ActionDevOpsProjectRead ||
 		q.ProjectID != b.ProjectID || q.Directory.Resource.ID != string(q.ProjectID) || q.ProjectRead.Resource.ID != string(q.ProjectID) {
 		return page, port.ErrAuthorizationUnavailable
@@ -1321,7 +1354,7 @@ func (workflow *fakeWorkflow) ListRepositoryBindings(_ context.Context, q pipeli
 	if _, err := q.Authorize(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, b.Metadata.ID); err != nil {
 		return page, err
 	}
-	if q.After == "" {
+	if q.After == "" && (q.SourceID == "" || q.SourceID == b.Spec.SourceConnectionID) {
 		page.Items = append(page.Items, b)
 	}
 	return page, workflow.err

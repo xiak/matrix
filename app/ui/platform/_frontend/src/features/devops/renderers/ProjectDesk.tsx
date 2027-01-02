@@ -23,6 +23,8 @@ type Props = {
   salesClosed: boolean; hosting: boolean; matrixLogin?: string; backLabel: string; onBack(): void; onExpired(): void;
   open(page: ProjectPage): void;
   openDelivery?(): void;
+  resumeConnection?: { id: string; pages: string[] };
+  openRepositories?(id: string, pages: string[]): void;
 };
 type PanelProps = Props & { revision: number };
 
@@ -51,7 +53,8 @@ export default function ProjectDesk(props: Props) {
   return <section className={styles.desk} data-project-page={page} aria-label={t(`pages.${page}`)}>
     {!sources && header}
     {page === "knowledge" ? <Knowledge {...panel} key={revision} /> :
-      sources ? <Sources {...panel} header={header} key={revision} /> :
+      page === "connections" ? <Connections {...panel} header={header} key={revision} /> :
+      page === "executors" ? <Executors {...panel} header={header} key={revision} /> :
       page === "applications" ? props.hosting ? <Applications {...panel} /> : <Alert status="warning">{t("noHosting")}</Alert> :
       <Responsibilities {...panel} select={select} restore={restore} />}
   </section>;
@@ -214,52 +217,108 @@ function Knowledge({ routes, tenant, project, credential, onExpired, open, compa
   </>}</Read>;
 }
 
-function Sources({ header, ...props }: PanelProps & { header: ReactNode }) {
-  const { routes, tenant, credential, project, matrixLogin, onExpired, salesClosed, open, page } = props;
+function Connections({ header, ...props }: PanelProps & { header: ReactNode }) {
+  const { routes, tenant, credential, project, matrixLogin, onExpired, salesClosed, open, resumeConnection, openRepositories, revision } = props;
   const t = useTranslations("ProjectWorkspace");
-  const [pages, browse] = useState<string[]>([]);
+  const [pages, browse] = useState<string[]>(() => revision ? [] : resumeConnection?.pages ?? []);
+  const restore = useRef(revision ? undefined : resumeConnection?.id);
   const [selected, select] = useState<string>();
   const [denied, deny] = useState(false);
   const after = pages.at(-1);
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
-  const load = useMemo(() => denied ? undefined : (signal: AbortSignal) => client.sources(after, signal), [client, after, denied]);
+  const load = useMemo(() => denied ? undefined : (signal: AbortSignal) => client.connections(after, signal), [client, after, denied]);
   const result = useProjectRead(load, onExpired);
-  const pool = page === "executors";
   const [connecting, connect] = useState(false);
   const repo = useTranslations("ProjectRepositories");
-  const source = result?.data?.items.find(item => item.id === selected);
-  const query = useMemo(() => pool && source ? (signal: AbortSignal) =>
-    setupClient(tenant, credential, signal, routes).pool(source.id) : undefined, [pool, source, tenant, credential, routes]);
-  const members = useProjectRead(query, onExpired);
-  if (denied || members?.error === "denied") return <>{header}<Alert status="warning">{t("denied")}</Alert></>;
-  if (connecting && !salesClosed && !pool && result?.data && !result.data.items.length && !after) {
+  const source = result?.data?.items.find(item => item.id === selected)?.source;
+  const columns = Table.columns({
+    name: { label: repo("connection"), shape: "identity", compact: "main" },
+    access: { label: t("discoveryAccess"), shape: "text" },
+    usage: { label: t("visibleBindings"), shape: "text", compact: "summary" },
+    health: { label: t("bindingHealth"), shape: "status", compact: "status" },
+    actions: { label: repo("actions"), shape: "action" }
+  });
+  if (denied) return <>{header}<Alert status="warning">{t("denied")}</Alert></>;
+  if (connecting && !salesClosed && result?.data && !result.data.items.length && !after) {
     return <GitLabConnection client={client} progress={{ items: [{ id: "source", label: repo("gitLabTitle") }], current: 0 }}
       onBack={id => { connect(false); if (id) open("project-repositories"); }}
       onDenied={() => { connect(false); deny(true); }} onExpired={onExpired} />;
   }
-  if (!salesClosed && !pool && source?.provider === "GITLAB") return <GitLabAccessPage client={client} source={source.id}
+  if (!salesClosed && source?.provider === "GITLAB") return <GitLabAccessPage client={client} source={source.id}
     project={project.id} matrixLogin={matrixLogin} progress={{ items: [{ id: "source", label: source.name }], current: 0 }}
     onBack={() => select(undefined)} onDenied={() => deny(true)} onExpired={onExpired} />;
   return <>{header}<Read result={result}>{entries => <>
-    <div className={styles.row}><span>{t(pool ? "poolHint" : "sourcesHint")}</span>
-      <Button variant="secondary" size="small" onClick={() => open("project-repositories")}>{t("pages.project-repositories")}</Button></div>
-    {!entries.items.length && <>
-      <p>{t("noSources")}</p>
-      {!salesClosed && !pool && !after && <div className={styles.row}>
+    {!entries.items.length ? <>
+      <p>{t("noConnections")}</p>
+      {!salesClosed && !after && <div className={styles.row}>
         <Button size="small" variant="secondary" data-action="connection-setup" onClick={() => connect(true)}>
           {repo("setupAccess")}
         </Button>
       </div>}
+    </> : <>
+      <Table data-directory variant="directory" mobileLayout="grid" compact={columns.compact} aria-label={t("pages.connections")}>
+        {columns.head}
+        <tbody>{entries.items.map(row => {
+          const label = row.source;
+          const pending = row.repositories - row.ready - row.unavailable;
+          return <Table.Row key={row.id} data-connection-id={row.id} detailLabel={repo("details") + " · " + row.id}>
+            <td {...columns.cell("name")}>
+              <strong><bdi>{label?.name ?? row.id}</bdi></strong>
+              {label && <span data-row-extra className={styles.parent}>{label.provider === "GITLAB" ? "GitLab" : "Git"}
+                {label.personal && " · " + t("personal")} · <bdi>{row.id}</bdi></span>}
+            </td>
+            <td {...columns.cell("access")}>{t(label ? "canDiscover" : "boundOnly")}</td>
+            <td {...columns.cell("usage")}>{row.repositories > 0 && openRepositories ?
+              <Table.PrimaryAction data-action="connection-repositories" ref={button => {
+                if (button && restore.current === row.id) { restore.current = undefined; button.focus({ preventScroll: true }); }
+              }} aria-label={t("showBindings", { count: row.repositories }) + " · " + row.id}
+                onClick={() => openRepositories(row.id, pages)}>{t("showBindings", { count: row.repositories })}</Table.PrimaryAction>
+              : t("noBindings")}</td>
+            <td {...columns.cell("health")}><div className={styles.review}>
+              {row.repositories === 0 && "—"}
+              {row.ready > 0 && <Badge status="success">{t("readyCount", { count: row.ready })}</Badge>}
+              {pending > 0 && <Badge status="info">{t("pendingCount", { count: pending })}</Badge>}
+              {row.unavailable > 0 && <Badge status="warning">{t("unavailableCount", { count: row.unavailable })}</Badge>}
+            </div></td>
+            <td {...columns.cell("actions")}>{label?.provider === "GITLAB" && !salesClosed ?
+              <Button variant="ghost" size="small" data-action="connection-access" aria-label={t("authorize") + " · " + row.id}
+                onClick={() => select(row.id)}>{t("authorize")}</Button> : "—"}</td>
+          </Table.Row>;
+        })}</tbody>
+      </Table>
+      <p>{t("sourcesHint")}</p>
     </>}
+    <Paging pages={pages} next={entries.nextAfter} browse={keys => { select(undefined); browse(keys); }} />
+  </>}</Read></>;
+}
+
+function Executors({ header, ...props }: PanelProps & { header: ReactNode }) {
+  const { routes, tenant, credential, project, onExpired, open } = props;
+  const t = useTranslations("ProjectWorkspace");
+  const [pages, browse] = useState<string[]>([]);
+  const [selected, select] = useState<string>();
+  const after = pages.at(-1);
+  const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
+  const load = useMemo(() => (signal: AbortSignal) => client.sources(after, signal), [client, after]);
+  const result = useProjectRead(load, onExpired);
+  const source = result?.data?.items.find(item => item.id === selected);
+  const query = useMemo(() => source ? (signal: AbortSignal) =>
+    setupClient(tenant, credential, signal, routes).pool(source.id) : undefined, [source, tenant, credential, routes]);
+  const members = useProjectRead(query, onExpired);
+  if (members?.error === "denied") return <>{header}<Alert status="warning">{t("denied")}</Alert></>;
+  return <>{header}<Read result={result}>{entries => <>
+    <div className={styles.row}><span>{t("poolHint")}</span>
+      <Button variant="secondary" size="small" onClick={() => open("project-repositories")}>{t("pages.project-repositories")}</Button></div>
+    {!entries.items.length && <p>{t("noSources")}</p>}
     <ul>{entries.items.map(item => <li key={item.id}>
       <div className={styles.row}>
         <div className={styles.scope}><strong>{item.name}</strong><bdi>{item.id}</bdi>
           <Badge status="neutral">{item.provider === "GITLAB" ? "GitLab" : "Git"}</Badge>{item.personal && t("personal")}</div>
-        {(pool || item.provider === "GITLAB" && !salesClosed) && <Button size="small" variant="ghost"
+        <Button size="small" variant="ghost"
           aria-expanded={item === source} onClick={() => select(item === source ? undefined : item.id)}>
-          {t(pool ? "members" : "authorize")}</Button>}
+          {t("members")}</Button>
       </div>
-      {item === source && pool && <Read result={members}>{slots => slots.length ? <ul>
+      {item === source && <Read result={members}>{slots => slots.length ? <ul>
         {slots.map(slot => <li key={slot.profile.id}>
           <div className={styles.scope}><strong>{slot.profile.id}</strong>
             <Badge status={slot.online ? "success" : "neutral"}>{t(slot.online ? "online" : "offline")}</Badge>

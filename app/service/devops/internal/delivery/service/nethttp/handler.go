@@ -25,6 +25,7 @@ type Workflow interface {
 	GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error)
 	GitLabAccount(context.Context, pipelineconfiguration.DiscoverRepositoriesQuery, devopsv1.GitLabAccountRequest) (devopsv1.GitLabAccountView, error)
 	DiscoverRepositories(context.Context, pipelineconfiguration.DiscoverRepositoriesQuery) (devopsv1.RepositoryCandidates, error)
+	ListRepositoryConnections(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositoryConnectionPage, error)
 	ListRepositorySources(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositorySourcePage, error)
 	ListRepositoryBindings(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositoryBindingPage, error)
 	GetRepositoryBinding(context.Context, pipelineconfiguration.GetRepositoryBindingQuery) (devopsv1.RepositoryBinding, error)
@@ -112,8 +113,9 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account", value.gitLabAccount)
 	routes.HandleFunc("/v1/projects/{projectId}/jira", value.jira)
 	routes.HandleFunc("/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories", value.discoverRepositories)
-	routes.HandleFunc("/v1/projects/{projectId}/repository-bindings", repositoryDirectory(value, false, value.workflow.ListRepositoryBindings))
-	routes.HandleFunc("/v1/projects/{projectId}/source-connections", repositoryDirectory(value, true, value.workflow.ListRepositorySources))
+	routes.HandleFunc("/v1/projects/{projectId}/repository-bindings", repositoryDirectory(value, "sourceConnectionId", value.workflow.ListRepositoryBindings))
+	routes.HandleFunc("/v1/projects/{projectId}/repository-connections", repositoryDirectory(value, "", value.workflow.ListRepositoryConnections))
+	routes.HandleFunc("/v1/projects/{projectId}/source-connections", repositoryDirectory(value, "origin", value.workflow.ListRepositorySources))
 	routes.HandleFunc("/v1/projects/{projectId}/go-module-usage", value.moduleUsage)
 	routes.HandleFunc("/v1/projects/{projectId}/check-metrics", value.checkMetrics)
 	routes.HandleFunc("/v1/projects/{projectId}/changes", value.changes)
@@ -529,7 +531,7 @@ func (value *handler) discoverRepositories(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, result)
 }
 
-func repositoryDirectory[T any](value *handler, sources bool, load func(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (T, error)) http.HandlerFunc {
+func repositoryDirectory[T any](value *handler, filter string, load func(context.Context, pipelineconfiguration.RepositoryDirectoryQuery) (T, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !value.acceptQueryEnvelope(w, r, http.MethodGet) {
 			return
@@ -540,6 +542,7 @@ func repositoryDirectory[T any](value *handler, sources bool, load func(context.
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		after := query.Get("after")
+		source := query.Get("sourceConnectionId")
 		origin := query.Get("origin")
 		valid := err == nil && !r.URL.ForceQuery && (r.URL.RawQuery == "" || len(query) == 1+strings.Count(r.URL.RawQuery, "&"))
 		for key, values := range query {
@@ -547,7 +550,9 @@ func repositoryDirectory[T any](value *handler, sources bool, load func(context.
 			case "after":
 				valid = valid && len(values) == 1 && devopsv1.ValidateID("after", after) == nil
 			case "origin":
-				valid = valid && sources && len(values) == 1 && devopsv1.ValidateEndpointOrigin(origin) == nil
+				valid = valid && filter == key && len(values) == 1 && devopsv1.ValidateEndpointOrigin(origin) == nil
+			case "sourceConnectionId":
+				valid = valid && filter == key && len(values) == 1 && devopsv1.ValidateID(key, source) == nil
 			default:
 				valid = false
 			}
@@ -566,7 +571,7 @@ func repositoryDirectory[T any](value *handler, sources bool, load func(context.
 			return
 		}
 		page, err := load(r.Context(), pipelineconfiguration.RepositoryDirectoryQuery{
-			ProjectID: project, After: devopsv1.ResourceID(after), Origin: origin, ProjectRead: read, Directory: list,
+			ProjectID: project, After: devopsv1.ResourceID(after), Origin: origin, SourceID: devopsv1.ResourceID(source), ProjectRead: read, Directory: list,
 			Authorize: value.repositoryAccess(r, read),
 		})
 		switch {

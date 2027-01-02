@@ -126,6 +126,8 @@ func buildDocument() object {
 			"RepositoryBinding":              openapi31.StructType[devopsv1.RepositoryBinding](),
 			"RepositoryAddress":              openapi31.StructType[devopsv1.RepositoryAddress](),
 			"RepositoryCandidates":           openapi31.StructType[devopsv1.RepositoryCandidates](),
+			"RepositoryConnection":           openapi31.StructType[devopsv1.RepositoryConnection](),
+			"RepositoryConnectionPage":       openapi31.StructType[devopsv1.RepositoryConnectionPage](),
 			"RepositorySource":               openapi31.StructType[devopsv1.RepositorySource](),
 			"RepositorySourcePage":           openapi31.StructType[devopsv1.RepositorySourcePage](),
 			"GitLabWeb":                      openapi31.StructType[devopsv1.GitLabWeb](),
@@ -182,6 +184,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/requirements/{requirementId}/verifications":              workflowVerifications(),
 		"/v1/projects/{projectId}/requirements/{requirementId}/integration":                object{"get": integrationOperation(), "post": integrationDecisionOperation()},
 		"/v1/projects/{projectId}/requirements/{requirementId}":                            object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/repository-connections":                                  object{"get": repositoryDirectoryOperation("listProjectRepositoryConnections", "List discoverable connections and sources used by readable project repositories. Counts exclude unreadable repositories. Source labels require read and discovery access.", "RepositoryConnectionPage")},
 		"/v1/projects/{projectId}/source-connections":                                      object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
 		"/v1/projects/{projectId}/jira":                                                    object{"post": jiraOperation()},
 		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/creation-access": object{"get": sourceCreationAccessOperation()},
@@ -970,6 +973,9 @@ func repositoryDirectoryOperation(id, summary, schema string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
 	responses["200"] = response("Resources visible to the caller in ascending ID order.", schema, nil)
 	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Last visible ID from this directory in the selected project. Restart on 409."}}
+	if schema == "RepositoryBindingPage" {
+		params = append(params, object{"name": "sourceConnectionId", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Limit readable repositories to this source connection within the project."})
+	}
 	if schema == "RepositorySourcePage" {
 		params = append(params, object{"name": "origin", "in": "query", "schema": object{"type": "string", "maxLength": 512, "pattern": "^https://"}, "description": "Only authorized connections with this exact HTTPS origin. No provider request."})
 	}
@@ -2353,7 +2359,10 @@ func applySemanticOverlays(schemas object) {
 	actions["address"].(object)["description"] = "At least one visible source supports repository URL entry. Requires discovery access."
 	schemas["RepositoryBindingPage"].(object)["properties"].(object)["gitLab"].(object)["maxItems"] = devopsv1.RepositoryDirectoryPageSize
 	schemas["SourceCreationAccess"].(object)["properties"].(object)["canCreate"] = object{"type": "boolean", "const": true}
-	for _, page := range []string{"RepositorySourcePage", "RepositoryBindingPage"} {
+	for _, key := range []string{"repositories", "ready", "unavailable"} {
+		schemas["RepositoryConnection"].(object)["properties"].(object)[key] = object{"type": "integer", "minimum": 0}
+	}
+	for _, page := range []string{"RepositoryConnectionPage", "RepositorySourcePage", "RepositoryBindingPage"} {
 		fields := schemas[page].(object)["properties"].(object)
 		fields["items"].(object)["maxItems"] = devopsv1.RepositoryDirectoryPageSize
 	}

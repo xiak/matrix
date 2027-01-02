@@ -453,6 +453,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setAdding(false);
     focusAfterBack.current = undefined;
   }, [location, project]);
+  const remembered = position.project === project ? position.repositorySource : undefined;
+  const repositorySource = remembered && typeof remembered.id === "string" && pipelineID.test(remembered.id) &&
+    Array.isArray(remembered.pages) && remembered.pages.every((cursor, i, all) =>
+      typeof cursor === "string" && pipelineID.test(cursor) && (!i || cursor > all[i - 1]!)) ? remembered : undefined;
+  const fromRepositories = position.project === project && position.fromRepositories === true;
   const viaDesk = position.fromDesk && position.project === project && tab !== "project-desk";
   const fromDirectory = tab === "project-desk" && position.deskOrigin === "projects";
   const backLabel = viaDesk ? deskLabels("returnDesk") : fromDirectory ? t("backToProjects")
@@ -556,10 +561,15 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     if (desk && selected) return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
       <ProjectDesk key={JSON.stringify([partition, project, desk])} page={desk} subjectId={subjectId} project={selected}
         tenant={tenant} routes={routes} credential={credential} matrixLogin={matrixLogin} salesClosed={salesClosed} hosting={hosting}
+        resumeConnection={repositorySource}
+        openRepositories={(id, pages) => write({ tab: "project-repositories", project, home: projectHome,
+          repositorySource: { id, pages }, fromRepositories })}
         open={id => openPage(id, project, desk === "project-desk")}
         openDelivery={status.pipelines === "denied" ? undefined : () =>
           write({ tab: "projects", home: true, project, fromDesk: true, deskOrigin: position.deskOrigin })}
-        backLabel={backLabel} onBack={backToParent} onExpired={() => expire(credential)} />
+        backLabel={desk === "connections" && fromRepositories ? changes("backToRepositories") : backLabel}
+        onBack={desk === "connections" && fromRepositories ? () => openPage("project-repositories", project) : backToParent}
+        onExpired={() => expire(credential)} />
     </Suspense>;
     if ((tab === "software-releases" || distribution?.project === project) && selected && verified && pipelinesReady) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
@@ -635,13 +645,17 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if (tab === "project-repositories" && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <ProjectRepositories key={project} onChanges={repositoryBindingId => {
+        <ProjectRepositories key={project + "/" + (repositorySource?.id ?? "")} sourceId={repositorySource?.id} onChanges={repositoryBindingId => {
             const target = projectChanges(project);
-            write({ tab: "project-changes", project, home: projectHome }, true,
+            write({ tab: "project-changes", project, home: projectHome, repositorySource, fromRepositories }, true,
               { ...target, filters: { ...target.filters, repositoryBindingId } });
-          }} onConnections={() => openPage("connections", project)} matrixLogin={matrixLogin} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
+          }} onConnections={() => write({ tab: "connections", project, home: projectHome, fromRepositories: true })}
+          matrixLogin={matrixLogin} backLabel={repositorySource ? t("returnTo", { page: deskLabels("pages.connections") }) : backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
-          onBack={() => { focusAfterBack.current = "repositories"; backToParent(); }} />
+          onBack={() => {
+            if (repositorySource) write({ tab: "connections", project, home: projectHome, repositorySource, fromRepositories });
+            else { focusAfterBack.current = "repositories"; backToParent(); }
+          }} />
       </Suspense>;
     }
     if ((tab === "requirements" || tab === "release-calendar" || tab === "jira" || planning?.project === project) && selected) {
@@ -666,7 +680,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       const back = () => {
         if (selected) setProject(selected.id);
         if (selected && fromTask) write({ tab: fromTask.tab, project, home: projectHome, task: fromTask });
-        else if (selected && repository) write({ tab: "project-repositories", project, home: projectHome });
+        else if (selected && repository) write({ tab: "project-repositories", project, home: projectHome, repositorySource, fromRepositories });
         else visit(undefined, true);
       };
       if (!selected) return <>

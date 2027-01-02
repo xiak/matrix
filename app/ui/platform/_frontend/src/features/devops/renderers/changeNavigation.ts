@@ -57,6 +57,7 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
 // Only the registered page id is shareable. A project choice and change
 // filters are scoped to this tab, tenant and session, and confer no access.
 type Position = { tab?: string; project?: string; home?: boolean; policy?: boolean;
+  repositorySource?: { id: string; pages: string[] }; fromRepositories?: boolean;
   deskOrigin?: "projects" | "work"; fromDesk?: boolean; inbox?: WorkTarget;
   task?: { tab: string; id: string; run: string } };
 type Entry = { position: Position; location?: ChangeLocation };
@@ -120,8 +121,11 @@ export function useChangeNavigation(owner: string | undefined, pages: ReadonlySe
   const visit = useCallback<Visit>((next, push = false) => {
     write(next ? { project: next.project, tab: next.mode === "pipeline" ? "pipeline-runs" :
       entry.location?.pipelineFrom ?? changePage(entry.position.tab) ?? "project-changes",
+      ...(next.project === entry.position.project && next.filters.repositoryBindingId ? {
+        repositorySource: entry.position.repositorySource, fromRepositories: entry.position.fromRepositories
+      } : {}),
       home: entry.position.home, task: next.project === entry.position.project &&
         entry.position.task?.run === next.filters.q && next.selection?.runId === next.filters.q ? entry.position.task : undefined } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
-  }, [entry.location?.pipelineFrom, entry.position.home, entry.position.project, entry.position.tab, entry.position.task, write]);
+  }, [entry.location?.pipelineFrom, entry.position, write]);
   return { ...entry, visit, write };
 }

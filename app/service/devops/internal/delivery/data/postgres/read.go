@@ -213,9 +213,11 @@ func (transaction *configurationTransaction) LoadSourceLabels(ctx context.Contex
 	})
 }
 
-func (transaction *configurationTransaction) ProjectBindingIDs(ctx context.Context, project, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
+func (transaction *configurationTransaction) ProjectBindingIDs(ctx context.Context, project, lower devopsv1.ResourceID, limit int, sources []devopsv1.ResourceID) ([]devopsv1.ResourceID, error) {
 	rows, err := transaction.tx.Query(ctx, `SELECT id FROM delivery.repository_bindings
-        WHERE tenant_id=$1 AND project_id=$2 AND id>=$3 ORDER BY id LIMIT $4`, transaction.tenantID, project, lower, limit)
+        WHERE tenant_id=$1 AND project_id=$2 AND id>=$3
+        AND ($5::text[] IS NULL OR source_connection_id=ANY($5::text[]))
+        ORDER BY id LIMIT $4`, transaction.tenantID, project, lower, limit, sources)
 	if err != nil {
 		return nil, err
 	}

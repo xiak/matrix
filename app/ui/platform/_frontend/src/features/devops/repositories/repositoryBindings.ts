@@ -11,6 +11,7 @@ const reasons = {
 type Health = keyof typeof reasons;
 type Scope = { tenantId: string };
 export type RepositorySource = ResourceChoice & { provider: "GITLAB" | "GIT"; personal?: true };
+type RepositoryConnection = { id: string; source?: RepositorySource; repositories: number; ready: number; unavailable: number };
 type RepositoryAddress = { endpointOrigin: string; repositoryPath: string; provider: RepositorySource["provider"] };
 export type RepositoryBinding = {
   apiVersion: "devops.matrix.xiak.com/v1"; kind: "RepositoryBinding"; projectId: string;
@@ -37,7 +38,7 @@ export type ConnectionReceipt = {
 };
 export type GitLabWeb = { repositoryBindingId: string; bindingDigest: string; repositoryPath: string; origin: string; intranetHTTP?: true };
 type DirectoryAccess = { discover: boolean; address: boolean; recheck: string[] };
-type Page<T> = { access?: DirectoryAccess; gitLab?: GitLabWeb[]; scope: Scope; projectId: string; items: T[]; nextAfter?: string };
+type Page<T> = { sourceConnectionId?: string; access?: DirectoryAccess; gitLab?: GitLabWeb[]; scope: Scope; projectId: string; items: T[]; nextAfter?: string };
 
 const name = new RegExp("^" + namePattern + "$");
 const id = (value: string) => typeof value === "string" && pipelineID.test(value);
@@ -185,6 +186,14 @@ function checkedAccount(account: GitLabAccount, action: GitLabAction["action"]) 
   return reject();
 }
 
+function sourceLabel(item: RepositorySource) {
+  if (!id(item?.id) || typeof item.name !== "string" || !name.test(item.name) ||
+      (item.provider !== "GIT" && item.provider !== "GITLAB") ||
+      (item.personal !== undefined && (item.personal !== true || item.provider !== "GITLAB")) ||
+      Object.keys(item).length !== (item.personal ? 4 : 3)) reject();
+  return item.id;
+}
+
 export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string, project: string, credential: string) {
   const headers = { Authorization: "Bearer " + credential };
   function sourcePath(source: string) {
@@ -196,8 +205,8 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
     if (status !== 200) reject();
     return verifiedSource(body, tenant, source);
   }
-  async function directory<T>(kind: "repository-bindings" | "source-connections", after: string | undefined,
-    signal: AbortSignal, verifiedId: (item: T) => string, origin?: string) {
+  async function directory<T>(kind: "repository-bindings" | "source-connections" | "repository-connections", after: string | undefined,
+    signal: AbortSignal, verifiedId: (item: T) => string, { origin, sourceId }: { origin?: string; sourceId?: string } = {}) {
     if (!tenant || !credential || !id(project) || (after !== undefined && !id(after))) reject();
     const path = routes.devops + "projects/" + encodeURIComponent(project) + "/" + kind;
     const params = new URLSearchParams();
@@ -206,9 +215,13 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
       if (kind !== "source-connections" || !validGitLabOrigin(origin)) reject();
       params.set("origin", origin);
     }
+    if (sourceId !== undefined) {
+      if (kind !== "repository-bindings" || !id(sourceId)) reject();
+      params.set("sourceConnectionId", sourceId);
+    }
     const { body, status } = await requestJSONResponse<Page<T>>(path + (params.size ? "?" + params : ""), { method: "GET", headers, signal });
     if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project ||
-        !Array.isArray(body.items) || body.items.length > 24) reject();
+        body.sourceConnectionId !== sourceId || !Array.isArray(body.items) || body.items.length > 24) reject();
     let previous = after ?? "";
     for (const item of body.items) {
       const current = verifiedId(item);
@@ -219,9 +232,10 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
     return body;
   }
   return {
-    async list(after: string | undefined, signal: AbortSignal) {
+    async list(after: string | undefined, signal: AbortSignal, sourceId?: string) {
       const page = await directory<RepositoryBinding>("repository-bindings", after, signal, item =>
-        validBinding(item, tenant, project) ? item.metadata.id : reject());
+        validBinding(item, tenant, project) && (!sourceId || item.spec.sourceConnectionId === sourceId)
+          ? item.metadata.id : reject(), { sourceId });
       const access = page.access;
       if (!access || typeof access.discover !== "boolean" || typeof access.address !== "boolean" ||
         access.address && !access.discover || !Array.isArray(access.recheck) || access.recheck.length > page.items.length ||
@@ -234,13 +248,15 @@ export function repositoryBindingsClient(routes: DeliveryRoutes, tenant: string,
       return page;
     },
     sources(after: string | undefined, signal: AbortSignal, origin?: string) {
-      return directory<RepositorySource>("source-connections", after, signal, item => {
-        if (!id(item?.id) || typeof item.name !== "string" || !name.test(item.name) ||
-            (item.provider !== "GIT" && item.provider !== "GITLAB") ||
-            (item.personal !== undefined && (item.personal !== true || item.provider !== "GITLAB")) ||
-            Object.keys(item).length !== (item.personal ? 4 : 3)) reject();
+      return directory<RepositorySource>("source-connections", after, signal, sourceLabel, { origin });
+    },
+    connections(after: string | undefined, signal: AbortSignal) {
+      return directory<RepositoryConnection>("repository-connections", after, signal, item => {
+        if (!id(item?.id) || ![item.repositories, item.ready, item.unavailable].every(n => Number.isSafeInteger(n) && n >= 0) ||
+            item.ready + item.unavailable > item.repositories || Object.keys(item).length !== (item.source ? 5 : 4) ||
+            (item.source === undefined ? !item.repositories : sourceLabel(item.source) !== item.id)) reject();
         return item.id;
-      }, origin);
+      });
     },
     gitLabConnection,
     async creationAccess(source: string, signal: AbortSignal) {

@@ -17,12 +17,12 @@ import styles from "./ProjectRepositories.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; matrixLogin?: string;
-  onChanges?(binding: string): void; onConnections(): void; salesClosed: boolean; backLabel: string; onBack(): void; onExpired(): void;
+  sourceId?: string; onChanges?(binding: string): void; onConnections(): void; salesClosed: boolean; backLabel: string; onBack(): void; onExpired(): void;
 };
 type Block = "denied" | "changed";
 const colors = { READY: "success", PENDING: "info", UNAVAILABLE: "warning" } as const;
 
-export default function ProjectRepositories({ routes, tenant, credential, project, matrixLogin, backLabel, onBack, onExpired, salesClosed, onChanges, onConnections }: Props) {
+export default function ProjectRepositories({ routes, tenant, credential, project, matrixLogin, backLabel, onBack, onExpired, salesClosed, onChanges, onConnections, sourceId }: Props) {
   const t = useTranslations("ProjectRepositories");
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [cursors, browse] = useState<string[]>([]);
@@ -37,7 +37,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   const browseButton = useRef<HTMLButtonElement>(null);
   const restoreAdd = useRef<"address" | "browse">(undefined);
   const after = cursors.at(-1);
-  const read = useCallback((signal: AbortSignal) => client.list(after, signal), [client, after]);
+  const read = useCallback((signal: AbortSignal) => client.list(after, signal, sourceId), [client, after, sourceId]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
     markAccepted(new Set());
     if (error && error !== "unavailable") attempts.current.clear();
@@ -112,9 +112,9 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   </section>;
   return <section className={styles.workspace} ref={top} tabIndex={-1} aria-label={t("title")} data-project-repositories={project.id}>
     <PageHeader title={t("title")} scrollKey="project-repositories" focus
-      back={{ label: backLabel, onClick: onBack }} context={project.name}
+      back={{ label: backLabel, onClick: onBack }} context={sourceId ? project.name + " · " + t("connection") + " " + sourceId : project.name}
       refresh={{ action: "refresh-repositories", label: t(reset ? "restart" : "refresh"), refreshing: !result, onClick: refresh }}
-      actions={access && (access.discover ? <>
+      actions={!sourceId && access && (access.discover ? <>
         <Button variant={access.address ? "ghost" : "primary"} ref={browseButton} data-action="browse-repositories"
           onClick={() => { setConnected(undefined); setAdding("browse"); }}>{t("browse")}</Button>
         {access.address && <CreateButton ref={addButton} data-action="add-repository" label={t("add")}
@@ -126,7 +126,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
     {reset ? error :
       <DirectoryTable aria-label={t("title")} columns={columns} className={styles.table} page={visible} loading={!result}
         error={error}
-        empty={{ icon: <BookMarked />, title: t("empty"), description: t(access && !access.discover ? "emptyConnections" : "emptyHint") }}>
+        empty={{ icon: <BookMarked />, title: t("empty"), description: t(sourceId ? "emptySource" : access && !access.discover ? "emptyConnections" : "emptyHint") }}>
         {item => {
           const { metadata, spec, status } = item;
           const label = spec.sourceConnectionId + " · " + spec.repositoryPath;

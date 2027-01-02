@@ -151,7 +151,7 @@ type Transaction interface {
 	SourceConfigurationVersion(context.Context, devopsv1.ResourceID) (uint64, error)
 	SourceConnectionIDs(context.Context, devopsv1.ResourceID, int, string) ([]devopsv1.ResourceID, error)
 	LoadSourceLabels(context.Context, []devopsv1.ResourceID) ([]SourceLabel, error)
-	ProjectBindingIDs(context.Context, devopsv1.ResourceID, devopsv1.ResourceID, int) ([]devopsv1.ResourceID, error)
+	ProjectBindingIDs(context.Context, devopsv1.ResourceID, devopsv1.ResourceID, int, []devopsv1.ResourceID) ([]devopsv1.ResourceID, error)
 	LoadProjectBindings(context.Context, devopsv1.ResourceID, []devopsv1.ResourceID) ([]devopsv1.RepositoryBinding, error)
 	LoadRepositoryBinding(context.Context, devopsv1.ResourceID) (devopsv1.RepositoryBinding, bool, error)
 	LoadPipeline(context.Context, devopsv1.ResourceID) (devopsv1.Pipeline, bool, error)
@@ -203,6 +203,7 @@ type GetSourceConnectionQuery struct {
 }
 
 type RepositoryDirectoryQuery struct {
+	SourceID    devopsv1.ResourceID
 	Origin      string
 	ProjectID   devopsv1.ResourceID
 	After       devopsv1.ResourceID

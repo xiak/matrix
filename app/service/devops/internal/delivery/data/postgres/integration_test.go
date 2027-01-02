@@ -4095,6 +4095,38 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		if err != nil || page.NextAfter != "" || len(page.Items) != 3 || page.Items[0].Spec != records[0].Spec || page.Items[1].Spec != records[2].Spec || page.Items[2].Spec != records[1].Spec {
 			t.Fatalf("independent repository directory did not preserve both sources: %v (items=%d)", err, len(page.Items))
 		}
+		usage, err := usecase.ListRepositoryConnections(ctx, query)
+		if err != nil || len(usage.Items) != 2 {
+			t.Fatalf("visible sources: %+v %v", usage, err)
+		}
+		for _, row := range usage.Items {
+			switch row.ID {
+			case connectionID:
+				if row.Repositories != 2 || row.Source != nil {
+					t.Fatal("restricted source", row)
+				}
+			case otherID:
+				if row.Repositories != 1 || row.Source == nil || *row.Source != choices.Items[0] {
+					t.Fatal("discoverable source", row)
+				}
+			default:
+				t.Fatal("invisible source", row)
+			}
+		}
+		scoped := query
+		scoped.SourceID = otherID
+		if p, err := usecase.ListRepositoryBindings(ctx, scoped); err != nil || p.SourceConnectionID != otherID || len(p.Items) != 1 || p.Items[0].Metadata.ID != "freight-b" {
+			t.Fatal("cross-source repository", err)
+		}
+		scoped.After = "freight-a"
+		if p, err := usecase.ListRepositoryBindings(ctx, scoped); !errors.Is(err, pipelineconfiguration.ErrRepositoryCursor) || len(p.Items) > 0 {
+			t.Fatal("foreign source cursor", err)
+		}
+		scoped.After = ""
+		scoped.SourceID = "not-visible"
+		if p, err := usecase.ListRepositoryBindings(ctx, scoped); err != nil || p.Items == nil || len(p.Items) > 0 {
+			t.Fatal("source existence leak", err)
+		}
 		query.After = "freight-a"
 		tail, err := usecase.ListRepositoryBindings(ctx, query)
 		if err != nil || len(tail.Items) != 2 || tail.Items[0].Metadata.ID != "freight-b" {
@@ -4107,6 +4139,9 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 		}
 		if sources, err := usecase.ListRepositorySources(ctx, query); !errors.Is(err, pipelineconfiguration.ErrNotFound) || len(sources.Items) != 0 {
 			t.Fatal("foreign tenant saw available sources", err)
+		}
+		if rows, err := usecase.ListRepositoryConnections(ctx, query); !errors.Is(err, pipelineconfiguration.ErrNotFound) || len(rows.Items) != 0 {
+			t.Fatal("foreign tenant saw usage", err)
 		}
 		if records[0].ContentDigest == records[2].ContentDigest {
 			t.Fatal("colliding source identity")
