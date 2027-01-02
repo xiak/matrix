@@ -5,6 +5,7 @@ import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { activationIssue, connectionIssue, draftIssue, example, presets, workflowDifferences, type WorkflowGraph } from "../domain/workflowModel";
 import { installedRoutes } from "../repositories/delivery";
 import { workflowModels } from "../repositories/workflowModels";
+import WorkflowInstances from "./WorkflowInstances";
 import WorkflowModels from "./WorkflowModels";
 import TaskMarket from "./TaskMarket";
 import { jobLayout, modelCardWidth, modelFrame, modelingBounds, modelingFit, placement, stageAt, stageWidth, type Placements } from "./jobLayout";
@@ -85,6 +86,167 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const shared = { pipelineId: "checkout-ci", name: "checkout", pipelineRevision: {
   id: "pipeline-revision-" + "a".repeat(48), revision: 3, contentDigest: "sha256:" + "e".repeat(64)
 } };
+
+const historyRow = {
+  instanceId: "instance-" + "b".repeat(64), workflowId: id, version: 1, revision: 2, digest: first.digest,
+  name: first.name, startedAt: "2026-12-06T00:00:00Z", origin: "JIRA", state: "SUCCEEDED", eventCount: 5,
+  repositoryBindingId: "cart", repositoryBindingDigest: shared.pipelineRevision.contentDigest,
+  mergeRequest: 3801, headCommit: "a".repeat(40), trustedBaseCommit: "b".repeat(40)
+} as const;
+const jiraGraph: WorkflowGraph = {
+  stages: [{ id: "sync", name: "Import" }, { id: "ci", name: "Verify" }, { id: "finish", name: "Finish" }],
+  nodes: [
+    { id: "a", name: "Pull", stageId: "sync", kind: "JIRA_SYNC", kindVersion: 1, direction: "PULL", needs: [] },
+    { id: "b", name: "Check", stageId: "ci", kind: "PIPELINE", kindVersion: 1, mode: "INVOKE", pipelineId: shared.pipelineId,
+      pipelineRevision: shared.pipelineRevision, needs: ["a"] },
+    { id: "c", name: "Transition", stageId: "finish", kind: "JIRA_TRANSITION", kindVersion: 1, targetStatus: "Reviewed", needs: ["b"] }
+  ]
+};
+const invocation = { runId: "pipeline-run-" + "1".repeat(48), inputDigest: first.digest };
+const history = { ...scope, items: [historyRow] };
+const historyDetail = { ...history, playback: {
+  instanceId: historyRow.instanceId, graph: jiraGraph, targets: { [shared.pipelineId]: shared.pipelineRevision },
+  events: [
+    { kind: "ISSUE_SYNCED", nodeId: "a" },
+    { kind: "PIPELINE_INVOKED", nodeId: "b", ...invocation },
+    { kind: "PIPELINE_COMPLETED", nodeId: "b", ...invocation, outcome: "SUCCEEDED" },
+    { kind: "TRANSITION_CLAIMED", nodeId: "c" },
+    { kind: "ISSUE_TRANSITIONED", nodeId: "c" }
+  ].map((event, index) => ({ ...event, sequence: index + 1, recordedAt: "2026-12-06T00:00:0" + (index + 1) + "Z" }))
+} };
+const historyView = () => <LocaleProvider><WorkflowInstances {...props} onTasks={vi.fn()} /></LocaleProvider>;
+
+it("opens only the exact activation, replays Jira and CI in order and restores both return targets", async () => {
+  const activation = { ...active, subject: "REQUIREMENT", graph: jiraGraph };
+  const api = service([{ ...active, subject: activation.subject }], catalog, [activation, history, historyDetail, history]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await ready("version-instances");
+  click("version-instances");
+  await ready("open-instance");
+  expect(api.mock.calls.at(-1)?.[0]).toBe(root + "workflow-instances?workflowId=" + id + "&revision=2");
+  expect(action("instances-by-task")).toBeFalsy();
+  click("open-instance");
+  await ready("previous-event");
+  expect(api.mock.calls.at(-1)?.[0]).toBe(root + "workflow-instances?id=" + historyRow.instanceId);
+  expect(query("[data-step-node=c]").dataset.state).toBe("SUCCEEDED");
+  click("previous-event");
+  expect(query("[data-step-node=c]").dataset.state).toBe("RUNNING");
+  click("previous-event");
+  expect(query("[data-step-node=c]").dataset.state).toBe("READY");
+  expect(action("instance-pipeline")).toBeFalsy();
+  click("previous-event");
+  expect(query("[data-step-node=b]").dataset.state).toBe("RUNNING");
+  click("latest-event");
+  fireEvent.click(query("[data-step-node=b]"));
+  expect(action("instance-pipeline")).toBeTruthy();
+  expect(api.mock.calls.filter(([url]) => url.includes("/changes"))).toHaveLength(0);
+  click("back");
+  await waitFor(() => expect(document.activeElement).toBe(action("open-instance")));
+  click("back");
+  await waitFor(() => expect(document.activeElement).toBe(action("version-instances")));
+  expect(api.mock.calls.every(([,init]) => init.method === "GET")).toBe(true);
+});
+
+it("retrieves a run archive on demand only after matching the instance, pipeline revision and MR", async () => {
+  const startedAt = "2026-12-06T00:00:02Z", completedAt = "2026-12-06T00:00:03Z";
+  const change = { ...scope, pipelineId: shared.pipelineId, repositoryBindingId: historyRow.repositoryBindingId,
+    inputDigest: invocation.inputDigest, flow: {
+      runId: invocation.runId, changeNumber: historyRow.mergeRequest, headCommit: historyRow.headCommit,
+      revisionDigest: shared.pipelineRevision.contentDigest, checkState: "SUCCEEDED", history: [],
+      stages: ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"].map(key => ({
+        key, state: key === "CHECK" ? "SUCCEEDED" : "WAITING"
+      })), startedAt, completedAt, updatedAt: completedAt
+    }
+  };
+  const timing = { ...scope, ...invocation, pipelineId: shared.pipelineId, startedAt, completedAt,
+    elapsedUs: 1_000_000, tasks: [], coverage: "MISSING", checkState: "SUCCEEDED" };
+  const api = service([], catalog, [history, historyDetail, change, timing, 403,
+    { ...change, flow: { ...change.flow, revisionDigest: first.digest } }]);
+  render(historyView());
+  await ready("open-instance");
+  click("open-instance");
+  await ready("previous-event");
+  fireEvent.click(query("[data-step-node=b]"));
+  click("instance-pipeline");
+  await ready("read-log");
+  expect(api.mock.calls).toHaveLength(4);
+  click("read-log");
+  await screen.findByText("当前身份无权读取所请求的记录。");
+  expect(api.mock.calls[4]![0]).toBe(installedRoutes.devops + "runs/" + invocation.runId + "/logs?afterSequence=0");
+  click("previous-event");
+  expect(action("read-log")).toBeFalsy();
+  click("latest-event");
+  fireEvent.click(query("[data-step-node=b]"));
+  click("instance-pipeline");
+  await waitFor(() => expect(query("[data-change-timing=changed]")).toBeTruthy());
+  expect(action("read-log")).toBeFalsy();
+  expect(api.mock.calls).toHaveLength(6);
+});
+
+it("removes instance evidence immediately on recheck and never reuses denied results", async () => {
+  const api = service([], catalog, [history, historyDetail, 403, { ...scope, items: [] }]);
+  render(historyView());
+  await ready("open-instance");
+  expect(action("instances-by-task")).toBeTruthy();
+  click("open-instance");
+  await ready("previous-event");
+  click("refresh-instances");
+  expect(query("[data-instance-detail]")).toBeFalsy();
+  await screen.findByRole("alert");
+  expect(screen.queryByText("Reviewed", { exact: false })).toBeNull();
+  click("back");
+  await waitFor(() => expect(api.mock.calls).toHaveLength(4));
+  await waitFor(() => expect(action("refresh-instances").disabled).toBe(false));
+  expect(action("open-instance")).toBeFalsy();
+});
+
+it("rejects mixed versions, foreign site pins and invalid or over-disclosing Jira receipts", async () => {
+  const client = workflowModels("tenant", project.id, "reader", installedRoutes);
+  const signal = new AbortController().signal;
+  const { events, graph, targets } = historyDetail.playback;
+  const replies: object[] = [
+    { projectId: "other" },
+    { items: [{ ...historyRow, repositoryBindingDigest: first.digest }] },
+    { items: [{ ...historyRow, version: 2, revision: 3 }] },
+    { gitLab: { repositoryBindingId: "foreign" } },
+    ...[
+      { instanceId: "instance-" + "d".repeat(64) },
+      { graph: { ...graph, nodes: [{ ...graph.nodes[0], direction: "PUSH" }, ...graph.nodes.slice(1)] } },
+      { targets: { ...targets, [shared.pipelineId]: { ...shared.pipelineRevision, revision: 7 } } },
+      { events: [{ ...events[0], snapshot: { title: "private" } }, ...events.slice(1)] },
+      { events: [{ ...events[0], recordedAt: first.recordedAt }, ...events.slice(1)] },
+      { events: [events[0], events[1], { ...events[2], runId: "pipeline-run-" + "2".repeat(48) }, ...events.slice(3)] },
+      { events: [...events.slice(0, 3), { ...events[3], kind: "ISSUE_TRANSITIONED" }, events[4]] },
+      { events: [...events.slice(0, 4), { ...events[4], kind: "TRANSITION_UNCONFIRMED" }] }
+    ].map(changes => ({ playback: { ...historyDetail.playback, ...changes } }))
+  ];
+  service([], catalog, replies.map(changes => ({ ...historyDetail, ...changes })));
+  for (let i = 0; i < replies.length; i++) {
+    await expect(client.instance(signal, historyRow)).rejects.toMatchObject({ status: 409 });
+  }
+});
+
+it("supports a standalone Jira instance and keeps an unconfirmed transition blocked without a repository or run", async () => {
+  const row = { name: first.name, workflowId: id, instanceId: historyRow.instanceId, startedAt: historyRow.startedAt, version: 1,
+    revision: 2, digest: first.digest, origin: "JIRA", state: "FAILED", eventCount: 3 };
+  const events = historyDetail.playback.events;
+  const ticket = { ...scope, items: [row] };
+  service([], catalog, [ticket, { ...ticket, playback: {
+    instanceId: row.instanceId, graph: { stages: [jiraGraph.stages[0], jiraGraph.stages[2]], nodes: [
+      jiraGraph.nodes[0], { ...jiraGraph.nodes[2], needs: ["a"] }
+    ] }, targets: {}, events: [events[0], { ...events[3], sequence: 2 }, { ...events[4], kind: "TRANSITION_UNCONFIRMED", sequence: 3 }]
+  } }]);
+  render(historyView());
+  await ready("open-instance");
+  click("open-instance");
+  await waitFor(() => expect(query("[data-step-state=BLOCKED]")).toBeTruthy());
+  expect(query("[data-gitlab-link]")).toBeFalsy();
+  expect(action("instance-pipeline")).toBeFalsy();
+  fireEvent.click(query('[data-workflow-step="2"]'));
+  expect(query("[data-step-state=RUNNING]")).toBeTruthy();
+});
 
 it("keeps shared invocations readable without offering readers a draft or a write", async () => {
   const api = service([], { ...catalog, pipelines: [shared] }, [{ ...scope, target: shared, items: [] }]);

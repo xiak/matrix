@@ -18112,6 +18112,156 @@
         ],
         "type": "object"
       },
+      "WorkflowExecutionReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "PIPELINE_INVOKED",
+              "PIPELINE_COMPLETED",
+              "INVOCATION_BLOCKED",
+              "ISSUE_SYNCED",
+              "TRANSITION_CLAIMED",
+              "ISSUE_TRANSITIONED",
+              "TRANSITION_UNCONFIRMED"
+            ],
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "CHANGE_SUPERSEDED",
+              "WORKFLOW_CHANGED",
+              "REVISION_CHANGED",
+              "SALES_CLOSED",
+              "JIRA_MOVE_UNAVAILABLE"
+            ],
+            "type": "string"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "sequence": {
+            "maximum": 67,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "nodeId",
+          "recordedAt",
+          "sequence"
+        ],
+        "type": "object"
+      },
+      "WorkflowExecutionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "eventCount": {
+            "maximum": 67,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "mergeRequest": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "MERGE_REQUEST",
+              "JIRA"
+            ],
+            "type": "string"
+          },
+          "repositoryBindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "state": {
+            "enum": [
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED"
+            ],
+            "type": "string"
+          },
+          "trustedBaseCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "workflowId": {
+            "pattern": "^flow-[0-9a-f]{32}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "eventCount",
+          "instanceId",
+          "name",
+          "origin",
+          "revision",
+          "startedAt",
+          "state",
+          "version",
+          "workflowId"
+        ],
+        "type": "object"
+      },
       "WorkflowGraph": {
         "additionalProperties": false,
         "description": "Explicit dependencies only, at most 128 edges from strictly earlier stages. Activation requires nonempty stages, a predecessor for every node outside the first stage, two or more inputs for each JOIN and one terminal node.",
@@ -18136,6 +18286,37 @@
         "required": [
           "nodes",
           "stages"
+        ],
+        "type": "object"
+      },
+      "WorkflowHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "gitLab": {
+            "$ref": "#/components/schemas/GitLabWeb"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowExecutionSummary"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "playback": {
+            "$ref": "#/components/schemas/WorkflowPlayback"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
         ],
         "type": "object"
       },
@@ -18553,6 +18734,43 @@
             "pipelineId"
           ]
         },
+        "type": "object"
+      },
+      "WorkflowPlayback": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowExecutionReceipt"
+            },
+            "maxItems": 67,
+            "minItems": 0,
+            "type": "array"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "instanceId": {
+            "pattern": "^instance-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "targets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PipelineRevisionReference"
+            },
+            "maxProperties": 32,
+            "propertyNames": {
+              "$ref": "#/components/schemas/ResourceID"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "events",
+          "graph",
+          "instanceId",
+          "targets"
+        ],
         "type": "object"
       },
       "WorkflowPoint": {
@@ -25356,6 +25574,92 @@
           }
         },
         "summary": "Compile versioned checks and their dependencies without starting any tasks"
+      }
+    },
+    "/v1/projects/{projectId}/workflow-instances": {
+      "get": {
+        "operationId": "readWorkflowInstances",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Read a single instance including receipts. Mutually exclusive with workflowId and revision.",
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "pattern": "^instance-[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Requires the activation record revision.",
+            "in": "query",
+            "name": "workflowId",
+            "schema": {
+              "pattern": "^flow-[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact workflow activation record, with workflowId.",
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowHistory"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List visible executions in the latest 20 starts for the project or an activation, or replay one exact instance without external issue data"
       }
     },
     "/v1/projects/{projectId}/workflow-models": {

@@ -242,6 +242,159 @@ func invocationTargets(ctx context.Context, tx Transaction) (map[devops.Resource
 	return byID, nil
 }
 
+// The directory is a recent activity window, not a count of all executions.
+// Bound restoration and IAM fan-out even for readers who see no rows.
+const WorkflowWindow = 20
+
+type WorkflowSelection struct {
+	Instance string
+	Workflow string
+	Revision uint64
+}
+
+func (s WorkflowSelection) Valid() bool {
+	if s.Instance != "" {
+		return domain.ValidWorkflowInstanceID(s.Instance) && s.Workflow == "" && s.Revision == 0
+	}
+	return s.Workflow == "" && s.Revision == 0 || domain.ValidWorkflowID(s.Workflow) && s.Revision > 0 && s.Revision <= devops.MaximumContractInteger
+}
+
+type ExecutionSummary struct {
+	ID            string            `json:"instanceId"`
+	Workflow      string            `json:"workflowId"`
+	Name          string            `json:"name"`
+	Version       uint64            `json:"version"`
+	Revision      uint64            `json:"revision"`
+	Digest        string            `json:"digest"`
+	Origin        string            `json:"origin"`
+	At            time.Time         `json:"startedAt"`
+	State         string            `json:"state"`
+	Events        int               `json:"eventCount"`
+	Binding       devops.ResourceID `json:"repositoryBindingId,omitempty"`
+	BindingDigest string            `json:"repositoryBindingDigest,omitempty"`
+	MR            uint64            `json:"mergeRequest,omitempty"`
+	Commit        string            `json:"headCommit,omitempty"`
+	Base          string            `json:"trustedBaseCommit,omitempty"`
+}
+
+// This is an allowlist, not the stored event. In particular Jira snapshots,
+// issue identities, external transitions and credential references stay private.
+type ExecutionReceipt struct {
+	Sequence int                     `json:"sequence"`
+	Node     string                  `json:"nodeId"`
+	At       time.Time               `json:"recordedAt"`
+	Kind     string                  `json:"kind"`
+	Reason   string                  `json:"reason,omitempty"`
+	Run      devops.ResourceID       `json:"runId,omitempty"`
+	Input    string                  `json:"inputDigest,omitempty"`
+	Outcome  devops.PipelineRunState `json:"outcome,omitempty"`
+}
+
+type ExecutionPlayback struct {
+	Instance string                                                 `json:"instanceId"`
+	Graph    domain.WorkflowGraph                                   `json:"graph"`
+	Targets  map[devops.ResourceID]devops.PipelineRevisionReference `json:"targets"`
+	Events   []ExecutionReceipt                                     `json:"events"`
+}
+
+type WorkflowHistory struct {
+	Scope    devops.ResourceScope `json:"scope"`
+	Project  devops.ResourceID    `json:"projectId"`
+	Items    []ExecutionSummary   `json:"items"`
+	Playback *ExecutionPlayback   `json:"playback,omitempty"`
+	GitLab   *devops.GitLabWeb    `json:"gitLab,omitempty"`
+}
+
+func (l Ledger) WorkflowHistory(ctx context.Context, project devops.ResourceID, a port.Authorization, filter WorkflowSelection, authorize ProjectAuthorization) (WorkflowHistory, error) {
+	var zero WorkflowHistory
+	if authorize == nil || a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
+		return zero, domain.ErrPublicationDenied
+	}
+	if !filter.Valid() {
+		return zero, domain.ErrInvalidFlow
+	}
+	var instances []domain.WorkflowInstance
+	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		var err error
+		instances, err = tx.WorkflowInstances(ctx, filter)
+		return err
+	})
+	if err != nil {
+		return zero, err
+	}
+	if len(instances) > WorkflowWindow || filter.Instance != "" && len(instances) != 1 {
+		return zero, domain.ErrPublicationDenied
+	}
+	result := WorkflowHistory{Scope: devops.ResourceScope{TenantID: a.TenantID}, Project: project, Items: []ExecutionSummary{}}
+	// Reuse decisions only inside this exact user request. Never disclose a
+	// partial graph or let a later, independently retried run grant access.
+	type resource struct {
+		action iam.Action
+		kind   iam.ResourceKind
+		id     devops.ResourceID
+	}
+	seen := map[string]bool{}
+	grants := map[resource]bool{}
+	for _, i := range instances {
+		start := i.Start
+		trigger := start.Trigger
+		if trigger.Scope != result.Scope || trigger.Project != project || seen[start.ID] ||
+			filter.Instance != "" && start.ID != filter.Instance ||
+			filter.Workflow != "" && (start.Workflow != filter.Workflow || start.Revision != filter.Revision) {
+			return zero, domain.ErrPublicationDenied
+		}
+		seen[start.ID] = true
+		visible := true
+		need := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) {
+			if !visible || err != nil {
+				return
+			}
+			key := resource{action, kind, id}
+			ok, known := grants[key]
+			if !known {
+				_, ok, err = authorize.inspect(a, action, kind, id)
+				grants[key] = ok
+			}
+			visible = ok
+		}
+		origin := "MERGE_REQUEST"
+		if trigger.Ticket != (domain.TicketRevision{}) {
+			origin = "JIRA"
+			need(iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, project)
+		}
+		if trigger.Binding != "" {
+			need(iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, trigger.Binding)
+		}
+		for _, p := range i.ExecutionGraph().Pipelines() {
+			need(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, p)
+		}
+		for _, e := range i.Events {
+			if e.Kind == domain.WorkflowInvoked {
+				need(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, e.Run)
+			}
+		}
+		if err != nil {
+			return zero, err
+		}
+		if !visible {
+			if filter.Instance != "" {
+				return zero, domain.ErrPublicationDenied
+			}
+			continue
+		}
+		result.Items = append(result.Items, ExecutionSummary{ID: start.ID, Workflow: start.Workflow, Name: i.Name, Version: i.Version, Revision: start.Revision, Digest: start.Digest,
+			Origin: origin, At: start.At, State: i.State, Events: len(i.Events), Binding: trigger.Binding, BindingDigest: trigger.BindingDigest, MR: trigger.Change.Number, Commit: trigger.Change.HeadCommit, Base: trigger.Change.TrustedBaseCommit})
+		if filter.Instance != "" {
+			detail := &ExecutionPlayback{Instance: start.ID, Graph: i.ExecutionGraph(), Targets: start.Targets, Events: make([]ExecutionReceipt, 0, len(i.Events))}
+			for _, e := range i.Events {
+				detail.Events = append(detail.Events, ExecutionReceipt{Sequence: e.Sequence, Node: e.Node, At: e.At, Kind: e.Kind, Reason: e.Reason, Run: e.Run, Input: e.Input, Outcome: e.Outcome})
+			}
+			result.Playback = detail
+		}
+	}
+	return result, nil
+}
+
 type RecordedInvocation struct {
 	Instance domain.WorkflowInstance
 	Node     string

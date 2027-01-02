@@ -266,6 +266,9 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/workflow-node-types/pipelines/{pipelineId}": object{
 			"get": deliveryOperation("getPipelineInvocations", "List up to six authorized calls of a pinned pipeline in the latest 64 project runs", "", "InvocationHistory"),
 		},
+		"/v1/projects/{projectId}/workflow-instances": object{
+			"get": deliveryOperation("readWorkflowInstances", "List visible executions in the latest 20 starts for the project or an activation, or replay one exact instance without external issue data", "", "WorkflowHistory"),
+		},
 		"/v1/projects/{projectId}/workflow-models": object{
 			"get":  deliveryOperation("getWorkflowDefinitions", "List visible workflow models, read a revision or compare its graph against an authorized earlier version", "", "WorkflowRead"),
 			"post": deliveryOperation("reviseWorkflow", "Save or activate a workflow definition without executing it", "WorkflowCommand", "WorkflowDefinition"),
@@ -1136,6 +1139,12 @@ func deliveryOperation(name, summary, input, output string) object {
 			params = append(params, object{"name": "version", "in": "query", "description": "Omit for the active revision. Zero returns the platform defaults.", "schema": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}})
 		}
 	}
+	if output == "WorkflowHistory" {
+		params = []any{openapi31.PathIDParameter("projectId"),
+			object{"name": "id", "in": "query", "description": "Read a single instance including receipts. Mutually exclusive with workflowId and revision.", "schema": object{"type": "string", "pattern": "^instance-[0-9a-f]{64}$"}},
+			object{"name": "workflowId", "in": "query", "description": "Requires the activation record revision.", "schema": object{"type": "string", "pattern": "^flow-[0-9a-f]{32}$"}},
+			object{"name": "revision", "in": "query", "description": "Exact workflow activation record, with workflowId.", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}}}
+	}
 	if output == "WorkflowRead" || output == "WorkflowDefinition" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 		if input == "" {
@@ -1553,6 +1562,18 @@ func deliverySchemas(s object) {
 		definition[k] = v
 	}
 	closed("WorkflowDefinition", definition, "active")
+	instanceID := pattern("^instance-[0-9a-f]{64}$")
+	closed("WorkflowExecutionSummary", object{"instanceId": instanceID, "workflowId": workflowID, "name": templateName, "version": templateVersion, "revision": templateVersion, "digest": digest,
+		"origin": enum("MERGE_REQUEST", "JIRA"), "state": enum("RUNNING", "SUCCEEDED", "FAILED"), "startedAt": stamp,
+		"eventCount": object{"type": "integer", "minimum": 0, "maximum": 67}, "repositoryBindingId": id, "repositoryBindingDigest": digest,
+		"mergeRequest": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "headCommit": commit, "trustedBaseCommit": commit},
+		"repositoryBindingId", "repositoryBindingDigest", "mergeRequest", "headCommit", "trustedBaseCommit")
+	closed("WorkflowExecutionReceipt", object{"sequence": object{"type": "integer", "minimum": 1, "maximum": 67}, "nodeId": localID, "recordedAt": stamp,
+		"kind":  enum("PIPELINE_INVOKED", "PIPELINE_COMPLETED", "INVOCATION_BLOCKED", "ISSUE_SYNCED", "TRANSITION_CLAIMED", "ISSUE_TRANSITIONED", "TRANSITION_UNCONFIRMED"),
+		"runId": run, "inputDigest": digest, "outcome": enum("SUCCEEDED", "FAILED", "CANCELLED"), "reason": enum("CHANGE_SUPERSEDED", "WORKFLOW_CHANGED", "REVISION_CHANGED", "SALES_CLOSED", "JIRA_MOVE_UNAVAILABLE")},
+		"runId", "inputDigest", "outcome", "reason")
+	closed("WorkflowPlayback", object{"instanceId": instanceID, "graph": ref("WorkflowGraph"), "targets": object{"type": "object", "maxProperties": 32, "propertyNames": id, "additionalProperties": ref("PipelineRevisionReference")}, "events": list("WorkflowExecutionReceipt", 0, 67)})
+	closed("WorkflowHistory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowExecutionSummary", 0, 20), "playback": ref("WorkflowPlayback"), "gitLab": ref("GitLabWeb")}, "playback", "gitLab")
 	closed("WorkflowDirectory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowSummary", 0, 16)})
 	closed("WorkflowComparison", object{"scope": ref("ResourceScope"), "projectId": id, "basis": enum("previous", "active"), "selected": ref("WorkflowSummary"), "baseline": ref("WorkflowDefinition")})
 	s["WorkflowRead"] = object{"oneOf": []any{ref("WorkflowDirectory"), ref("WorkflowDefinition"), ref("WorkflowComparison")}}

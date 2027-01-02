@@ -85,6 +85,7 @@ type WorkflowStep struct {
 }
 
 type WorkflowInstance struct {
+	Name        string                  `json:"-"`
 	Version     uint64                  `json:"version"`
 	ActivatedBy string                  `json:"activatedBy"`
 	Start       WorkflowStart           `json:"start"`
@@ -169,7 +170,7 @@ func RestoreWorkflow(d WorkflowDefinition, start WorkflowStart, events []Workflo
 		return zero, ErrInvalidFlow
 	}
 	start.Targets = maps.Clone(start.Targets)
-	i := WorkflowInstance{Version: d.Version, ActivatedBy: d.Actor, Start: start, graph: d.Graph.clone(), Steps: map[string]WorkflowStep{}, Events: []WorkflowEvent{}}
+	i := WorkflowInstance{Name: d.Name, Version: d.Version, ActivatedBy: d.Actor, Start: start, graph: d.Graph.clone(), Steps: map[string]WorkflowStep{}, Events: []WorkflowEvent{}}
 	i.advance()
 	for _, e := range events {
 		if err := i.Apply(e); err != nil {

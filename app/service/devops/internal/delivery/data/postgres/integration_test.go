@@ -5369,6 +5369,46 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 	if stale := poll(); stale.Steps["b"].State != "BLOCKED" || stale.Steps["b"].Reason != "CHANGE_SUPERSEDED" || stale.State != "FAILED" {
 		t.Fatal("invoked after MR closed", stale)
 	}
+	readHistory := func(query mainline.WorkflowSelection, denied iamv1.Action) (mainline.WorkflowHistory, error) {
+		a := authorize(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
+		return ledger.WorkflowHistory(ctx, project, a, query, func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if action == denied {
+				return port.Authorization{}, port.ErrActionDenied
+			}
+			return authorize(action, kind, id), nil
+		})
+	}
+	t.Run("instance directory follows starts even without task records and checks every execution", func(t *testing.T) {
+		scope := mainline.WorkflowSelection{Workflow: active.ID, Revision: active.Revision}
+		recent, err := readHistory(scope, "")
+		if err != nil || recent.Playback != nil || len(recent.Items) != 2 || recent.Items[0].ID != fresh.Start.ID || recent.Items[0].State != "FAILED" ||
+			recent.Items[1].Name != saved.Name || recent.Items[1].State != "SUCCEEDED" || recent.Items[1].ID != final.Start.ID ||
+			recent.Items[1].Digest != active.Digest || recent.Items[1].Origin != "MERGE_REQUEST" {
+			t.Fatal("activation history", err, recent.Items)
+		}
+		if draft, err := readHistory(mainline.WorkflowSelection{Workflow: newer.ID, Revision: newer.Revision}, ""); err != nil || len(draft.Items) != 0 {
+			t.Fatal("draft acquired history", err)
+		}
+		key := mainline.WorkflowSelection{Instance: fresh.Start.ID}
+		single, err := readHistory(key, "")
+		if err != nil || len(single.Items) != 1 || single.Items[0] != recent.Items[0] || single.Playback == nil ||
+			single.Playback.Instance != fresh.Start.ID || !reflect.DeepEqual(single.Playback.Graph, active.Graph) ||
+			len(single.Playback.Events) != 3 || single.Playback.Events[2].Reason != "CHANGE_SUPERSEDED" ||
+			single.Playback.Events[0].Run != fresh.Steps["a"].Run {
+			t.Fatal("blocked instance", err)
+		}
+		for _, action := range []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ActionDevOpsPipelineRead, iamv1.ActionDevOpsRunRead} {
+			if history, err := readHistory(mainline.WorkflowSelection{}, action); err != nil || len(history.Items) != 0 || history.Playback != nil {
+				t.Fatal("revealed unreadable start", action, err)
+			}
+			if detail, err := readHistory(key, action); !errors.Is(err, domain.ErrPublicationDenied) || !reflect.DeepEqual(detail, mainline.WorkflowHistory{}) {
+				t.Fatal("partial execution", action, err)
+			}
+		}
+		if _, err := readHistory(mainline.WorkflowSelection{Instance: "instance-" + strings.Repeat("f", 64)}, ""); !errors.Is(err, domain.ErrPublicationDenied) {
+			t.Fatal("absent instance", err)
+		}
+	})
 	var selected, extra int
 	if err := admin.QueryRow(ctx, `SELECT count(*) FILTER(WHERE pipeline_id=$2),count(*) FILTER(WHERE pipeline_id<>$2) FROM delivery.pipeline_runs WHERE tenant_id=$1`, tenant, pipeline).Scan(&selected, &extra); err != nil || selected != 3 || extra != 0 {
 		t.Fatal("workflow scope", selected, extra, err)
@@ -6465,6 +6505,30 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 	if done.State != "SUCCEEDED" || len(done.Events) != 5 || done.Events[3].Kind != domain.WorkflowClaimed || done.Events[4].Receipt.StatusID != "2" || jira.writes != 1 {
 		t.Fatal("transition did not follow pipeline", done.Steps)
 	}
+	t.Run("Jira execution discloses only workflow receipts", func(t *testing.T) {
+		key := mainline.WorkflowSelection{Instance: done.Start.ID}
+		detail, err := readHistory(key, "")
+		if err != nil || len(detail.Items) != 1 || detail.Items[0].Origin != "JIRA" || detail.Playback == nil || len(detail.Playback.Events) != 5 ||
+			detail.Playback.Events[3].Kind != domain.WorkflowClaimed || detail.Playback.Events[4].Kind != domain.WorkflowTransitioned {
+			t.Fatal("ticket history without a task", err)
+		}
+		raw, err := json.Marshal(detail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{"TEST-1", `"ticket":`, `"receipt":`, `"move":`, `"snapshot":`, `"sourceEventId":`, `"sourceConnectionId":`} {
+			if strings.Contains(string(raw), s) {
+				t.Fatal("leaked Jira or source data", s)
+			}
+		}
+		if _, err := readHistory(key, iamv1.ActionDevOpsRequirementRead); !errors.Is(err, domain.ErrPublicationDenied) {
+			t.Fatal("read ticket without requirement access", err)
+		}
+		rows, err := readHistory(mainline.WorkflowSelection{Workflow: d.ID, Revision: d.Revision}, iamv1.ActionDevOpsRequirementRead)
+		if err != nil || len(rows.Items) != 0 {
+			t.Fatal("leaked ticket summary", err)
+		}
+	})
 	if items, err := admission.PollJiraWorkflow(ctx, jira, reader, js); err != nil || len(items) != 0 || jira.writes != 1 {
 		t.Fatal("duplicate claimed")
 	}
@@ -6487,6 +6551,14 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 	jira.unknown = true
 	if i := next(js); i.State != "FAILED" || i.Steps["done"].Reason != "VERIFY_JIRA" || jira.writes != 2 || len(i.Start.Targets) != 0 {
 		t.Fatal("ambiguous non-CI flow", i.Steps)
+	}
+	only, err := readHistory(mainline.WorkflowSelection{Workflow: d.ID, Revision: d.Revision}, iamv1.ActionDevOpsRunRead)
+	if err != nil || len(only.Items) != 1 || only.Items[0].Binding != "" || only.Items[0].MR != 0 || only.Items[0].State != "FAILED" {
+		t.Fatal("workflow without a pipeline", err)
+	}
+	item, err := readHistory(mainline.WorkflowSelection{Instance: only.Items[0].ID}, "")
+	if err != nil || item.Playback == nil || len(item.Playback.Events) != 3 || item.Playback.Events[2].Kind != domain.WorkflowUnconfirmed {
+		t.Fatal("missing unconfirmed transition", err)
 	}
 	if out, err := admission.PollJiraWorkflow(ctx, jira, nil, js); err != nil || len(out) != 0 || jira.writes != 2 {
 		t.Fatal("retried ambiguous transition", err)

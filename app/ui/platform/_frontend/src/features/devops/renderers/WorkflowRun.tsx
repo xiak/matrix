@@ -11,7 +11,7 @@ import { requirementsClient, type IntegrationReview, type ReleaseIntegration } f
 import type { ResourceChoice } from "../repositories/provisioning";
 import { deliveryClient, stages, type ChangeEvidence, type ChangeReference, type DeliveryRoutes } from "../repositories/delivery";
 import { changeTiming } from "../repositories/changeTiming";
-import { moveSelection, RunDetails, runMarkers } from "./DeliveryWorkbench";
+import { CheckIssueNotice, moveSelection, RunDetails, RunLog, runMarkers } from "./DeliveryWorkbench";
 import { stepProgress } from "./ReleaseCanvas";
 import { InventoryEvidence } from "./ReleaseInventory";
 import { PlanEvidence } from "./ReleasePlan";
@@ -108,13 +108,19 @@ function Board({ rows, columns, edges, selected, choose, children }: {
 }
 
 type CheckedItem = IntegrationReview["items"][number];
-async function observedChange(client: ReturnType<typeof deliveryClient>, project: string, member: ChangeReference | CheckedItem,
+type WorkflowCheck = ChangeReference & {
+  repositoryBindingId: string; changeNumber: number; headCommit: string; baseCommit: string; pipelineDigest: string;
+  outcome?: "SUCCEEDED" | "CANCELLED" | "FAILED";
+};
+async function observedChange(client: ReturnType<typeof deliveryClient>, project: string, member: ChangeReference | CheckedItem | WorkflowCheck,
   signal: AbortSignal, scope: "delivery" | "admission") {
   const { pipelineId, runId, inputDigest } = member;
   const detail = await client.change(project, { pipelineId, runId, inputDigest }, signal);
   if ("repositoryBindingId" in member && (detail.repositoryBindingId !== member.repositoryBindingId ||
       detail.flow.changeNumber !== member.changeNumber || detail.flow.headCommit !== member.headCommit ||
-      (scope === "admission" ? detail.flow.checkState !== member.checkState :
+      ("pipelineDigest" in member ? detail.flow.revisionDigest !== member.pipelineDigest ||
+        member.outcome !== undefined && detail.flow.checkState !== member.outcome :
+        scope === "admission" ? detail.flow.checkState !== member.checkState :
         member.mergeCommit && member.mergeCommit !== detail.delivery?.candidate.mergeCommit))) {
     throw new HttpProblem(409, "WORKFLOW_SOURCE_CHANGED");
   }
@@ -124,7 +130,7 @@ async function observedChange(client: ReturnType<typeof deliveryClient>, project
 // Evidence for an existing MR is always read under the caller's own permissions.
 export function PipelineEvidence({ project, source, observation, name, marker, verification, ...access }: Access & { project: string; name: string; marker?: string } & (
   { source: Candidate | ChangeEvidence; observation?: never; verification?: never } |
-  { source?: never; observation: CheckedItem; verification?(detail: ChangeEvidence): ReactNode }
+  { source?: never; observation: CheckedItem | WorkflowCheck; verification?(detail: ChangeEvidence): ReactNode }
 )) {
   const { routes, credential, tenant, onExpired } = access;
   const t = useTranslations("ChangeTiming");
@@ -158,6 +164,11 @@ export function PipelineEvidence({ project, source, observation, name, marker, v
     <div className={styles.flowPanel} data-change-timing={result?.error ?? (data ? "ready" : "loading")}>
       {data ? <Suspense fallback={<p role="status">{t("loading")}</p>}>
         {marker && <div className={styles.caption}>{pipeline("run")}<Table.Identifier value={data.detail.flow.runId} /></div>}
+        {observation && "pipelineDigest" in observation && <>
+          {data.detail.issue && <CheckIssueNotice issue={data.detail.issue} />}
+          <RunLog key={observation.runId} flow={data.detail.flow}
+            readLog={deliveryClient(tenant, credential, routes).log} onExpired={onExpired} />
+        </>}
         {!data.timing.execution && <p>{runs("noTopology")}</p>}
         <Summary timing={data.timing} embedded routes={routes} credential={credential} onExpired={onExpired} />
       </Suspense> : result?.error ? <p role="alert">{moved ? workflow("changed") : t(result.error)}</p> : <p role="status">{t("loading")}</p>}

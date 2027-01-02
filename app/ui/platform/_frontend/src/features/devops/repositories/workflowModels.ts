@@ -1,6 +1,8 @@
 import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, draftIssue, samePipelinePin, eventNode, validPipelinePin, type InvocationTarget, groups, nodeCodes, nodeKinds, sameDefinition, subjects, validName, type Definition, type Subject, type NodeKind } from "../domain/workflowModel";
-import { pipelineID, type DeliveryRoutes } from "./delivery";
+import { workflowFrame, type PlaybackTrace } from "../domain/workflowExecution";
+import type { GitLabWeb } from "./repositoryBindings";
+import { pipelineID, validReference, type DeliveryRoutes } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
 
 type Invocation = {
@@ -79,6 +81,88 @@ function sameRecord(a: ModelSummary, b: ModelSummary) {
     same(a, b) && same(a.active, b.active) && a.action === b.action && a.recordedAt === b.recordedAt && a.actorId === b.actorId;
 }
 
+export type WorkflowExecution = Pin & {
+  instanceId: string; workflowId: string; revision: number; name: string; startedAt: string;
+  origin: "MERGE_REQUEST" | "JIRA"; state: "RUNNING" | "SUCCEEDED" | "FAILED"; eventCount: number;
+  repositoryBindingId?: string; repositoryBindingDigest?: string; mergeRequest?: number; headCommit?: string; trustedBaseCommit?: string;
+};
+type History = Scope & { items: WorkflowExecution[]; playback?: Pick<PlaybackTrace, "graph" | "events"> & {
+  instanceId: string; targets: PlaybackTrace["start"]["targets"] }; gitLab?: GitLabWeb };
+
+function executionTime(instant: string) {
+  if (!isUTCInstant(instant) || instant.length > 30) invalid();
+  return instant.slice(0, 19) + instant.slice(20, -1).padEnd(9, "0");
+}
+
+function execution(row: WorkflowExecution, activation?: WorkflowModel) {
+  if (!row || !pin(row) || !positive(row.revision) || row.revision <= row.version || row.revision > 2 * row.version ||
+      typeof row.instanceId !== "string" || !/^instance-[a-f0-9]{64}$/.test(row.instanceId) ||
+      typeof row.workflowId !== "string" || !/^flow-[a-f0-9]{32}$/.test(row.workflowId) || !validName(row.name) ||
+      !Number.isInteger(row.eventCount) || row.eventCount < 0 || row.eventCount > 67 ||
+      !["RUNNING", "SUCCEEDED", "FAILED"].includes(row.state) || !["MERGE_REQUEST", "JIRA"].includes(row.origin)) invalid();
+  if (activation && (activation.action !== "ACTIVATE" || row.workflowId !== activation.id || !same(row, activation) ||
+      row.name !== activation.name || row.revision !== activation.revision ||
+      activation.subject !== (row.origin === "JIRA" ? "REQUIREMENT" : "CHANGE") ||
+      executionTime(row.startedAt) < executionTime(activation.recordedAt))) invalid();
+  if (row.repositoryBindingId === undefined) {
+    if (Object.keys(row).length !== 10 || row.origin !== "JIRA") invalid();
+  } else if (Object.keys(row).length !== 15 || typeof row.repositoryBindingId !== "string" ||
+      !pipelineID.test(row.repositoryBindingId) || typeof row.repositoryBindingDigest !== "string" ||
+      !/^sha256:[0-9a-f]{64}$/.test(row.repositoryBindingDigest) || !row.mergeRequest || !positive(row.mergeRequest) ||
+      typeof row.headCommit !== "string" || !/^[a-f0-9]{40}$/.test(row.headCommit) ||
+      typeof row.trustedBaseCommit !== "string" || !/^[a-f0-9]{40}$/.test(row.trustedBaseCommit) ||
+      row.headCommit === row.trustedBaseCommit) invalid();
+  return executionTime(row.startedAt);
+}
+
+function playback(row: WorkflowExecution, data: History["playback"], activation?: WorkflowModel): PlaybackTrace {
+  if (!data || data.instanceId !== row.instanceId || Object.keys(data).length !== 4 || draftIssue(data.graph) ||
+      activationIssue(data.graph) || activation && !sameDefinition(data.graph, activation.graph) ||
+      !Array.isArray(data.events) || data.events.length !== row.eventCount ||
+      !data.targets || typeof data.targets !== "object" || Array.isArray(data.targets)) invalid();
+  const { graph, events, targets } = data;
+  const jira = row.origin === "JIRA";
+  const referenced = new Set<string>();
+  let pulls = 0, invocations = 0;
+  for (const node of graph.nodes) {
+    if (jira && !node.needs.length && node.kind !== "JIRA_SYNC") invalid();
+    if (node.kind === "JIRA_SYNC") {
+      if (!jira || node.direction !== "PULL" || node.needs.length) invalid();
+      pulls++;
+    } else if (node.kind === "JIRA_TRANSITION") {
+      if (!jira || node.stageId !== graph.stages.at(-1)?.id) invalid();
+    } else if (node.kind === "PIPELINE") {
+      if (node.mode !== "INVOKE" || !node.pipelineId || !Object.hasOwn(targets, node.pipelineId) ||
+          !validPipelinePin(targets[node.pipelineId]!) || node.pipelineRevision && !samePipelinePin(node.pipelineRevision, targets[node.pipelineId])) invalid();
+      referenced.add(node.pipelineId);
+      invocations++;
+    } else if (node.kind !== "JOIN") invalid();
+  }
+  if (pulls !== Number(jira) || invocations > 32 || !!invocations !== !!row.repositoryBindingId ||
+      referenced.size !== Object.keys(targets).length) invalid();
+  const runs = new Set<string>();
+  let previous = executionTime(row.startedAt);
+  for (const e of events) {
+    if (!e || typeof e.nodeId !== "string" || typeof e.kind !== "string" ||
+        Object.keys(e).some(k => !["kind", "sequence", "nodeId", "recordedAt", "runId", "inputDigest", "outcome", "reason"].includes(k))) invalid();
+    const stamp = executionTime(e.recordedAt);
+    if (stamp < previous) invalid();
+    previous = stamp;
+    if (e.kind === "PIPELINE_INVOKED") {
+      const node = graph.nodes.find(n => n.id === e.nodeId);
+      if (node?.kind !== "PIPELINE" || !node.pipelineId || !e.runId || !e.inputDigest || runs.has(e.runId) ||
+          !validReference({ pipelineId: node.pipelineId, runId: e.runId, inputDigest: e.inputDigest })) invalid();
+      runs.add(e.runId);
+    }
+  }
+  const trace = { graph, events, version: row.version, start: {
+    id: row.instanceId, workflowId: row.workflowId, revision: row.revision, digest: row.digest, at: row.startedAt, targets,
+    trigger: row.repositoryBindingId ? { repositoryBindingId: row.repositoryBindingId, change: { trustedBaseCommit: row.trustedBaseCommit! } } : undefined
+  } };
+  if (workflowFrame(trace)?.state !== row.state) invalid();
+  return trace;
+}
+
 export function workflowModels(tenant: string, project: string, credential: string, routes: DeliveryRoutes) {
   const root = routes.devops + "projects/" + project;
   async function request<T extends Scope>(signal: AbortSignal, path = "/workflow-models", payload?: object, key?: string) {
@@ -98,6 +182,38 @@ export function workflowModels(tenant: string, project: string, credential: stri
     if (draftIssue(record.graph) || record.action === "ACTIVATE" && activationIssue(record.graph)) invalid();
   }
   return {
+    async history(signal: AbortSignal, activation?: WorkflowModel) {
+      if (activation) {
+        check(activation);
+        if (activation.action !== "ACTIVATE" || activation.projectId !== project || activation.scope.tenantId !== tenant) invalid();
+      }
+      const query = activation ? "?workflowId=" + activation.id + "&revision=" + activation.revision : "";
+      const body = await request<History>(signal, "/workflow-instances" + query);
+      if (Object.keys(body).length !== 3 || !Array.isArray(body.items) || body.items.length > 20) invalid();
+      const ids = new Set<string>();
+      let last = Infinity;
+      for (const row of body.items) {
+        execution(row, activation);
+        const time = Date.parse(row.startedAt);
+        if (ids.has(row.instanceId) || time > last) invalid();
+        ids.add(row.instanceId);
+        last = time;
+      }
+      return body.items;
+    },
+    async instance(signal: AbortSignal, selected: WorkflowExecution, activation?: WorkflowModel) {
+      execution(selected, activation);
+      const body = await request<History>(signal, "/workflow-instances?id=" + selected.instanceId);
+      if (!Array.isArray(body.items) || body.items.length !== 1) invalid();
+      const row = body.items[0]!;
+      execution(row, activation);
+      if (Object.entries(selected).some(([key, value]) => row[key as keyof WorkflowExecution] !== value) ||
+          Object.keys(selected).length !== Object.keys(row).length) invalid();
+      const site = body.gitLab;
+      if (site && (!row.repositoryBindingId || site.repositoryBindingId !== row.repositoryBindingId ||
+          site.bindingDigest !== row.repositoryBindingDigest)) invalid();
+      return { row, trace: playback(row, body.playback, activation), site };
+    },
     async catalog(signal: AbortSignal) {
       const { items, pipelines } = await request<Scope & { items: Descriptor[]; pipelines: InvocationTarget[] }>(signal, "/workflow-node-types");
       if (!Array.isArray(pipelines) || pipelines.length > 128) invalid();

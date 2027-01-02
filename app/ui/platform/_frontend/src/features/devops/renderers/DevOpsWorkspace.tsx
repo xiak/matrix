@@ -29,6 +29,7 @@ const DeliveryInsights = lazy(() => import("./DeliveryInsights"));
 const DeploymentWatch = lazy(() => import("./DeploymentWatch"));
 const ReleasePlans = lazy(() => import("./ReleasePlans"));
 const ReleaseComposer = lazy(() => import("./ReleaseComposer"));
+const WorkflowInstances = lazy(() => import("./WorkflowInstances"));
 const WorkflowModels = lazy(() => import("./WorkflowModels"));
 const ProjectReview = lazy(() => import("./ReleaseComposer").then((module) => ({ default: module.ProjectReview })));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
@@ -625,6 +626,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           onExpired={() => { invalidate("denied"); expire(credential); }} onBack={backToParent} />
       </Suspense>;
     }
+    if (taskView === "workflow-runs" && selected && !(position.byTask === true && position.project === project) && taskOrigin?.tab !== taskView) {
+      return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
+        <WorkflowInstances key={JSON.stringify([partition, project])} project={selected} routes={routes} tenant={tenant} credential={credential}
+          onExpired={() => { invalidate("denied"); expire(credential); }}
+          backLabel={backLabel} onBack={backToParent}
+          onTasks={() => write({ tab: taskView, project, home: projectHome, byTask: true }, true)} />
+      </Suspense>;
+    }
     if (taskView && selected) {
       return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
         <DevelopmentTasks view={taskView} fromInbox={inboxTask} resumeTask={inboxTask?.id ?? (taskOrigin?.tab === taskView ? taskOrigin.id : undefined)}
@@ -636,7 +645,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
             write({ tab: "project-changes", project, home: projectHome, task }, true, { ...target,
               filters: { ...target.filters, q: "!" + mr.number, gitLab: { binding: mr.binding, digest: mr.digest } } });
           }}
-          clearResume={() => write({ tab: taskView, project, home: projectHome }, false)}
+          clearResume={() => write({ tab: taskView, project, home: projectHome, byTask: taskView === "workflow-runs" }, false)}
           onRun={inboxTask ? undefined : (pipelineId, runId, taskId) => {
           const target = projectChanges(project);
           const task = { tab: taskView, id: taskId, run: runId };
@@ -644,9 +653,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           write({ tab: "logs", project, home: projectHome, task }, true, { ...target, filters: { ...target.filters, pipelineId, q: runId },
             selection: { pipelineId, runId, stage: "CHECK" } });
         }} testing={tab === "test-management" || tab === "defects"} key={JSON.stringify([partition, selected.id, tab, inboxTask?.id])} project={selected} subjectId={subjectId}
-          routes={routes} tenant={tenant} credential={credential} backLabel={backLabel} salesClosed={salesClosed}
+          routes={routes} tenant={tenant} credential={credential} salesClosed={salesClosed}
+          backLabel={taskView === "workflow-runs" ? messages.WorkflowInstances.back : backLabel}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => {
+            if (taskView === "workflow-runs") return write({ tab: taskView, project, home: projectHome }, false);
             if (!inboxTask) focusAfterBack.current = tab === "test-management" ? "testing" : "development";
             backToParent();
           }} />

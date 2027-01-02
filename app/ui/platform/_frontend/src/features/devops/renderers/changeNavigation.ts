@@ -69,7 +69,7 @@ export function sameTaskMR(mr: TaskMR | undefined, filters: ChangeFilters) {
 
 // Only the registered page id is shareable. A project choice and change
 // filters are scoped to this tab, tenant and session, and confer no access.
-type Position = { tab?: string; project?: string; home?: boolean; policy?: boolean;
+type Position = { tab?: string; byTask?: boolean; project?: string; home?: boolean; policy?: boolean;
   repositorySource?: { id: string; pages: string[] }; fromRepositories?: boolean;
   deskOrigin?: "projects" | "work"; fromDesk?: boolean; inbox?: WorkTarget;
   task?: { tab: string; id: string } & ({ run: string; mr?: never } | { mr: TaskMR; run?: never }) };

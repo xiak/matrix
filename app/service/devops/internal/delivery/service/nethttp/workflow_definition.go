@@ -12,6 +12,7 @@ import (
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
 
@@ -116,6 +117,57 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 			view.Actors = v.config.Development.PageActors(r.Context(), names, credential, a, view)
 			result = view
 		}
+	}
+	writeDelivery(w, r, result, err)
+}
+
+func (v *handler) workflowInstances(w http.ResponseWriter, r *http.Request) {
+	if !v.acceptQueryEnvelope(w, r, http.MethodGet) {
+		return
+	}
+	project, ok := pathID(w, r, "projectId")
+	if !ok {
+		return
+	}
+	var selection mainline.WorkflowSelection
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		switch {
+		case err == nil && len(q) == 1 && len(q["id"]) == 1 && q.Get("id") != "":
+			selection.Instance = q.Get("id")
+		case err == nil && len(q) == 2 && len(q["workflowId"]) == 1 && q.Get("workflowId") != "" && len(q["revision"]) == 1:
+			selection.Workflow = q.Get("workflowId")
+			selection.Revision, err = strconv.ParseUint(q.Get("revision"), 10, 64)
+			if err != nil || strconv.FormatUint(selection.Revision, 10) != q.Get("revision") {
+				selection.Revision = 0
+			}
+		default:
+			writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+			return
+		}
+		if !selection.Valid() {
+			writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+			return
+		}
+	}
+	a, ok := v.authorize(w, r, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project)
+	if !ok {
+		return
+	}
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	result, err := v.config.Mainline.WorkflowHistory(r.Context(), project, a, selection, func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, id)
+	})
+	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
+	if err == nil && result.Playback != nil && result.Items[0].Binding != "" {
+		item := result.Items[0]
+		result.GitLab = v.gitLabWeb(r, a, project, item.Binding, item.BindingDigest)
 	}
 	writeDelivery(w, r, result, err)
 }

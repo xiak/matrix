@@ -1,10 +1,10 @@
 "use client";
 
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CheckCircle2, Circle, CircleDashed, CircleX, GitMerge, GitPullRequest, Inbox, PlayCircle, SkipForward } from "lucide-react";
 import { Button, Select, Spinner, Table } from "@ui/xiak";
-import { workflowFrame, type WorkflowTrace } from "../domain/workflowExecution";
+import { workflowFrame, type PlaybackTrace } from "../domain/workflowExecution";
 import type { GitLabWeb } from "../repositories/repositoryBindings";
 import { GitLabLink } from "./GitLabLink";
 import { UtcTimestamp } from "./DirectoryTable";
@@ -16,7 +16,7 @@ export type Playback = { instance: string; node: string; through?: number };
 type Frame = NonNullable<ReturnType<typeof workflowFrame>>;
 
 function Graph({ trace, frame, selected, pick }: {
-  trace: WorkflowTrace; frame: Frame; selected: string; pick(id: string): void;
+  trace: PlaybackTrace; frame: Frame; selected: string; pick(id: string): void;
 }) {
   const t = useTranslations("DevelopmentTasks");
   const host = useRef<HTMLDivElement>(null);
@@ -60,11 +60,13 @@ function Graph({ trace, frame, selected, pick }: {
   </div>;
 }
 
-export function TaskWorkflow({ trace, cursor, change, site }: {
-  trace: WorkflowTrace; cursor: Playback; change(cursor: Playback): void; site?: GitLabWeb;
+export function TaskWorkflow({ trace, cursor, change, site, execution }: {
+  trace: PlaybackTrace; cursor: Playback; change(cursor: Playback): void; site?: GitLabWeb;
+  execution?: { jira: boolean; run(pipelineId: string, runId: string, inputDigest: string): ReactNode };
 }) {
   const t = useTranslations("DevelopmentTasks");
   const label = useTranslations("DevelopmentTasks.playback");
+  const blockers = useTranslations("CheckIssue.blocked");
   const { graph, events, start } = trace;
   const step = cursor.through ?? events.length;
   const frame = workflowFrame(trace, step)!;
@@ -81,7 +83,7 @@ export function TaskWorkflow({ trace, cursor, change, site }: {
       node: events[index - 1]?.nodeId ?? graph.nodes.find(n => !n.needs.length)!.id });
   }
   const pick = (node: string) => change({ ...cursor, node });
-  const entries = [{ text: label("trigger"), at: start.at, node: "", Icon: GitPullRequest }, ...events.map(e => ({
+  const entries = [{ text: label(execution?.jira ? "jira" : "trigger"), at: start.at, node: "", Icon: execution?.jira ? Inbox : GitPullRequest }, ...events.map(e => ({
     at: e.recordedAt, node: e.nodeId, text: label(e.kind),
     Icon: e.kind === "PIPELINE_INVOKED" ? PlayCircle : e.kind === "INVOCATION_BLOCKED" ? CircleX : Inbox
   }))];
@@ -102,10 +104,10 @@ export function TaskWorkflow({ trace, cursor, change, site }: {
         <div className={styles.inline}>
           {t("flow")} <Table.Identifier value={start.workflowId} />
           {label("digest")} <Table.Identifier value={start.digest} />
-          <GitLabLink site={site} binding={trigger.repositoryBindingId} target={{ kind: "commit", sha: trigger.change.trustedBaseCommit }}>
+          {trigger && <><GitLabLink site={site} binding={trigger.repositoryBindingId} target={{ kind: "commit", sha: trigger.change.trustedBaseCommit }}>
             {label("base")}
           </GitLabLink>
-          <Table.Identifier value={trigger.change.trustedBaseCommit} />
+          <Table.Identifier value={trigger.change.trustedBaseCommit} /></>}
         </div>
       </details>
     </div>
@@ -130,7 +132,7 @@ export function TaskWorkflow({ trace, cursor, change, site }: {
     <div className={styles.inline} data-step-state={state.state} aria-live="polite">
       {selected.kind === "JOIN" && <GitMerge aria-hidden />}
       <span>{graph.stages.find(stage => stage.id === selected.stageId)!.name}</span>
-      {(!latest || !pipeline) && <><strong>{selected.name}</strong><bdi>{selected.id}</bdi><span>{t(state.state)}</span></>}
+      {(execution || !latest || !pipeline) && <><strong>{selected.name}</strong><bdi>{selected.id}</bdi><span>{t(state.state)}</span></>}
       {pin && selected.kind === "PIPELINE" && <details key={selected.id} className={styles.source} data-pipeline-revision={pin.revision}>
         <summary>{label("pipeline", { revision: pin.revision })} · {label(selected.pipelineRevision ? "byDefinition" : "atStart")}</summary>
         <div className={styles.inline}>
@@ -139,13 +141,17 @@ export function TaskWorkflow({ trace, cursor, change, site }: {
           {label("pipelineDigest")} <Table.Identifier value={pin.contentDigest} />
         </div>
       </details>}
-      {!latest && state.runId && <Table.Identifier value={state.runId} />}
+      {(execution || !latest) && state.runId && <Table.Identifier value={state.runId} />}
+      {execution && selected.kind === "JIRA_TRANSITION" && <span>{label("target", { status: selected.targetStatus })}</span>}
+      {execution && state.reason && <span>{state.reason === "VERIFY_JIRA" || state.reason === "JIRA_MOVE_UNAVAILABLE" ?
+        label(state.reason) : blockers(state.reason)}</span>}
     </div>
     {selected.needs.length > 0 && <div className={styles.inline}>
       {label("needs")}
       {selected.needs.map(parent => <Button key={parent} size="small" variant="secondary" data-step-needs={parent}
         onClick={() => pick(parent)}>{find(parent).name} · {parent} · {t(frame.steps.get(parent)!.state)}</Button>)}
     </div>}
+    {latest && pipeline && state.runId && state.inputDigest && execution?.run(pipeline, state.runId, state.inputDigest)}
     {!latest && <small>{label("historical")}</small>}
   </section>;
 }

@@ -79,6 +79,7 @@ type Transaction interface {
 	PriorTeamTask(ctx context.Context, keyDigest, requestDigest string) (*domain.TeamTask, error)
 	AppendTeamTask(ctx context.Context, task domain.TeamTask, keyDigest, requestDigest, decision string) error
 	InvocationTargets(context.Context) ([]InvocationTarget, error)
+	WorkflowInstances(context.Context, WorkflowSelection) ([]domain.WorkflowInstance, error)
 	RecentInvocations(context.Context, InvocationTarget) ([]RecordedInvocation, error)
 	WorkflowDefinitions(context.Context, string, uint64) ([]domain.WorkflowDefinition, error)
 	PriorWorkflow(ctx context.Context, keyDigest, requestDigest string) (*domain.WorkflowDefinition, error)

@@ -2449,6 +2449,9 @@ type planPolicies struct {
 	targets []mainline.InvocationTarget
 }
 
+func (p *planPolicies) WorkflowInstances(context.Context, mainline.WorkflowSelection) ([]domain.WorkflowInstance, error) {
+	return nil, nil
+}
 func (p *planPolicies) RecentInvocations(context.Context, mainline.InvocationTarget) ([]mainline.RecordedInvocation, error) {
 	return nil, nil
 }
@@ -2527,6 +2530,12 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request("task-catalog?source=all", "", 400)
 	request("workflow-node-types?project=elsewhere", "", 400)
 	request("workflow-node-types", body, 405)
+	instance := "instance-" + strings.Repeat("a", 64)
+	flowID := "flow-" + strings.Repeat("b", 32)
+	for _, q := range []string{"?id=", "?id=no", "?id=" + instance + "&id=" + instance, "?workflowId=" + flowID, "?workflowId=" + flowID + "&revision=01", "?workflowId=" + flowID + "&revision=0", "?id=" + instance + "&revision=2", "?project=elsewhere"} {
+		request("workflow-instances"+q, "", 400)
+	}
+	request("workflow-instances", body, 405)
 	request("workflow-models?id=all", "", 400)
 	comparison := "workflow-models?id=flow-" + strings.Repeat("a", 32) + "&revision=3&compare="
 	for _, invalid := range []string{"", "current", "active&compare=previous", "previous&version=2", "active&revision=2"} {
@@ -2634,6 +2643,9 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	if err := json.Unmarshal(request("workflow-node-types", "", 200), &library); err != nil || library.Project != catalog.Project || library.Scope != catalog.Scope || !reflect.DeepEqual(library.Items, domain.WorkflowNodeTypes()) {
 		t.Fatal("workflow node catalog", err)
 	}
+	request("workflow-instances", "", 200)
+	request("workflow-instances?workflowId="+flowID+"&revision=2", "", 200)
+	request("workflow-instances?id="+instance, "", 403)
 	t.Run("project node directory filters denied versions and rejects untrustworthy decisions", func(t *testing.T) {
 		prior := viewer.check
 		defer func() { viewer.check = prior; store.targets = nil }()

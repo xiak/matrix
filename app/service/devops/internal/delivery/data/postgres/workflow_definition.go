@@ -41,6 +41,39 @@ func (t mainlineTx) InvocationTargets(ctx context.Context) ([]mainline.Invocatio
 	return out, rows.Err()
 }
 
+// Select starts first, then restore the frozen definition and its journal
+// together. A workflow can be blocked before a run exists or contain only Jira.
+func (t mainlineTx) WorkflowInstances(ctx context.Context, s mainline.WorkflowSelection) ([]domain.WorkflowInstance, error) {
+	project := devops.ResourceID(t.auth.Resource.ID)
+	ids := []string{s.Instance}
+	if s.Instance == "" {
+		rows, err := t.tx.Query(ctx, `SELECT id FROM delivery.workflow_instances
+ WHERE tenant_id=$1 AND project_id=$2 AND ($3::text='' OR (workflow_id=$3 AND revision=$4))
+ ORDER BY (document->>'at')::timestamptz DESC,id DESC LIMIT $5`, t.auth.TenantID, project, s.Workflow, s.Revision, mainline.WorkflowWindow)
+		if err != nil {
+			return nil, err
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+	}
+	reader := admissionTransaction{configurationTransaction{tx: t.tx, tenantID: t.auth.TenantID}}
+	jobs, err := reader.LoadWorkflows(ctx, project, ids)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]domain.WorkflowInstance, 0, len(ids))
+	for _, id := range ids {
+		job, ok := jobs[id]
+		if !ok {
+			return nil, domain.ErrPublicationDenied
+		}
+		result = append(result, job)
+	}
+	return result, nil
+}
+
 // Bound work before joining the append-only inbox. A replay is a new pipeline
 // run, not a new invocation by the parent workflow.
 func (t mainlineTx) RecentInvocations(ctx context.Context, target mainline.InvocationTarget) ([]mainline.RecordedInvocation, error) {

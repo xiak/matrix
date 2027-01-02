@@ -12,6 +12,7 @@ import { workflowModels, type ModelIntent, type ModelSummary, type WorkflowModel
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
 import { WorkflowEditor } from "./WorkflowEditor";
+import WorkflowInstances from "./WorkflowInstances";
 import { WorkflowComparison } from "./WorkflowComparison";
 import { ModelChoice } from "./WorkflowNodes";
 import styles from "./WorkflowModels.module.css";
@@ -46,6 +47,10 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
   const [replacement, replace] = useState<Preset>();
   const [failure, fail] = useState<Failure>();
   const [busy, submitting] = useState(false);
+  const [history, openHistory] = useState(false);
+  const historyTrigger = useRef<HTMLButtonElement>(null);
+  const returningFromHistory = useRef(false);
+  const instances = useTranslations("WorkflowInstances");
   const [comparing, compare] = useState(false);
   const compareButton = useRef<HTMLButtonElement>(null);
   const returning = useRef(false);
@@ -93,14 +98,19 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
   }, [directory, locating, selected?.latest.id]);
 
   useEffect(() => {
+    if (!history && returningFromHistory.current && !waiting) {
+      returningFromHistory.current = false;
+      (historyTrigger.current ?? header.current)?.focus({ preventScroll: true });
+    }
     if (!comparing && returning.current && !waiting) {
       returning.current = false;
       (compareButton.current ?? header.current)?.focus({ preventScroll: true });
     }
-  }, [comparing, waiting]);
+  }, [comparing, history, waiting]);
 
   function navigate(item?: ModelSummary, revision = item?.revision, keepCanvas = false) {
     compare(false);
+    openHistory(false);
     restrict(false);
     replace(undefined);
     retry.current = undefined;
@@ -168,6 +178,12 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
     }
   }
 
+  if (history && current?.action === "ACTIVATE") {
+    return <WorkflowInstances project={project} tenant={tenant} credential={credential} routes={routes} activation={current}
+      backLabel={instances("definition")} onExpired={onExpired}
+      onBack={() => { returningFromHistory.current = true; openHistory(false); }} />;
+  }
+
   const columns = Table.columns({
     name: { label: t("name"), shape: "identity", compact: "main" },
     subject: { label: t("subject"), shape: "text" },
@@ -231,6 +247,10 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
         {(dirty || current.version > 1) && <Button ref={compareButton} data-action="compare-workflow" size="small"
           variant="secondary" disabled={busy} onClick={() => compare(true)}>
           <Columns2 aria-hidden />{t(dirty ? "diff.review" : "diff.title")}
+        </Button>}
+        {current.action === "ACTIVATE" && !dirty && <Button ref={historyTrigger} size="small" variant="secondary"
+          data-action="version-instances" disabled={busy} onClick={() => openHistory(true)}>
+          <Workflow aria-hidden />{instances("records")}
         </Button>}
         <details className={styles.record}><summary>{t("record")} · {current.revision}</summary>
           <UtcTimestamp value={current.recordedAt} /> · <Table.Identifier value={current.actorId} />

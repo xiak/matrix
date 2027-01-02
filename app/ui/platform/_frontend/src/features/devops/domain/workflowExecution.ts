@@ -14,21 +14,30 @@ export type WorkflowTrace = {
   graph: WorkflowGraph;
   events: Receipt[];
 };
+// A directory entry can originate in Jira with no associated repository.
+export type PlaybackTrace = Pick<WorkflowTrace, "graph" | "events" | "version"> & {
+  start: Omit<WorkflowTrace["start"], "trigger"> & {
+    trigger?: { repositoryBindingId: string; change: { trustedBaseCommit: string } };
+  };
+};
+type Reason = "JIRA_MOVE_UNAVAILABLE" | "CHANGE_SUPERSEDED" | "WORKFLOW_CHANGED" | "REVISION_CHANGED" | "SALES_CLOSED";
 type Outcome = "SUCCEEDED" | "FAILED" | "CANCELLED";
 export type Receipt = {
   sequence: number; nodeId: string; recordedAt: string;
-  kind: "PIPELINE_INVOKED" | "PIPELINE_COMPLETED" | "INVOCATION_BLOCKED";
-  reason?: string; runId?: string; inputDigest?: string; outcome?: Outcome;
+  kind: "PIPELINE_INVOKED" | "PIPELINE_COMPLETED" | "INVOCATION_BLOCKED" |
+    "ISSUE_SYNCED" | "TRANSITION_CLAIMED" | "ISSUE_TRANSITIONED" | "TRANSITION_UNCONFIRMED";
+  reason?: Reason; runId?: string; inputDigest?: string; outcome?: Outcome;
 };
 type Step = {
   state: "WAITING" | "READY" | "RUNNING" | "BLOCKED" | "SKIPPED" | Outcome;
-  runId?: string; inputDigest?: string; reason?: string;
+  runId?: string; inputDigest?: string; reason?: Reason | "VERIFY_JIRA";
 };
 
 // Only the workflow's receipts advance the graph. The pipeline may already
 // have finished while its result is still waiting to be acknowledged.
-export function workflowFrame({ graph, events }: WorkflowTrace, through = events.length) {
+export function workflowFrame({ graph, events }: Pick<PlaybackTrace, "graph" | "events">, through = events.length) {
   if (!Number.isInteger(through) || through < 0 || through > events.length) return;
+  const kinds = new Map(graph.nodes.map(n => [n.id, n.kind]));
   const steps = new Map<string, Step>();
   const ordered = graph.stages.flatMap(s => graph.nodes.filter(n => n.stageId === s.id));
   function advance() {
@@ -46,17 +55,34 @@ export function workflowFrame({ graph, events }: WorkflowTrace, through = events
     const e = events[index]!;
     const step = steps.get(e.nodeId);
     if (!step || e.sequence !== index + 1) return;
+    const kind = kinds.get(e.nodeId);
     if (e.kind === "PIPELINE_INVOKED") {
+      if (kind !== "PIPELINE") return;
       if (step.state !== "READY" || !e.runId || !e.inputDigest || e.reason !== undefined || e.outcome !== undefined) return;
       steps.set(e.nodeId, { state: "RUNNING", runId: e.runId, inputDigest: e.inputDigest });
     } else if (e.kind === "INVOCATION_BLOCKED") {
       if (step.state !== "READY" || !e.reason || e.outcome !== undefined || e.runId !== undefined || e.inputDigest !== undefined) return;
+      if (kind !== "PIPELINE" && kind !== "JIRA_TRANSITION") return;
+      if (e.reason === "JIRA_MOVE_UNAVAILABLE" ? kind !== "JIRA_TRANSITION" :
+        !["CHANGE_SUPERSEDED", "WORKFLOW_CHANGED", "REVISION_CHANGED", "SALES_CLOSED"].includes(e.reason)) return;
       steps.set(e.nodeId, { state: "BLOCKED", reason: e.reason });
     } else if (e.kind === "PIPELINE_COMPLETED") {
-      if (step.state !== "RUNNING" || e.runId !== step.runId || e.inputDigest !== step.inputDigest || e.reason !== undefined ||
+      if (kind !== "PIPELINE" || step.state !== "RUNNING" || e.runId !== step.runId || e.inputDigest !== step.inputDigest || e.reason !== undefined ||
         !e.outcome || !["SUCCEEDED", "FAILED", "CANCELLED"].includes(e.outcome)) return;
       steps.set(e.nodeId, { ...step, state: e.outcome });
-    } else return;
+    } else {
+      if (e.runId !== undefined || e.inputDigest !== undefined || e.reason !== undefined || e.outcome !== undefined) return;
+      if (kind === "JIRA_SYNC" && e.kind === "ISSUE_SYNCED" && step.state === "READY") {
+        steps.set(e.nodeId, { state: "SUCCEEDED" });
+      } else if (kind === "JIRA_TRANSITION" && e.kind === "TRANSITION_CLAIMED" && step.state === "READY") {
+        steps.set(e.nodeId, { state: "RUNNING" });
+      } else if (kind === "JIRA_TRANSITION" && step.state === "RUNNING" &&
+          events[index - 1]?.nodeId === e.nodeId && events[index - 1]?.kind === "TRANSITION_CLAIMED") {
+        if (e.kind === "ISSUE_TRANSITIONED") steps.set(e.nodeId, { state: "SUCCEEDED" });
+        else if (e.kind === "TRANSITION_UNCONFIRMED") steps.set(e.nodeId, { state: "BLOCKED", reason: "VERIFY_JIRA" });
+        else return;
+      } else return;
+    }
     advance();
   }
   const all = Array.from(steps.values());
