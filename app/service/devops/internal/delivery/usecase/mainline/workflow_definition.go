@@ -305,6 +305,49 @@ type WorkflowHistory struct {
 	GitLab   *devops.GitLabWeb    `json:"gitLab,omitempty"`
 }
 
+func executionAccess(a port.Authorization, authorize ProjectAuthorization) func(domain.WorkflowInstance) (bool, error) {
+	// Reuse decisions only inside this exact user request. Never disclose a
+	// partial graph or let a later, independently retried run grant access.
+	type resource struct {
+		action iam.Action
+		kind   iam.ResourceKind
+		id     devops.ResourceID
+	}
+	grants := map[resource]bool{}
+	return func(i domain.WorkflowInstance) (bool, error) {
+		var err error
+		trigger := i.Start.Trigger
+		visible := true
+		need := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) {
+			if !visible || err != nil {
+				return
+			}
+			key := resource{action, kind, id}
+			ok, known := grants[key]
+			if !known {
+				_, ok, err = authorize.inspect(a, action, kind, id)
+				grants[key] = ok
+			}
+			visible = ok
+		}
+		if trigger.Ticket != (domain.TicketRevision{}) {
+			need(iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, trigger.Project)
+		}
+		if trigger.Binding != "" {
+			need(iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, trigger.Binding)
+		}
+		for _, p := range i.ExecutionGraph().Pipelines() {
+			need(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, p)
+		}
+		for _, e := range i.Events {
+			if e.Kind == domain.WorkflowInvoked {
+				need(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, e.Run)
+			}
+		}
+		return visible && err == nil, err
+	}
+}
+
 func (l Ledger) WorkflowHistory(ctx context.Context, project devops.ResourceID, a port.Authorization, filter WorkflowSelection, authorize ProjectAuthorization) (WorkflowHistory, error) {
 	var zero WorkflowHistory
 	if authorize == nil || a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
@@ -326,15 +369,8 @@ func (l Ledger) WorkflowHistory(ctx context.Context, project devops.ResourceID, 
 		return zero, domain.ErrPublicationDenied
 	}
 	result := WorkflowHistory{Scope: devops.ResourceScope{TenantID: a.TenantID}, Project: project, Items: []ExecutionSummary{}}
-	// Reuse decisions only inside this exact user request. Never disclose a
-	// partial graph or let a later, independently retried run grant access.
-	type resource struct {
-		action iam.Action
-		kind   iam.ResourceKind
-		id     devops.ResourceID
-	}
+	visibleToReader := executionAccess(a, authorize)
 	seen := map[string]bool{}
-	grants := map[resource]bool{}
 	for _, i := range instances {
 		start := i.Start
 		trigger := start.Trigger
@@ -344,35 +380,11 @@ func (l Ledger) WorkflowHistory(ctx context.Context, project devops.ResourceID, 
 			return zero, domain.ErrPublicationDenied
 		}
 		seen[start.ID] = true
-		visible := true
-		need := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) {
-			if !visible || err != nil {
-				return
-			}
-			key := resource{action, kind, id}
-			ok, known := grants[key]
-			if !known {
-				_, ok, err = authorize.inspect(a, action, kind, id)
-				grants[key] = ok
-			}
-			visible = ok
-		}
 		origin := "MERGE_REQUEST"
 		if trigger.Ticket != (domain.TicketRevision{}) {
 			origin = "JIRA"
-			need(iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, project)
 		}
-		if trigger.Binding != "" {
-			need(iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, trigger.Binding)
-		}
-		for _, p := range i.ExecutionGraph().Pipelines() {
-			need(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, p)
-		}
-		for _, e := range i.Events {
-			if e.Kind == domain.WorkflowInvoked {
-				need(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, e.Run)
-			}
-		}
+		visible, err := visibleToReader(i)
 		if err != nil {
 			return zero, err
 		}
@@ -400,6 +412,52 @@ type RecordedInvocation struct {
 	Node     string
 	Run      devops.ResourceID
 }
+
+type RunWorkflow struct {
+	Instance      string            `json:"instanceId"`
+	Node          string            `json:"nodeId"`
+	Run           devops.ResourceID `json:"runId"`
+	Input         string            `json:"inputDigest"`
+	BindingDigest string            `json:"repositoryBindingDigest"`
+}
+
+// WorkflowForRun is optional enrichment of an already authorized change.
+// A missing or unreadable parent must not hide the independently readable run.
+func (l Ledger) WorkflowForRun(ctx context.Context, d ChangeDetail, a port.Authorization, authorize ProjectAuthorization) *RunWorkflow {
+	flow := d.Flow
+	if authorize == nil || a.Subject.Kind != devops.SubjectUser || d.Scope.TenantID != a.TenantID ||
+		port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, d.ProjectID) != nil ||
+		flow.ReplayOf != "" || devops.ValidatePipelineRunID("run", flow.RunID) != nil {
+		return nil
+	}
+	var row RecordedInvocation
+	if err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		var err error
+		row, err = tx.InvokingWorkflow(ctx, flow.RunID)
+		return err
+	}); err != nil || row.Run != flow.RunID {
+		return nil
+	}
+	i := row.Instance
+	trigger := i.Start.Trigger
+	if trigger.Scope != d.Scope || trigger.Project != d.ProjectID || trigger.Binding != d.BindingID ||
+		trigger.BindingDigest != d.BindingDigest || trigger.Change.Number != flow.Number || trigger.Change.HeadCommit != flow.Head ||
+		i.Start.Targets[d.PipelineID].ContentDigest != flow.Revision || i.Steps[row.Node].Run != flow.RunID {
+		return nil
+	}
+	if !slices.ContainsFunc(i.ExecutionGraph().Nodes, func(n domain.WorkflowNode) bool {
+		return n.ID == row.Node && n.Kind == "PIPELINE" && n.Mode == "INVOKE" && n.Pipeline == d.PipelineID
+	}) || !slices.ContainsFunc(i.Events, func(e domain.WorkflowEvent) bool {
+		return e.Kind == domain.WorkflowInvoked && e.Node == row.Node && e.Run == flow.RunID && e.Input == d.InputDigest
+	}) {
+		return nil
+	}
+	if visible, err := executionAccess(a, authorize)(i); err != nil || !visible {
+		return nil
+	}
+	return &RunWorkflow{Instance: i.Start.ID, Node: row.Node, Run: flow.RunID, Input: d.InputDigest, BindingDigest: trigger.BindingDigest}
+}
+
 type NodeInvocation struct {
 	Instance string            `json:"instanceId"`
 	Workflow string            `json:"workflowId"`

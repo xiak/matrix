@@ -5378,6 +5378,59 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			return authorize(action, kind, id), nil
 		})
 	}
+	actorRead := authorize(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
+	allowOrigin := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		return authorize(action, kind, id), nil
+	}
+	readCheck := func(t *testing.T, id devopsv1.ResourceID) mainline.ChangeDetail {
+		t.Helper()
+		d, err := ledger.Change(ctx, project, pipeline, id, actorRead,
+			authorize(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, pipeline),
+			authorize(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	t.Run("calling workflow follows the actual node and all sibling grants", func(t *testing.T) {
+		for _, node := range []string{"a", "b"} {
+			d := readCheck(t, final.Steps[node].Run)
+			parent := ledger.WorkflowForRun(ctx, d, actorRead, allowOrigin)
+			if parent == nil || parent.Instance != final.Start.ID || parent.Node != node || parent.Input != d.InputDigest ||
+				parent.Run != d.Flow.RunID || parent.BindingDigest != d.BindingDigest {
+				t.Fatal("repeated pipeline lost its original caller", node, parent)
+			}
+			for _, deny := range []string{"sibling", "pipeline", "repository"} {
+				got := ledger.WorkflowForRun(ctx, d, actorRead, func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+					if deny == "sibling" && a == iamv1.ActionDevOpsRunRead && id != d.Flow.RunID ||
+						deny == "pipeline" && a == iamv1.ActionDevOpsPipelineRead ||
+						deny == "repository" && a == iamv1.ActionDevOpsRepositoryBindingRead {
+						return port.Authorization{}, port.ErrActionDenied
+					}
+					return authorize(a, k, id), nil
+				})
+				if got != nil {
+					t.Fatal("disclosed partial parent", deny)
+				}
+			}
+			for _, change := range []func(*mainline.ChangeDetail){
+				func(d *mainline.ChangeDetail) { d.InputDigest = "other" },
+				func(d *mainline.ChangeDetail) { d.BindingDigest = "other" },
+				func(d *mainline.ChangeDetail) { d.ProjectID = "other" },
+				func(d *mainline.ChangeDetail) { d.Scope.TenantID = "other" },
+				func(d *mainline.ChangeDetail) { d.Flow.Head = fresh.Start.Trigger.Change.HeadCommit },
+				func(d *mainline.ChangeDetail) { d.Flow.Revision = "other" },
+				func(d *mainline.ChangeDetail) { d.Flow.Number++ },
+				func(d *mainline.ChangeDetail) { d.PipelineID = "unselected" },
+			} {
+				other := d
+				change(&other)
+				if ledger.WorkflowForRun(ctx, other, actorRead, allowOrigin) != nil {
+					t.Fatal("accepted mismatched run evidence")
+				}
+			}
+		}
+	})
 	t.Run("instance directory follows starts even without task records and checks every execution", func(t *testing.T) {
 		scope := mainline.WorkflowSelection{Workflow: active.ID, Revision: active.Revision}
 		recent, err := readHistory(scope, "")
@@ -5777,6 +5830,11 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 				detail, e := original(last, permit)
 				if e != nil || detail.Flow.RunID != invoked.Run || detail.Flow.ReplayOf != "" || detail.InputDigest != invoked.Check.Input || detail.Flow.CheckState != devopsv1.PipelineRunSucceeded {
 					t.Fatal("rerun replaced its original check", e)
+				}
+				parent := ledger.WorkflowForRun(ctx, detail, actor, permit)
+				if parent == nil || parent.Instance != running.Instance || parent.Node != invoked.Node ||
+					ledger.WorkflowForRun(ctx, readCheck(t, last), actor, permit) != nil {
+					t.Fatal("rerun or source attributed to the wrong parent")
 				}
 				if task := tasks.TaskForRun(ctx, project, actor, detail.Flow.RunID, invoked.Pipeline, detail.InputDigest, permit); task == nil || task.ID != review.ID || task.Node != invoked.Node {
 					t.Fatal("original did not identify the admitted task node")
@@ -6506,6 +6564,19 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		t.Fatal("transition did not follow pipeline", done.Steps)
 	}
 	t.Run("Jira execution discloses only workflow receipts", func(t *testing.T) {
+		checked := readCheck(t, done.Steps["check"].Run)
+		parent := ledger.WorkflowForRun(ctx, checked, actorRead, allowOrigin)
+		if parent == nil || parent.Instance != done.Start.ID || parent.Node != "check" {
+			t.Fatal("Jira invocation without a task lost its caller")
+		}
+		if ledger.WorkflowForRun(ctx, checked, actorRead, func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if action == iamv1.ActionDevOpsRequirementRead {
+				return port.Authorization{}, port.ErrActionDenied
+			}
+			return authorize(action, kind, id), nil
+		}) != nil {
+			t.Fatal("Jira parent leaked without requirement permission")
+		}
 		key := mainline.WorkflowSelection{Instance: done.Start.ID}
 		detail, err := readHistory(key, "")
 		if err != nil || len(detail.Items) != 1 || detail.Items[0].Origin != "JIRA" || detail.Playback == nil || len(detail.Playback.Events) != 5 ||

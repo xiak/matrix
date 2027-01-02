@@ -9533,6 +9533,9 @@
           },
           "task": {
             "$ref": "#/components/schemas/RunTask"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/RunWorkflow"
           }
         },
         "required": [
@@ -15700,6 +15703,39 @@
         ],
         "type": "object"
       },
+      "RunWorkflow": {
+        "additionalProperties": false,
+        "properties": {
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "repositoryBindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputDigest",
+          "instanceId",
+          "nodeId",
+          "repositoryBindingDigest",
+          "runId"
+        ],
+        "type": "object"
+      },
       "SaveReleaseTemplate": {
         "oneOf": [
           {
@@ -21665,7 +21701,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "Read the exact authorized run and its verified delivery receipts"
+        "summary": "Read the exact authorized run, verified receipts and optional independently authorized calling workflow"
       }
     },
     "/v1/projects/{projectId}/changes/{runId}/original": {

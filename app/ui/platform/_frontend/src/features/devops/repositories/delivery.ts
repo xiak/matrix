@@ -239,7 +239,10 @@ type RunTask = TaskPointer & {
   title: string;
   requirement?: { id: string; title: string; version: number; latestVersion: number };
 };
-export type ChangeEvidence = ChangeScope & { task?: RunTask; issue?: CheckIssue; gitLab?: import("./repositoryBindings").GitLabWeb } & Pick<ProjectChange, "pipelineId" | "repositoryBindingId" | "inputDigest"> &
+type RunWorkflow = Pick<TaskPointer, "instanceId" | "nodeId"> & {
+  runId: string; inputDigest: string; repositoryBindingDigest: string;
+};
+export type ChangeEvidence = ChangeScope & { workflow?: RunWorkflow; task?: RunTask; issue?: CheckIssue; gitLab?: import("./repositoryBindings").GitLabWeb } & Pick<ProjectChange, "pipelineId" | "repositoryBindingId" | "inputDigest"> &
   { flow: ChangeFlow; delivery?: Delivery; target?: Target };
 
 // GitLab shorthand is exact. Keep "MR #..." as the existing free-text search.
@@ -365,6 +368,11 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
     const task = detail.task;
     if (task !== undefined && (flow.replayOfRunId || !validTaskPointer(task) || typeof task.title !== "string" ||
         !task.title.trim() || [...task.title].length > 120)) delete detail.task;
+    const parent = detail.workflow;
+    if (parent !== undefined && (!parent || flow.replayOfRunId || Object.keys(parent).length !== 5 ||
+        parent.runId !== flow.runId || parent.inputDigest !== inputDigest || !valid(digest, parent.repositoryBindingDigest) ||
+        !valid(/^instance-[a-f0-9]{64}$/, parent.instanceId) || !valid(/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/, parent.nodeId) ||
+        detail.task && (parent.nodeId !== detail.task.nodeId || parent.instanceId !== detail.task.instanceId))) delete detail.workflow;
     const assigned = detail.task?.requirement;
     if (detail.task && assigned !== undefined && (!assigned || !validRequirementId(assigned.id) ||
         !validText("title", assigned.title) || !positive(assigned.version) || !positive(assigned.latestVersion) ||

@@ -74,6 +74,30 @@ func (t mainlineTx) WorkflowInstances(ctx context.Context, s mainline.WorkflowSe
 	return result, nil
 }
 
+// The unique invocation receipt survives catalog changes and is independent
+// of both the recent executions window and the task's source branch.
+func (t mainlineTx) InvokingWorkflow(ctx context.Context, run devops.ResourceID) (mainline.RecordedInvocation, error) {
+	project := devops.ResourceID(t.auth.Resource.ID)
+	var instance, node string
+	err := t.tx.QueryRow(ctx, `SELECT e.instance_id,e.node_id
+ FROM delivery.workflow_node_events e JOIN delivery.pipeline_runs r
+ ON r.tenant_id=e.tenant_id AND r.id=e.run_id AND r.input_digest=e.input_digest AND r.source_event_id=e.source_event_id
+ WHERE e.tenant_id=$1 AND r.project_id=$2 AND e.run_id=$3 AND e.kind='PIPELINE_INVOKED' AND r.replay_of_run_id IS NULL`,
+		t.auth.TenantID, project, run).Scan(&instance, &node)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mainline.RecordedInvocation{}, nil
+	}
+	if err != nil {
+		return mainline.RecordedInvocation{}, err
+	}
+	reader := admissionTransaction{configurationTransaction{tx: t.tx, tenantID: t.auth.TenantID}}
+	i, ok, err := reader.LoadWorkflow(ctx, project, instance)
+	if err != nil || !ok {
+		return mainline.RecordedInvocation{}, err
+	}
+	return mainline.RecordedInvocation{Instance: i, Node: node, Run: run}, nil
+}
+
 // Bound work before joining the append-only inbox. A replay is a new pipeline
 // run, not a new invocation by the parent workflow.
 func (t mainlineTx) RecentInvocations(ctx context.Context, target mainline.InvocationTarget) ([]mainline.RecordedInvocation, error) {

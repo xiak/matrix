@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslations } from "next-intl";
 import { GitPullRequest, History, Network, Workflow } from "lucide-react";
 import { Alert, Badge, Button, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
-import type { DeliveryRoutes } from "../repositories/delivery";
+import { deliveryClient, type DeliveryRoutes, type ProjectChange } from "../repositories/delivery";
 import { workflowModels, type WorkflowExecution, type WorkflowModel } from "../repositories/workflowModels";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
@@ -18,9 +18,9 @@ const Evidence = lazy(() => import("./WorkflowRun").then(m => ({ default: m.Pipe
 type Access = {
   routes: DeliveryRoutes; project: ResourceChoice; credential: string; tenant: string; onExpired(): void;
 };
-type Detail = Awaited<ReturnType<ReturnType<typeof workflowModels>["instance"]>>;
+type Detail = Awaited<ReturnType<ReturnType<typeof workflowModels>["instance"]>> & { focus?: string };
 type Props = Access & {
-  activation?: WorkflowModel; onTasks?(): void; backLabel: string; onBack(): void;
+  fromCheck?: ProjectChange; activation?: WorkflowModel; onTasks?(): void; backLabel: string; onBack(): void;
 };
 
 function Result({ state }: Pick<WorkflowExecution, "state">) {
@@ -55,7 +55,7 @@ function Instance({ detail, access }: { detail: Detail; access: Access }) {
   const t = useTranslations("WorkflowInstances");
   const { row, trace, site } = detail;
   const [cursor, move] = useState<Playback>(() => ({
-    instance: row.instanceId, node: trace.events.at(-1)?.nodeId ?? trace.graph.nodes.find(n => !n.needs.length)!.id
+    instance: row.instanceId, node: detail.focus ?? trace.events.at(-1)?.nodeId ?? trace.graph.nodes.find(n => !n.needs.length)!.id
   }));
   return <article className={styles.detail} data-instance-detail={row.instanceId}>
     <div className={styles.inline}>
@@ -78,7 +78,7 @@ function Instance({ detail, access }: { detail: Detail; access: Access }) {
   </article>;
 }
 
-export default function WorkflowInstances({ activation, onTasks, backLabel, onBack, ...access }: Props) {
+export default function WorkflowInstances({ fromCheck, activation, onTasks, backLabel, onBack, ...access }: Props) {
   const t = useTranslations("WorkflowInstances");
   const task = useTranslations("DevelopmentTasks");
   const c = useTranslations("Collection");
@@ -89,10 +89,21 @@ export default function WorkflowInstances({ activation, onTasks, backLabel, onBa
   const { paginate, reset } = useCursorPagination({ index: 0, first() {} });
   const { search, matches, empty } = useDirectorySearch("instance-search", t("search"), reset);
   const list = useCallback((signal: AbortSignal) => api.history(signal, activation), [api, activation]);
-  const retrieve = useMemo(() => selected && ((signal: AbortSignal) => api.instance(signal, selected, activation)), [api, selected, activation]);
-  const directory = useProjectRead(!selected ? list : undefined, onExpired, undefined, 0, reload);
-  const detail = useProjectRead(retrieve, onExpired, undefined, 0, reload);
-  const result = selected ? detail : directory;
+  const inspecting = !!(selected || fromCheck);
+  const retrieve = useMemo(() => {
+    if (!fromCheck) return selected && ((signal: AbortSignal) => api.instance(signal, selected, activation));
+    // Recheck the exact change on every visit, refresh and browser restore.
+    // A replay may only point here through the authorized original check.
+    const client = deliveryClient(tenant, credential, routes);
+    return async (signal: AbortSignal) => {
+      const check = await (fromCheck.replayOfRunId ? client.originalChange(project.id, fromCheck, signal)
+        : client.change(project.id, fromCheck, signal));
+      return api.callingInstance(signal, check);
+    };
+  }, [api, selected, activation, fromCheck, tenant, credential, routes, project.id]);
+  const directory = useProjectRead(!inspecting ? list : undefined, onExpired, undefined, 0, reload);
+  const detail = useProjectRead<Detail>(retrieve, onExpired, undefined, 0, reload);
+  const result = inspecting ? detail : directory;
   const header = useRef<HTMLElement>(null);
   const anchor = useRef<string | undefined>(undefined);
   const origin = useRef<HTMLButtonElement>(null);
@@ -122,14 +133,14 @@ export default function WorkflowInstances({ activation, onTasks, backLabel, onBa
     "v" + row.version, t(row.origin), task(row.state), row.headCommit ?? "", row.mergeRequest ? "!" + row.mergeRequest : ""));
   const error = result?.error && <Alert status="warning"><span role="alert">{t(result.error)}</span></Alert>;
   return <section className={styles.page} aria-label={title} data-workflow-instances={project.id}>
-    <PageHeader ref={header} title={detail?.data ? detail.data.row.name + " · v" + detail.data.row.version : selected ? t("detail") : title}
+    <PageHeader ref={header} title={detail?.data ? detail.data.row.name + " · v" + detail.data.row.version : inspecting ? t("detail") : title}
       context={project.name} back={{ label: selected ? t("back") : backLabel, onClick: () => selected ? select(undefined) : onBack() }}
-      search={!selected && (rows.length || search.value) ? { ...search, disabled: loading } : undefined}
+      search={!inspecting && (rows.length || search.value) ? { ...search, disabled: loading } : undefined}
       refresh={{ action: "refresh-instances", label: task("refresh"), disabled: loading, refreshing: loading,
         onClick: () => { if (selected && detail?.error) select(undefined); refresh(n => n + 1); } }}
-      actions={!selected && onTasks && <Button variant="secondary" data-action="instances-by-task" onClick={onTasks}>
+      actions={!inspecting && onTasks && <Button variant="secondary" data-action="instances-by-task" onClick={onTasks}>
         <History aria-hidden />{t("tasks")}</Button>} />
-    {selected ? error || (detail?.data ? <Instance detail={detail.data} access={access} /> : <Spinner />) :
+    {inspecting ? error || (detail?.data ? <Instance detail={detail.data} access={access} /> : <Spinner />) :
       <DirectoryTable aria-label={t("title")} columns={columns} loading={loading} error={error}
         page={paginate(filtered)} note={t("window")} empty={search.value.trim() ? empty :
           { title: t("empty"), description: t("hint"), icon: <Workflow aria-hidden /> }}>

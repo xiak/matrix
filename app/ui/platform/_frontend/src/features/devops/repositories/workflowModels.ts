@@ -2,7 +2,7 @@ import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequ
 import { activationIssue, draftIssue, samePipelinePin, eventNode, validPipelinePin, type InvocationTarget, groups, nodeCodes, nodeKinds, sameDefinition, subjects, validName, type Definition, type Subject, type NodeKind } from "../domain/workflowModel";
 import { workflowFrame, type PlaybackTrace } from "../domain/workflowExecution";
 import type { GitLabWeb } from "./repositoryBindings";
-import { pipelineID, validReference, type DeliveryRoutes } from "./delivery";
+import { pipelineID, validReference, type ChangeEvidence, type DeliveryRoutes } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
 
 type Invocation = {
@@ -177,6 +177,17 @@ export function workflowModels(tenant: string, project: string, credential: stri
     if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project) invalid();
     return body;
   }
+  async function readInstance(signal: AbortSignal, id: string, activation?: WorkflowModel) {
+    if (typeof id !== "string" || !/^instance-[a-f0-9]{64}$/.test(id)) invalid();
+    const body = await request<History>(signal, "/workflow-instances?id=" + id);
+    if (!Array.isArray(body.items) || body.items.length !== 1 || body.items[0]?.instanceId !== id) invalid();
+    const row = body.items[0];
+    execution(row, activation);
+    const site = body.gitLab;
+    if (site && (!row.repositoryBindingId || site.repositoryBindingId !== row.repositoryBindingId ||
+        site.bindingDigest !== row.repositoryBindingDigest)) invalid();
+    return { row, trace: playback(row, body.playback, activation), site };
+  }
   function check(record: WorkflowModel) {
     summary(record);
     if (draftIssue(record.graph) || record.action === "ACTIVATE" && activationIssue(record.graph)) invalid();
@@ -203,16 +214,26 @@ export function workflowModels(tenant: string, project: string, credential: stri
     },
     async instance(signal: AbortSignal, selected: WorkflowExecution, activation?: WorkflowModel) {
       execution(selected, activation);
-      const body = await request<History>(signal, "/workflow-instances?id=" + selected.instanceId);
-      if (!Array.isArray(body.items) || body.items.length !== 1) invalid();
-      const row = body.items[0]!;
-      execution(row, activation);
-      if (Object.entries(selected).some(([key, value]) => row[key as keyof WorkflowExecution] !== value) ||
-          Object.keys(selected).length !== Object.keys(row).length) invalid();
-      const site = body.gitLab;
-      if (site && (!row.repositoryBindingId || site.repositoryBindingId !== row.repositoryBindingId ||
-          site.bindingDigest !== row.repositoryBindingDigest)) invalid();
-      return { row, trace: playback(row, body.playback, activation), site };
+      const detail = await readInstance(signal, selected.instanceId, activation);
+      if (Object.entries(selected).some(([key, value]) => detail.row[key as keyof WorkflowExecution] !== value) ||
+          Object.keys(selected).length !== Object.keys(detail.row).length) invalid();
+      return detail;
+    },
+    async callingInstance(signal: AbortSignal, check: ChangeEvidence) {
+      const { workflow, flow, pipelineId } = check;
+      if (!workflow || check.scope.tenantId !== tenant || check.projectId !== project || flow.replayOfRunId ||
+          workflow.runId !== flow.runId || workflow.inputDigest !== check.inputDigest) invalid();
+      const detail = await readInstance(signal, workflow.instanceId);
+      const { row, trace } = detail;
+      const node = trace.graph.nodes.find(n => n.id === workflow.nodeId);
+      const invoked = trace.events.find(e => e.nodeId === workflow.nodeId && e.kind === "PIPELINE_INVOKED");
+      const settled = trace.events.find(e => e.nodeId === workflow.nodeId && e.kind === "PIPELINE_COMPLETED");
+      if (settled && ["SUCCEEDED", "FAILED", "CANCELLED"].includes(flow.checkState) && settled.outcome !== flow.checkState) invalid();
+      if (row.mergeRequest !== flow.changeNumber || row.headCommit !== flow.headCommit ||
+          row.repositoryBindingId !== check.repositoryBindingId || row.repositoryBindingDigest !== workflow.repositoryBindingDigest ||
+          node?.kind !== "PIPELINE" || node.pipelineId !== pipelineId || trace.start.targets[pipelineId]?.contentDigest !== flow.revisionDigest ||
+          invoked?.runId !== flow.runId || invoked.inputDigest !== check.inputDigest) invalid();
+      return { ...detail, focus: workflow.nodeId };
     },
     async catalog(signal: AbortSignal) {
       const { items, pipelines } = await request<Scope & { items: Descriptor[]; pipelines: InvocationTarget[] }>(signal, "/workflow-node-types");

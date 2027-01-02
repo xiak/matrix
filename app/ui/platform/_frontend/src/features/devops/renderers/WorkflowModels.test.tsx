@@ -1,10 +1,12 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { activationIssue, connectionIssue, draftIssue, example, presets, workflowDifferences, type WorkflowGraph } from "../domain/workflowModel";
-import { installedRoutes } from "../repositories/delivery";
+import { deliveryClient, installedRoutes, type ProjectChange } from "../repositories/delivery";
 import { workflowModels } from "../repositories/workflowModels";
+import ProjectChanges from "./ProjectChanges";
+import { projectChanges, type ChangeLocation } from "./changeNavigation";
 import WorkflowInstances from "./WorkflowInstances";
 import WorkflowModels from "./WorkflowModels";
 import TaskMarket from "./TaskMarket";
@@ -149,17 +151,106 @@ it("opens only the exact activation, replays Jira and CI in order and restores b
   expect(api.mock.calls.every(([,init]) => init.method === "GET")).toBe(true);
 });
 
+const startedAt = "2026-12-06T00:00:02Z", completedAt = "2026-12-06T00:00:03Z";
+const change = { ...scope, pipelineId: shared.pipelineId, repositoryBindingId: historyRow.repositoryBindingId,
+  inputDigest: invocation.inputDigest, flow: {
+    runId: invocation.runId, changeNumber: historyRow.mergeRequest, headCommit: historyRow.headCommit,
+    revisionDigest: shared.pipelineRevision.contentDigest, checkState: "SUCCEEDED" as const, history: [],
+    stages: ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"].map(key => ({
+      key, state: key === "CHECK" ? "SUCCEEDED" : "WAITING"
+    })), startedAt, completedAt, updatedAt: completedAt
+  }
+};
+const workflow = { ...invocation, instanceId: historyRow.instanceId, nodeId: "b", repositoryBindingDigest: historyRow.repositoryBindingDigest };
+const checkRow: ProjectChange = { ...change.flow, ...invocation, repositoryBindingId: change.repositoryBindingId, pipelineId: change.pipelineId };
+const checkDetail = { ...change, workflow };
+
+function RunPage({ view }: { view: "logs" | "pipeline-runs" | "project-changes" | "quality" }) {
+  const [location, visit] = useState<ChangeLocation>({ ...projectChanges(project.id),
+    selection: { runId: invocation.runId, pipelineId: checkRow.pipelineId, stage: "CHECK" } });
+  return <ProjectChanges {...props} view={view} directory={{ projects: [project], connections: [], pipelines: [] }}
+    location={location} visit={next => { if (next) visit(next); }} onRelated={vi.fn()} />;
+}
+
+it.each(["logs", "pipeline-runs", "project-changes", "quality"] as const)("returns from the exact Jira caller to %s without looking up the latest start", async view => {
+  const api = service([], catalog, [{ ...scope, items: [checkRow] }, checkDetail, checkDetail, historyDetail, checkDetail]);
+  render(<LocaleProvider><RunPage view={view} /></LocaleProvider>);
+  await ready("open-run-workflow");
+  expect(api.mock.calls).toHaveLength(2);
+  if (view === "pipeline-runs") {
+    const id = query("[data-pipeline-run] details");
+    expect(id.hasAttribute("open")).toBe(false);
+    fireEvent.click(query("[data-pipeline-run] summary"));
+    expect(id.hasAttribute("open")).toBe(true);
+    expect(id.textContent).toContain(invocation.runId);
+  }
+  click("open-run-workflow");
+  await ready("instance-pipeline");
+  expect(query("[data-step-node=b]").getAttribute("aria-pressed")).toBe("true");
+  expect(query("[data-step-node=c]").getAttribute("aria-pressed")).toBe("false");
+  expect(api.mock.calls.at(-1)?.[0]).toBe(root + "workflow-instances?id=" + historyRow.instanceId);
+  click("back");
+  await waitFor(() => expect(document.activeElement).toBe(action("open-run-workflow")));
+  expect(query("[data-instance-detail]")).toBeFalsy();
+  const read = root + "changes/" + invocation.runId + "?pipelineId=" + shared.pipelineId;
+  expect(api.mock.calls.map(([url]) => url)).toEqual([
+    root + "changes", read, read, root + "workflow-instances?id=" + historyRow.instanceId, read
+  ]);
+  expect(api.mock.calls.every(([, init]) => (init.method ?? "GET") === "GET")).toBe(true);
+});
+
+it("drops a previously open caller when the linked check is re-read without workflow access", async () => {
+  const api = service([], catalog, [checkDetail, historyDetail, change]);
+  render(<LocaleProvider><WorkflowInstances {...props} fromCheck={checkRow} /></LocaleProvider>);
+  await ready("instance-pipeline");
+  click("refresh-instances");
+  expect(query("[data-instance-detail]")).toBeFalsy();
+  await screen.findByRole("alert");
+  expect(query("[data-step-node]")).toBeFalsy();
+  expect(api.mock.calls).toHaveLength(3);
+});
+
+it("ignores malformed and contradictory pointers while retaining the authorized check", async () => {
+  const wrong = [
+    null, { ...workflow, nodeId: "wrong/path" }, { ...workflow, instanceId: historyRow.instanceId + "?" },
+    { ...workflow, inputDigest: historyRow.repositoryBindingDigest }, { ...workflow, runId: "pipeline-run-" + "a".repeat(48) },
+    { ...workflow, repositoryBindingDigest: "" }, { ...workflow, ticket: "unrelated" }
+  ];
+  const task = { id: "task-" + "a".repeat(32), nodeId: "other", title: "Another node", instanceId: workflow.instanceId };
+  const api = service([], catalog, [...wrong.map(workflow => ({ ...change, workflow })), { ...checkDetail, task }]);
+  const client = deliveryClient(props.tenant, props.credential, props.routes);
+  for (let n = 0; n <= wrong.length; n++) {
+    const evidence = await client.change(project.id, checkRow, new AbortController().signal);
+    expect(evidence.workflow).toBeUndefined();
+    expect(evidence.flow.runId).toBe(invocation.runId);
+  }
+  expect(api.mock.calls).toHaveLength(wrong.length + 1);
+});
+
+it("verifies the exact node, run, revision and source even when two checks share a merge request", async () => {
+  const other = "pipeline-run-" + "a".repeat(48);
+  const drift = [
+    { items: [{ ...historyRow, mergeRequest: 3802 }] },
+    { items: [{ ...historyRow, repositoryBindingId: "other" }] },
+    { items: [{ ...historyRow, repositoryBindingDigest: first.digest }] },
+    { items: [{ ...historyRow, headCommit: "c".repeat(40) }] },
+    { items: [{ ...historyRow, instanceId: "instance-" + "a".repeat(64) }] },
+    ...[{ runId: other }, { inputDigest: historyRow.repositoryBindingDigest }].map(diff => ({
+      playback: { ...historyDetail.playback, events: historyDetail.playback.events.map(e => e.nodeId === "b" ? { ...e, ...diff } : e) }
+    }))
+  ];
+  service([], catalog, [checkDetail, ...drift.map(v => ({ ...historyDetail, ...v })), historyDetail, historyDetail, historyDetail, 403]);
+  const { signal } = new AbortController();
+  const api = workflowModels(props.tenant, project.id, props.credential, props.routes);
+  const source = await deliveryClient(props.tenant, props.credential, props.routes).change(project.id, checkRow, signal);
+  for (let i = 0; i < drift.length; i++) await expect(api.callingInstance(signal, source)).rejects.toMatchObject({ status: 409 });
+  await expect(api.callingInstance(signal, { ...source, workflow: { ...workflow, nodeId: "a" } })).rejects.toMatchObject({ status: 409 });
+  await expect(api.callingInstance(signal, { ...source, flow: { ...source.flow, revisionDigest: first.digest } })).rejects.toMatchObject({ status: 409 });
+  await expect(api.callingInstance(signal, { ...source, flow: { ...source.flow, checkState: "FAILED" } })).rejects.toMatchObject({ status: 409 });
+  await expect(api.callingInstance(signal, source)).rejects.toMatchObject({ status: 403 });
+});
+
 it("retrieves a run archive on demand only after matching the instance, pipeline revision and MR", async () => {
-  const startedAt = "2026-12-06T00:00:02Z", completedAt = "2026-12-06T00:00:03Z";
-  const change = { ...scope, pipelineId: shared.pipelineId, repositoryBindingId: historyRow.repositoryBindingId,
-    inputDigest: invocation.inputDigest, flow: {
-      runId: invocation.runId, changeNumber: historyRow.mergeRequest, headCommit: historyRow.headCommit,
-      revisionDigest: shared.pipelineRevision.contentDigest, checkState: "SUCCEEDED", history: [],
-      stages: ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"].map(key => ({
-        key, state: key === "CHECK" ? "SUCCEEDED" : "WAITING"
-      })), startedAt, completedAt, updatedAt: completedAt
-    }
-  };
   const timing = { ...scope, ...invocation, pipelineId: shared.pipelineId, startedAt, completedAt,
     elapsedUs: 1_000_000, tasks: [], coverage: "MISSING", checkState: "SUCCEEDED" };
   const api = service([], catalog, [history, historyDetail, change, timing, 403,

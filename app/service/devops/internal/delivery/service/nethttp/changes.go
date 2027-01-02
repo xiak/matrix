@@ -107,13 +107,20 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 		detail.GitLab = v.gitLabWeb(r, a, project, detail.BindingID, detail.BindingDigest)
 		response := struct {
 			mainline.ChangeDetail
-			Task *runadmission.RunTask `json:"task,omitempty"`
+			Workflow *mainline.RunWorkflow `json:"workflow,omitempty"`
+			Task     *runadmission.RunTask `json:"task,omitempty"`
 		}{ChangeDetail: detail}
-		if detail.Flow.ReplayOf == "" && v.config.Development != nil {
-			response.Task = v.config.Development.TaskForRun(r.Context(), project, a, detail.Flow.RunID, filter.Pipeline, detail.InputDigest, related)
+		if detail.Flow.ReplayOf == "" {
+			if v.config.Development != nil {
+				response.Task = v.config.Development.TaskForRun(r.Context(), project, a, detail.Flow.RunID, filter.Pipeline, detail.InputDigest, related)
+			}
+			parent := v.config.Mainline.WorkflowForRun(r.Context(), detail, a, related)
+			if parent != nil && (response.Task == nil || response.Task.Instance == parent.Instance && response.Task.Node == parent.Node) {
+				response.Workflow = parent
+			}
 		}
-		if original || response.Task != nil {
-			// GitLab and task lookups may have outlived either read grant.
+		if original || detail.Flow.ReplayOf == "" {
+			// GitLab, task and workflow lookups may have outlived a read grant.
 			for _, grant := range []port.Authorization{a, pipeline, current} {
 				if _, e = related(grant.Action, grant.Resource.Kind, devops.ResourceID(grant.Resource.ID)); e != nil {
 					writeAuthorizationError(w, requestID(r), e)

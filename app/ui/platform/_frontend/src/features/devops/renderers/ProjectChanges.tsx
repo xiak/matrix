@@ -31,6 +31,7 @@ type Props = {
   restorePipeline?(button: HTMLButtonElement, runId: string): void;
 };
 type Client = ReturnType<typeof deliveryClient>;
+const WorkflowInstances = lazy(() => import("./WorkflowInstances"));
 const DevelopmentTasks = lazy(() => import("./DevelopmentTasks"));
 
 export default function ProjectChanges(props: Props) {
@@ -131,6 +132,10 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
     [...rows, { ...selected, runId: selected.replayOfRunId }] : rows, row => row.pipelineId + "/" + row.changeNumber);
   const search = useRef<HTMLInputElement | HTMLButtonElement>(null);
   const list = useRef<HTMLOListElement>(null);
+  const restoreWorkflowRef = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (selection?.workflow) restoreWorkflowRef.current = selection.runId;
+  }, [selection]);
   useLayoutEffect(() => {
     const container = list.current;
     const active = container?.querySelector('[aria-pressed="true"]');
@@ -151,7 +156,7 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
     observer.observe(container);
     observer.observe(active);
     return () => observer.disconnect();
-  }, [selected, restoreRef]);
+  }, [selected, restoreRef, selection?.workflow]);
   const change = (next: Partial<ChangeFilters>) => {
     setCursorReset(false);
     setLookup(undefined);
@@ -187,6 +192,15 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
     typeof match?.data === "string" ? t(match.data) : undefined;
   const message = pending ? lookupError : exactMR(q) === null ? t("invalidNumber") : !validSearch(q) ? t("invalidSearch") : undefined;
   const filtered = Boolean(q || pipelineId || status || repositoryBindingId);
+  const owner = directory.projects.find(p => p.id === project);
+  if (selection?.workflow && owner && (!view || ["project-changes", "quality", "pipeline-runs", "logs"].includes(view))) {
+    if (!result) return <Spinner />;
+    if (selected && (!selected.replayOfRunId || replay)) return <Suspense fallback={<Spinner />}>
+      <WorkflowInstances key={selection.runId} project={owner} routes={routes} tenant={tenant} credential={credential}
+        onExpired={onExpired} fromCheck={selected} backLabel={labels("returnTo", { page: replay ? t("originalTitle") : title })}
+        onBack={() => visit({ ...location, selection: { ...selection, workflow: undefined } }, true)} />
+    </Suspense>;
+  }
   return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={title} data-change-view={view}
     onPasteCapture={event => {
       if (event.target !== search.current) return;
@@ -265,7 +279,7 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
               next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
           </div>}
           {selected && selection ? <Evidence view={view} fromTask={taskLog} key={selection.runId} anchor={selected}
-            marker={markers.get(selection.runId)} location={location} visit={visit} restoreRef={restoreRef} restorePipeline={restorePipeline} restoreRelated={restoreRelated}
+            restoreWorkflowRef={restoreWorkflowRef} marker={markers.get(selection.runId)} location={location} visit={visit} restoreRef={restoreRef} restorePipeline={restorePipeline} restoreRelated={restoreRelated}
             openOriginal={!replay && selected.replayOfRunId ? openOriginal : undefined}
             listed={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId)} onCreateRelease={onCreateRelease}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
@@ -278,9 +292,9 @@ function ChangeList({ restoreRef, restorePipeline, restoreRelated, view, routes,
   </section>;
 }
 
-function Evidence({ view, restorePipeline, restoreRelated, fromTask, openOriginal, anchor, restoreRef, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
+function Evidence({ view, restoreWorkflowRef, restorePipeline, restoreRelated, fromTask, openOriginal, anchor, restoreRef, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
   Pick<Props, "view" | "restorePipeline" | "restoreRelated" | "fromTask" | "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
-  { anchor: ProjectChange; restoreRef: { current?: string }; marker?: string; openOriginal?(): void; client: Client; listed: boolean }) {
+  { anchor: ProjectChange; restoreWorkflowRef: { current?: string }; restoreRef: { current?: string }; marker?: string; openOriginal?(): void; client: Client; listed: boolean }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const desk = useTranslations("ProjectWorkspace");
@@ -326,15 +340,27 @@ function Evidence({ view, restorePipeline, restoreRelated, fromTask, openOrigina
     onExpired={onExpired} close={() => setOpen(undefined)} invalidate={error => {
       setOpen(undefined); setTimingError(error);
     }} />;
+  const parent = result.data.workflow && selection && <Table.PrimaryAction data-action="open-run-workflow"
+    ref={button => {
+      if (button && restoreWorkflowRef.current === flow.runId) {
+        restoreWorkflowRef.current = undefined;
+        button.focus({ preventScroll: true });
+        button.scrollIntoView?.({ block: "nearest" });
+      }
+    }}
+    onClick={() => visit({ ...location, selection: { ...selection, workflow: true } }, true)}>{changes("runWorkflow")}</Table.PrimaryAction>;
   if (view === "logs") return <RunArchive evidence={result.data} fromTask={fromTask}
-    readLog={client.log} onExpired={onExpired} timingAction={timingAction}>{timingDialog}</RunArchive>;
+    readLog={client.log} onExpired={onExpired} timingAction={<>{parent}{timingAction}</>}>{timingDialog}</RunArchive>;
   const supply = view === "artifacts" || view === "security";
   return <div className={styles.runContent}>
-    {!invalid && !supply && (view === "pipeline-runs" || gitLab || task || openOriginal) &&
+    {!invalid && !supply && (view === "pipeline-runs" || gitLab || task || parent || openOriginal) &&
       <div className={styles.sourceRow} data-pipeline-run={view === "pipeline-runs" ? flow.runId : undefined}>
-        {view === "pipeline-runs" ? <span><bdi>{row.pipelineId}</bdi> · {mr} · <bdi>{flow.runId}</bdi> {commit}</span> :
-          gitLab && <span><bdi>{gitLab.repositoryPath}</bdi> · {mr} · {commit}</span>}
+        {view === "pipeline-runs" ? <>
+          <span><bdi>{row.pipelineId}</bdi> · {mr} {commit}</span>
+          <Table.Identifier value={flow.runId} />
+        </> : gitLab && <span><bdi>{gitLab.repositoryPath}</bdi> · {mr} · {commit}</span>}
         {openOriginal && <Table.PrimaryAction ref={restoreAction} data-action="original-check" onClick={openOriginal}>{changes("original")}</Table.PrimaryAction>}
+        {parent}
         {task && <span className={styles.linkedTask}><span>{changes("runTask")}</span><Table.PrimaryAction ref={original ? restoreAction : undefined} data-action="open-run-task"
           onClick={() => visit({ ...location, selection: { ...selection, pipelineId, runId: flow.runId, stage: selection?.stage,
             task: { id: task.id, nodeId: task.nodeId, instanceId: task.instanceId, inputDigest: row.inputDigest } } }, true)}>

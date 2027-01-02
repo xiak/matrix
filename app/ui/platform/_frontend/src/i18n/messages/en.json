@@ -3229,6 +3229,7 @@
     "original": "View original check",
     "originalTitle": "Original check",
     "backToRerun": "Back to rerun",
+    "runWorkflow": "View calling workflow",
     "runTask": "Linked task",
     "allChanges": "All changes",
     "metrics": "Check metrics",

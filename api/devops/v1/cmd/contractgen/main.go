@@ -989,7 +989,7 @@ func projectChangesOperation(detail bool) object {
 	id, summary, schema := "listProjectChanges", "List project checks in descending creation time and run ID order", "ProjectChangePage"
 	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "pipelineId", "in": "query", "required": detail, "schema": openapi31.Ref("ResourceID")}}
 	if detail {
-		id, summary, schema = "getProjectChange", "Read the exact authorized run and its verified delivery receipts", "ProjectChangeDetail"
+		id, summary, schema = "getProjectChange", "Read the exact authorized run, verified receipts and optional independently authorized calling workflow", "ProjectChangeDetail"
 		params = append(params, pipelineRunIDParameter())
 	} else {
 		params = append(params,
@@ -2315,7 +2315,8 @@ func deliverySchemas(s object) {
 	s["CheckIssue"].(object)["then"] = object{"properties": object{"stage": object{"const": "FETCH"}, "reason": object{"const": "SOURCE_UNAVAILABLE"}}}
 	closed("RunTaskRequirement", object{"id": ref("RequirementID"), "title": title, "version": ref("RequirementVersion"), "latestVersion": ref("RequirementVersion")})
 	closed("RunTask", object{"id": taskKey, "title": taskTitle, "instanceId": taskInstance, "nodeId": id, "requirement": ref("RunTaskRequirement")}, "requirement")
-	closed("ProjectChangeDetail", object{"task": ref("RunTask"), "scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget"), "gitLab": ref("GitLabWeb"), "issue": ref("CheckIssue")}, "delivery", "target", "gitLab", "issue", "task")
+	closed("RunWorkflow", object{"instanceId": taskInstance, "nodeId": pattern("^[a-zA-Z][a-zA-Z0-9_-]{0,31}$"), "runId": run, "inputDigest": digest, "repositoryBindingDigest": digest})
+	closed("ProjectChangeDetail", object{"workflow": ref("RunWorkflow"), "task": ref("RunTask"), "scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget"), "gitLab": ref("GitLabWeb"), "issue": ref("CheckIssue")}, "delivery", "target", "gitLab", "issue", "task", "workflow")
 	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
 	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")
 	closed("DeliveryFlow", object{
