@@ -75,7 +75,21 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 			writeSupplyChain(w, r, result, export)
 			return
 		}
-		detail, e := v.config.Mainline.Change(r.Context(), project, filter.Pipeline, run, a, pipeline, current)
+		related := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+			return v.authorizeRelated(r, a, action, kind, target)
+		}
+		original := strings.HasSuffix(r.Pattern, "/original")
+		var detail mainline.ChangeDetail
+		var e error
+		if original {
+			detail, e = v.config.Mainline.OriginalChange(r.Context(), project, filter.Pipeline, run, a, pipeline, current, related)
+		} else {
+			detail, e = v.config.Mainline.Change(r.Context(), project, filter.Pipeline, run, a, pipeline, current)
+		}
+		if errors.Is(e, port.ErrUnauthenticated) || errors.Is(e, port.ErrPermissionDenied) {
+			writeAuthorizationError(w, requestID(r), e)
+			return
+		}
 		if e != nil {
 			writeDelivery(w, r, nil, e)
 			return
@@ -86,10 +100,20 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 			Task *runadmission.RunTask `json:"task,omitempty"`
 		}{ChangeDetail: detail}
 		if detail.Flow.ReplayOf == "" && v.config.Development != nil {
-			response.Task = v.config.Development.TaskForRun(r.Context(), project, a, run, filter.Pipeline, detail.InputDigest,
-				func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
-					return v.authorizeRelated(r, a, action, kind, target)
-				})
+			response.Task = v.config.Development.TaskForRun(r.Context(), project, a, detail.Flow.RunID, filter.Pipeline, detail.InputDigest, related)
+		}
+		if original {
+			// GitLab and task lookups may have outlived either read grant.
+			for _, grant := range []port.Authorization{a, pipeline, current} {
+				if _, e = related(grant.Action, grant.Resource.Kind, devops.ResourceID(grant.Resource.ID)); e != nil {
+					writeAuthorizationError(w, requestID(r), e)
+					return
+				}
+			}
+			if _, e = related(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, detail.Flow.RunID); e != nil {
+				writeAuthorizationError(w, requestID(r), e)
+				return
+			}
 		}
 		writeDelivery(w, r, response, nil)
 		return

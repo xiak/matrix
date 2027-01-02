@@ -6786,12 +6786,20 @@
             ],
             "type": "string"
           },
+          "latestRunId": {
+            "description": "Present only on an earlier result. Points to the latest visible terminal rerun requested by this user for the same source run and frozen input in this project.",
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
           },
           "runId": {
             "pattern": "^pipeline-run-[a-f0-9]{48}$",
             "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
           },
           "updatedAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -6802,6 +6810,70 @@
           "checkState",
           "pipelineId",
           "runId",
+          "startedAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "PersonalTask": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^task-[a-f0-9]{32}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeRequest": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "nodeId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "state": {
+            "enum": [
+              "TODO",
+              "BRANCH_PENDING",
+              "DEVELOPING",
+              "MR_PENDING",
+              "IN_REVIEW",
+              "VERIFY",
+              "AVAILABLE",
+              "RETURNED"
+            ],
+            "type": "string"
+          },
+          "testVersion": {
+            "maximum": 63,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "workflowState": {
+            "enum": [
+              "PENDING",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "title",
           "updatedAt"
         ],
         "type": "object"
@@ -9458,6 +9530,9 @@
           },
           "target": {
             "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "task": {
+            "$ref": "#/components/schemas/RunTask"
           }
         },
         "required": [
@@ -9767,6 +9842,11 @@
         "anyOf": [
           {
             "required": [
+              "tasks"
+            ]
+          },
+          {
+            "required": [
               "review"
             ]
           },
@@ -9805,6 +9885,14 @@
           },
           "review": {
             "$ref": "#/components/schemas/PendingReview"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalTask"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [
@@ -15486,6 +15574,34 @@
         ],
         "type": "object"
       },
+      "RunTask": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^task-[a-f0-9]{32}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "nodeId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "instanceId",
+          "nodeId",
+          "title"
+        ],
+        "type": "object"
+      },
       "SaveReleaseTemplate": {
         "oneOf": [
           {
@@ -19034,7 +19150,7 @@
                 }
               }
             },
-            "description": "Up to eight visible projects with pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision."
+            "description": "Up to eight visible projects with personal tasks, pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision."
           },
           "400": {
             "$ref": "#/components/responses/ProblemResponse"
@@ -21042,6 +21158,14 @@
             }
           },
           {
+            "description": "Restrict the search and its cursor to one repository binding.",
+            "in": "query",
+            "name": "repositoryBindingId",
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
             "description": "Use nextAfter from the same authorized search. Restart on 409.",
             "in": "query",
             "name": "after",
@@ -21172,6 +21296,75 @@
           }
         },
         "summary": "Read the exact authorized run and its verified delivery receipts"
+      }
+    },
+    "/v1/projects/{projectId}/changes/{runId}/original": {
+      "get": {
+        "operationId": "getOriginalProjectChange",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectChangeDetail"
+                }
+              }
+            },
+            "description": "The independently authorized original check. The path identifies the replay. This operation never traverses a chain of replays."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the original check of a direct replay after verifying both runs and their identical frozen inputs"
       }
     },
     "/v1/projects/{projectId}/changes/{runId}/sbom": {

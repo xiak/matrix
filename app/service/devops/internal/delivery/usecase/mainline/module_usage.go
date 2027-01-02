@@ -111,7 +111,7 @@ scan:
 				break scan
 			}
 			var proof SupplyChain
-			detail, err := l.change(ctx, project, k.PipelineID, k.RunID, a, read, run, &proof)
+			detail, err := l.change(ctx, project, k.PipelineID, k.RunID, a, read, run, &proof, nil)
 			if err != nil {
 				return zero, err
 			}

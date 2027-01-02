@@ -118,6 +118,7 @@ func NewHandler(authorizer port.Authorizer, workflow Workflow, config Config) (h
 	routes.HandleFunc("/v1/projects/{projectId}/check-metrics", value.checkMetrics)
 	routes.HandleFunc("/v1/projects/{projectId}/changes", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}", value.changes)
+	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/original", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/timing", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/supply-chain", value.changes)
 	routes.HandleFunc("/v1/projects/{projectId}/changes/{runId}/sbom", value.changes)

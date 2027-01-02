@@ -1924,7 +1924,7 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 	if a.request.Action != iamv1.ActionDevOpsPipelineRead {
 		t.Fatal("continued past pipeline refusal")
 	}
-	for _, suffix := range []string{"/supply-chain", "/sbom", "/timing"} {
+	for _, suffix := range []string{"/supply-chain", "/sbom", "/timing", "/original"} {
 		get(run+suffix, 400)
 		get(run+suffix+"?pipelineId=visible&tenantId=foreign", 400)
 		get(run+suffix+"?pipelineId=hidden", 403)

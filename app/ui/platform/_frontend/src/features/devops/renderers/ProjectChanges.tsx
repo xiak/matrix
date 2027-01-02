@@ -11,7 +11,7 @@ import { CheckMetricsDialog } from "./CheckMetrics";
 import { ChangeTimingDialog } from "./ChangeTiming";
 import { useProjectRead } from "./useProjectRead";
 import {
-  deliveryClient, states, validSearch, type ChangeEvidence, type ChangeFilters, type ChangePage,
+  deliveryClient, isOriginalCheck, states, validSearch, type ChangeEvidence, type ChangeFilters, type ChangePage,
   type DeliveryRoutes, type ProjectChange
 } from "../repositories/delivery";
 import type { Directory } from "../repositories/provisioning";
@@ -44,12 +44,12 @@ export default function ProjectChanges(props: Props) {
     if (task) restoreRef.current = selection.runId;
   }, [task, selection]);
   if (project && task && fromRun && !props.fromTask && (!view || ["quality", "pipeline-runs", "project-changes"].includes(view))) {
-    const { pipelineId, runId, stage } = selection;
+    const { pipelineId, runId, stage, replay } = selection;
     return <Suspense fallback={<Spinner />}>
       <DevelopmentTasks key={runId + task.id} project={project} routes={routes} tenant={tenant} credential={credential}
         subjectId={subjectId} salesClosed={!!salesClosed} resumeTask={task.id} fromRun={fromRun}
         backLabel={labels("returnTo", { page: workspace(`pages.${view ?? "project-changes"}`) })}
-        onExpired={onExpired} onBack={() => visit({ ...location, selection: { pipelineId, runId, stage } }, true)} />
+        onExpired={onExpired} onBack={() => visit({ ...location, selection: { pipelineId, runId, stage, replay } }, true)} />
     </Suspense>;
   }
   return <ChangeList {...props} restoreRef={restoreRef} />;
@@ -66,7 +66,8 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
   const { q, pipelineId, status, repositoryBindingId } = filters;
   const taskLog = !!fromTask && view === "logs" && !!q && !!pipelineId &&
     selection?.runId === q && selection.pipelineId === pipelineId;
-  const focused = taskLog || fromWork && !!q && !!pipelineId && (!selection || q === selection.runId && pipelineId === selection.pipelineId);
+  const replay = selection?.replay;
+  const focused = !!replay || taskLog || fromWork && !!q && !!pipelineId && (!selection || q === selection.runId && pipelineId === selection.pipelineId);
   const after = cursors.at(-1);
   const [revision, reload] = useState(0);
   const [metrics, setMetrics] = useState(false);
@@ -101,18 +102,20 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
   }, []);
   const page = result?.data;
   const rows = page?.items ?? [];
-  const markers = runMarkers(rows, row => row.pipelineId + "/" + row.changeNumber);
-  const selected = rows.find((row) => row.runId === selection?.runId && row.pipelineId === selection.pipelineId);
-  const original = selected?.replayOfRunId && rows.find(row => row.runId === selected.replayOfRunId && !row.replayOfRunId &&
-    row.repositoryBindingId === selected.repositoryBindingId && row.pipelineId === selected.pipelineId &&
-    row.inputDigest === selected.inputDigest && row.changeNumber === selected.changeNumber && row.headCommit === selected.headCommit);
+  // Reuse the selected replay as the anchor even if the original is outside
+  // this page. A history entry alone cannot establish either entitlement.
+  const selected = selection && rows.find(row => row.pipelineId === selection.pipelineId &&
+    (replay ? row.runId === replay.runId && row.replayOfRunId === selection.runId : row.runId === selection.runId));
+  const original = selected?.replayOfRunId && rows.find(row => isOriginalCheck(row, selected));
+  const markers = runMarkers(selected?.replayOfRunId && !original ?
+    [...rows, { ...selected, runId: selected.replayOfRunId }] : rows, row => row.pipelineId + "/" + row.changeNumber);
   const search = useRef<HTMLInputElement | HTMLButtonElement>(null);
   const list = useRef<HTMLOListElement>(null);
   useLayoutEffect(() => {
     const container = list.current;
     const active = container?.querySelector('[aria-pressed="true"]');
     if (!container || !active) return;
-    if (restoreRef.current && selected?.runId === restoreRef.current && active instanceof HTMLElement) {
+    if (!selected?.replayOfRunId && restoreRef.current && selected?.runId === restoreRef.current && active instanceof HTMLElement) {
       restoreRef.current = undefined;
       active.focus({ preventScroll: true });
     }
@@ -136,6 +139,16 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
   const select = (row: ProjectChange, push: boolean) => {
     if (selected !== row) visit({ ...location, selection: { runId: row.runId, pipelineId: row.pipelineId } }, push);
   };
+  const openOriginal = () => {
+    if (!selected?.replayOfRunId || replay) return;
+    if (original) return select(original, true);
+    visit({ ...location, selection: { pipelineId: selected.pipelineId, runId: selected.replayOfRunId,
+      stage: "CHECK", replay: { runId: selected.runId, stage: selection?.stage } } }, true);
+  };
+  const back = selection && replay ? { label: t("backToRerun"), onClick: () => {
+    restoreRef.current = replay.runId;
+    visit({ ...location, selection: { pipelineId: selection.pipelineId, runId: replay.runId, stage: replay.stage } }, true);
+  } } : { label: focused && !taskLog ? labels("backToWork") : backLabel, onClick: onBack };
   const refresh = () => { setCursorReset(false); reload((value) => value + 1); };
   const browse = (next: string[]) => {
     setCursorReset(false);
@@ -147,8 +160,8 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
   const invalid = !validSearch(q);
   const filtered = Boolean(q || pipelineId || status || repositoryBindingId);
   return <section className={styles.project} data-project-changes={project} data-focused={focused || undefined} aria-label={title} data-change-view={view}>
-    <PageHeader title={title} back={{ label: focused && !taskLog ? labels("backToWork") : backLabel, onClick: onBack }}
-      context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {pipelineId}</bdi>}
+    <PageHeader title={replay ? t("originalTitle") : title} back={back}
+      context={focused && <bdi>{directory.projects.find(item => item.id === project)?.name} · {selection?.pipelineId ?? pipelineId}</bdi>}
       search={focused ? undefined : { name: "flow-search", label: t("search"), placeholder: t("placeholder"),
         labels: toolbar, focusRef: search, value: q, maxLength: 96, invalid, "aria-describedby": invalid ? "flow-search-error" : undefined,
         onChange: value => change({ q: value }) }}
@@ -161,7 +174,7 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
             options: [{ value: "", label: t("allChecks") }, ...states.map(state => ({ value: state, label: labels(state) }))] }
         ]} />}
       refresh={{ action: "refresh-changes", label: labels("refresh"), onClick: refresh, refreshing: !result, disabled: invalid }}
-      actions={taskLog ? undefined : focused ? <Button variant="ghost" data-action="all-changes"
+      actions={taskLog || replay ? undefined : focused ? <Button variant="ghost" data-action="all-changes"
         onClick={() => visit({ ...projectChanges(project), selection }, true)}>{t("allChanges")}</Button>
         : <Button className={styles.metrics} variant="ghost" disabled={!page} data-action="check-metrics" onClick={() => setMetrics(true)}
           title={t("metrics")} aria-label={t("metrics")}><ChartNoAxesCombined aria-hidden /><span>{t("metrics")}</span></Button>} />
@@ -185,7 +198,7 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
             change(emptyFilters); search.current?.focus();
           }}>{toolbar.resetQuery}</Button>}
           icon={<GitPullRequest />} description={filtered ? t("noMatches") : t("noRuns")} /> :
-        <div className={focused ? undefined : styles.split} data-work-evidence={focused && !taskLog && selected ? selected.runId : undefined}>
+        <div className={focused ? undefined : styles.split} data-work-evidence={focused && !taskLog && selected ? selection?.runId : undefined}>
           {!focused && <div className={styles.selector}>
             <ol ref={list} className={styles.runs} aria-label={labels("changes")}
               onKeyDown={(event) => moveSelection(event, (index) => { if (rows[index]) select(rows[index], false); })}>
@@ -207,8 +220,9 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
               previous={after ? () => browse(cursors.slice(0, -1)) : undefined}
               next={page.nextAfter ? () => browse([...cursors, page.nextAfter!]) : undefined} />
           </div>}
-          {selected ? <Evidence view={view} fromTask={taskLog} key={selected.runId} row={selected} marker={markers.get(selected.runId)} location={location} visit={visit}
-            openOriginal={original ? () => select(original, true) : undefined}
+          {selected && selection ? <Evidence view={view} fromTask={taskLog} key={selection.runId} anchor={selected}
+            marker={markers.get(selection.runId)} location={location} visit={visit} restoreRef={restoreRef}
+            openOriginal={!replay && selected.replayOfRunId ? openOriginal : undefined}
             listed={directory.pipelines.some(p => p.projectId === project && p.id === selected.pipelineId)} onCreateRelease={onCreateRelease}
             onExpired={onExpired} client={client} onRelated={onRelated} routes={routes} credential={credential} /> :
             <EmptyState compact title={t("unselected")} description={t("choose")} />}
@@ -220,9 +234,9 @@ function ChangeList({ restoreRef, view, routes, tenant, credential, directory, l
   </section>;
 }
 
-function Evidence({ view, fromTask, openOriginal, row, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
+function Evidence({ view, fromTask, openOriginal, anchor, restoreRef, marker, location, visit, client, onExpired, onRelated, onCreateRelease, routes, credential, listed }:
   Pick<Props, "view" | "fromTask" | "location" | "visit" | "onExpired" | "onRelated" | "onCreateRelease" | "routes" | "credential"> &
-  { row: ProjectChange; marker?: string; openOriginal?(): void; client: Client; listed: boolean }) {
+  { anchor: ProjectChange; restoreRef: { current?: string }; marker?: string; openOriginal?(): void; client: Client; listed: boolean }) {
   const t = useTranslations("PipelineConsole");
   const changes = useTranslations("ProjectChanges");
   const desk = useTranslations("ProjectWorkspace");
@@ -236,7 +250,9 @@ function Evidence({ view, fromTask, openOriginal, row, marker, location, visit, 
   useEffect(() => { if (timingError) retry.current?.focus(); }, [timingError]);
   const [invalid, invalidate] = useState<"denied" | "changed" | "missing">();
   const { project, selection } = location;
-  const request = useMemo(() => (signal: AbortSignal) => client.change(project, row, signal), [client, project, row]);
+  const original = !!selection?.replay;
+  const request = useMemo(() => (signal: AbortSignal) => original ? client.originalChange(project, anchor, signal) :
+    client.change(project, anchor, signal), [client, project, anchor, original]);
   const result = useProjectRead<ChangeEvidence>(request, onExpired, undefined, 0, revision);
   if (!result) return <div className={styles.wait} role="status"><Spinner />{t("loading")}</div>;
   if (!result.data) return <Alert status="warning">{result.error === "changed" ? changes("changed") : t(result.error)}</Alert>;
@@ -248,7 +264,14 @@ function Evidence({ view, fromTask, openOriginal, row, marker, location, visit, 
   </Alert>;
   const asset = result.data.delivery?.artifact;
   const source = asset && releaseSource(asset);
-  const { flow, gitLab, task } = result.data;
+  const { flow, gitLab, task, pipelineId, repositoryBindingId, inputDigest } = result.data;
+  const row = { ...flow, pipelineId, repositoryBindingId, inputDigest };
+  const restoreAction = (button: HTMLButtonElement | null) => {
+    if (button && restoreRef.current === flow.runId) {
+      restoreRef.current = undefined;
+      button.focus({ preventScroll: true });
+    }
+  };
   const mr = <GitLabLink site={gitLab} binding={row.repositoryBindingId} target={{ kind: "mr", iid: flow.changeNumber }}>!{flow.changeNumber}</GitLabLink>;
   const commit = gitLab && <GitLabLink site={gitLab} binding={row.repositoryBindingId} target={{ kind: "commit", sha: flow.headCommit }}>
     <code>{flow.headCommit.slice(0, 8)}</code>
@@ -267,9 +290,9 @@ function Evidence({ view, fromTask, openOriginal, row, marker, location, visit, 
       <div className={styles.sourceRow} data-pipeline-run={view === "pipeline-runs" ? flow.runId : undefined}>
         {view === "pipeline-runs" ? <span><bdi>{row.pipelineId}</bdi> · {mr} · <bdi>{flow.runId}</bdi> {commit}</span> :
           gitLab && <span><bdi>{gitLab.repositoryPath}</bdi> · {mr} · {commit}</span>}
-        {openOriginal && <Table.PrimaryAction data-action="original-check" onClick={openOriginal}>{changes("original")}</Table.PrimaryAction>}
-        {task && <span className={styles.linkedTask}><span>{changes("runTask")}</span><Table.PrimaryAction data-action="open-run-task"
-          onClick={() => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: flow.runId, stage: selection?.stage,
+        {openOriginal && <Table.PrimaryAction ref={restoreAction} data-action="original-check" onClick={openOriginal}>{changes("original")}</Table.PrimaryAction>}
+        {task && <span className={styles.linkedTask}><span>{changes("runTask")}</span><Table.PrimaryAction ref={original ? restoreAction : undefined} data-action="open-run-task"
+          onClick={() => visit({ ...location, selection: { ...selection, pipelineId, runId: flow.runId, stage: selection?.stage,
             task: { id: task.id, nodeId: task.nodeId, instanceId: task.instanceId, inputDigest: row.inputDigest } } }, true)}>
           {task.title}
         </Table.PrimaryAction></span>}
@@ -295,7 +318,7 @@ function Evidence({ view, fromTask, openOriginal, row, marker, location, visit, 
             {source && listed && onCreateRelease && <CreateButton data-action="create-release" variant="secondary"
               label={releases("create")} onClick={() => onCreateRelease(source)} />}
           </>,
-          choose: (stage) => visit({ ...location, selection: { pipelineId: row.pipelineId, runId: row.runId, stage } }),
+          choose: (stage) => visit({ ...location, selection: { ...selection, pipelineId, runId: flow.runId, stage } }),
           openPipeline: listed ? () => visit({ ...location, mode: "pipeline" }, true) : undefined }} />}
     {open === "supply" && <SupplyChainDialog routes={routes} credential={credential} evidence={result.data}
       onExpired={onExpired} close={() => setOpen(undefined)} invalidate={invalidate} />}

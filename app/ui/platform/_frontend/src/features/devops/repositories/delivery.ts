@@ -180,6 +180,14 @@ function checkDelivery(item: Delivery, tenant: string, project: string, pipeline
 
 export type ProjectChange = Pick<ChangeFlow, "runId" | "changeNumber" | "headCommit" | "revisionDigest" | "checkState" |
   "startedAt" | "updatedAt" | "replayOfRunId"> & { pipelineId: string; repositoryBindingId: string; inputDigest: string };
+export function isOriginalCheck(source: ProjectChange, replay: ProjectChange) {
+  return !source.replayOfRunId && source.runId === replay.replayOfRunId &&
+    source.pipelineId === replay.pipelineId && source.repositoryBindingId === replay.repositoryBindingId &&
+    source.inputDigest === replay.inputDigest && source.revisionDigest === replay.revisionDigest &&
+    source.changeNumber === replay.changeNumber && source.headCommit === replay.headCommit &&
+    ["SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"].includes(source.checkState);
+}
+
 export type ChangeReference = Pick<ProjectChange, "pipelineId" | "runId" | "inputDigest">;
 export function validReference(ref: ChangeReference) {
   return !!ref && valid(pipelineID, ref.pipelineId) && valid(run, ref.runId) && valid(digest, ref.inputDigest);
@@ -312,9 +320,11 @@ export async function readNodeLog(routes: DeliveryRoutes, credential: string, ru
 export function deliveryClient(tenant: string, credential: string, routes: DeliveryRoutes) {
   const read = <T,>(resource: string, signal: AbortSignal) =>
     requestJSON<T>(routes.devops + resource, { signal, headers: { Authorization: "Bearer " + credential } });
-  async function readChange(project: string, pipelineId: string, runId: string, signal: AbortSignal) {
-    if (!tenant || !valid(pipelineID, project) || !valid(pipelineID, pipelineId) || !valid(run, runId)) reject();
-    const detail = await read<ChangeEvidence>("projects/" + project + "/changes/" + runId +
+  async function readChange(project: string, pipelineId: string, runId: string, signal: AbortSignal, replayId?: string) {
+    if (!tenant || !valid(pipelineID, project) || !valid(pipelineID, pipelineId) || !valid(run, runId) ||
+        (replayId !== undefined && !valid(run, replayId))) reject();
+    const path = replayId ? replayId + "/original" : runId;
+    const detail = await read<ChangeEvidence>("projects/" + project + "/changes/" + path +
       "?pipelineId=" + encodeURIComponent(pipelineId), signal);
     const { flow, delivery, target, inputDigest } = detail;
     if (detail.scope.tenantId !== tenant || detail.projectId !== project || detail.pipelineId !== pipelineId ||
@@ -401,6 +411,15 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
       const detail = await readChange(project, row.pipelineId, row.runId, signal);
       if (detail.inputDigest !== row.inputDigest || ("repositoryBindingId" in row &&
           (detail.repositoryBindingId !== row.repositoryBindingId || !matchesRun(detail.flow, row)))) reject();
+      return detail;
+    },
+    async originalChange(project: string, replay: ProjectChange, signal: AbortSignal) {
+      checkChange(replay);
+      if (!replay.replayOfRunId) reject();
+      const detail = await readChange(project, replay.pipelineId, replay.replayOfRunId, signal, replay.runId);
+      const { flow, pipelineId, repositoryBindingId, inputDigest } = detail;
+      if (!isOriginalCheck({ ...flow, pipelineId, repositoryBindingId, inputDigest }, replay) ||
+          !flow.completedAt || Date.parse(flow.completedAt) > Date.parse(replay.startedAt)) reject();
       return detail;
     },
     async taskEvidence(project: string, row: Omit<ProjectChange, "updatedAt" | "checkState">, signal: AbortSignal) {

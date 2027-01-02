@@ -6650,7 +6650,7 @@ it("opens the exact archive directly from a task, keeps regular selections on de
   expect(fetcher.mock.calls.filter(([url]) => url.endsWith(logPath))).toHaveLength(1);
 });
 
-it("only links a replay to its visible original and never shows the original task on the replay", async () => {
+it("selects an exact on-page original without a separate lookup and keeps the task off the replay", async () => {
   const task = { id: "task-" + "b".repeat(32), title: "Check threshold", instanceId: "instance-" + "f".repeat(64), nodeId: "verify" };
   changesAPI(path => path === "projects/sales/changes" ? listPage([retryRow, archiveRow]) :
     Response.json({ ...(path.includes(replayId) ? failed : archive), task }));
@@ -6662,6 +6662,67 @@ it("only links a replay to its visible original and never shows the original tas
   await waitFor(() => expect(projectAction("open-run-task")?.textContent).toBe(task.title));
   expect(projectAction("original-check")).toBeNull();
   expect(document.querySelector("[data-run-id][aria-pressed=true]")?.getAttribute("data-run-id")).toBe(runId);
+});
+
+it("follows an off-page original on demand and returns to the same rerun stage without expanding the query", async () => {
+  const sourcePath = "projects/sales/changes/" + replayId + "/original?pipelineId=orders";
+  const task = { id: "task-" + "b".repeat(32), title: "Off-page task", instanceId: "instance-" + "f".repeat(64), nodeId: "verify" };
+  let revoked = false;
+  const read = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([retryRow], cursor);
+    if (path === "projects/sales/changes/" + replayId + "?pipelineId=orders") return Response.json(failed);
+    if (path === sourcePath) return revoked ? Response.json({}, { status: 403 }) : Response.json({ ...archive, task });
+    throw new Error("unexpected request");
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  selectStage("BUILD");
+  const lookups = () => read.mock.calls.filter(([url]) => url.endsWith(sourcePath));
+  expect(lookups()).toHaveLength(0);
+  fireEvent.click(projectAction("original-check"));
+  expect(selectedRun()).toBeUndefined();
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(document.querySelector("[data-run-id]")).toBeNull();
+  expect(document.querySelector("[data-stage=CHECK][aria-pressed=true]")).toBeTruthy();
+  expect(projectAction("open-run-task")?.textContent).toBe(task.title);
+  const back = () => fireEvent.click(screen.getByRole("button", { name: /返回重跑|Back to rerun/ }));
+  back();
+  expect(projectAction("open-run-task")).toBeNull();
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(document.querySelector("[data-stage=BUILD][aria-pressed=true]")).toBeTruthy();
+  expect(document.activeElement).toBe(projectAction("original-check"));
+  expect(lookups()).toHaveLength(1);
+  fireEvent.click(projectAction("original-check"));
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  revoked = true;
+  reloadChanges();
+  expect(selectedRun()).toBeUndefined();
+  expect(screen.queryByText(task.title)).toBeNull();
+  await waitFor(() => expect(lookups()).toHaveLength(3));
+  expect(document.querySelector("[data-flow-id], [data-action=open-run-task]")).toBeNull();
+  back();
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(read.mock.calls.some(([url]) => url.includes("after=") || url.includes("/changes/" + runId))).toBe(false);
+});
+
+it("rejects other checks of the same MR, nested reruns, changed inputs and impossible completion times", async () => {
+  const source = { ...failed, flow: { ...failed.flow, runId, replayOfRunId: undefined } };
+  let body: unknown = source;
+  const read = changesAPI(() => Response.json(body));
+  const client = deliveryClient("tenant", "browser", installedRoutes);
+  const check = () => client.originalChange("sales", retryRow, new AbortController().signal);
+  expect((await check()).flow.runId).toBe(runId);
+  const other = "pipeline-run-" + "c".repeat(48);
+  for (body of [
+    { ...source, repositoryBindingId: "other-binding" }, { ...source, inputDigest: "sha256:" + "1".repeat(64) },
+    ...[{ runId: other }, { replayOfRunId: other }, { headCommit: "1".repeat(40) }, { changeNumber: 42 },
+      { revisionDigest: "sha256:" + "2".repeat(64) }, { completedAt: undefined },
+      { completedAt: "2026-12-20T01:02:04Z" }].map(change => ({ ...source, flow: { ...source.flow, ...change } }))
+  ]) await expect(check()).rejects.toThrow();
+  read.mockClear();
+  await expect(client.originalChange("sales", archiveRow, new AbortController().signal)).rejects.toThrow();
+  expect(read).not.toHaveBeenCalled();
 });
 
 it("shows the exact unpublished result in project changes and clears it on loss of run access", async () => {

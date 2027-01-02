@@ -5610,7 +5610,7 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			oldest := replay(invoked.Run, "included", false)
 			private := replay(invoked.Run, "restricted", false)
 			last := replay(invoked.Run, "latest", true)
-			replay(last, "grandchild", false)
+			grandchild := replay(last, "grandchild", false)
 			sibling := replay(next.Run, "sibling", false)
 			after := get()
 			recent := after.Runs[0].Replays
@@ -5625,6 +5625,32 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 				tasks.TaskForRun(ctx, project, actor, last, invoked.Pipeline, invoked.Check.Input, permit) != nil {
 				t.Fatal("replay became an invocation or a decision")
 			}
+			t.Run("off-page source lookup follows one authorized invocation", func(t *testing.T) {
+				original := func(id devopsv1.ResourceID, read mainline.ProjectAuthorization) (mainline.ChangeDetail, error) {
+					return ledger.OriginalChange(ctx, project, invoked.Pipeline, id, actor,
+						authorize(iamv1.ActionDevOpsPipelineRead, iamv1.ResourcePipeline, invoked.Pipeline),
+						authorize(iamv1.ActionDevOpsRunRead, iamv1.ResourcePipelineRun, id), read)
+				}
+				detail, e := original(last, permit)
+				if e != nil || detail.Flow.RunID != invoked.Run || detail.Flow.ReplayOf != "" || detail.InputDigest != invoked.Check.Input || detail.Flow.CheckState != devopsv1.PipelineRunSucceeded {
+					t.Fatal("rerun replaced its original check", e)
+				}
+				if task := tasks.TaskForRun(ctx, project, actor, detail.Flow.RunID, invoked.Pipeline, detail.InputDigest, permit); task == nil || task.ID != review.ID || task.Node != invoked.Node {
+					t.Fatal("original did not identify the admitted task node")
+				}
+				if item, e := original(grandchild, permit); !errors.Is(e, domain.ErrPublicationDenied) || item.Flow.RunID != "" {
+					t.Fatal("nested rerun returned as original", e)
+				}
+				revoked := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+					if a == iamv1.ActionDevOpsRunRead && k == iamv1.ResourcePipelineRun && id == invoked.Run {
+						return port.Authorization{}, port.ErrActionDenied
+					}
+					return permit(a, k, id)
+				}
+				if item, e := original(last, revoked); !errors.Is(e, domain.ErrPublicationDenied) || item.Flow.RunID != "" {
+					t.Fatal("replay access implied source access", e)
+				}
+			})
 			var deniedRuns int
 			restricted := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
 				if a == iamv1.ActionDevOpsRunRead && k == iamv1.ResourcePipelineRun && id == private {

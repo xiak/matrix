@@ -3115,6 +3115,8 @@
     "clearRepository": "清除仓库筛选",
     "rerun": "重跑",
     "original": "查看原检查",
+    "originalTitle": "原检查",
+    "backToRerun": "返回重跑",
     "runTask": "关联任务",
     "allChanges": "全部变更",
     "metrics": "检查度量",

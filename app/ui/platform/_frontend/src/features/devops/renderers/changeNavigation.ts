@@ -6,7 +6,8 @@ export function changePage(tab?: string) {
   return (["project-changes", "pipeline-runs", "quality", "logs", "artifacts", "security"] as const).find(id => id === tab);
 }
 export type TaskOrigin = TaskPointer & { inputDigest: string };
-export type ChangeSelection = { task?: TaskOrigin; pipelineId: string; runId: string; stage?: typeof stages[number] };
+type CheckPosition = { runId: string; stage?: typeof stages[number] };
+export type ChangeSelection = CheckPosition & { task?: TaskOrigin; pipelineId: string; replay?: CheckPosition };
 export type ChangeLocation = {
   project: string; mode: "changes" | "pipeline"; filters: ChangeFilters;
   cursors: string[];
@@ -34,9 +35,10 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
       (filters.repositoryBindingId !== undefined && !id(filters.repositoryBindingId)) ||
       (filters.pipelineId !== "" && !id(filters.pipelineId)) ||
       (filters.status !== "" && !states.includes(filters.status))) return;
-  if (selection != null && (!id(selection.pipelineId) || typeof selection.runId !== "string" ||
-      !/^pipeline-run-[a-f0-9]{48}$/.test(selection.runId) ||
-      (selection.stage !== undefined && !stages.includes(selection.stage)))) return;
+  const validPosition = (item: CheckPosition) => item && typeof item.runId === "string" &&
+    /^pipeline-run-[a-f0-9]{48}$/.test(item.runId) && (item.stage === undefined || stages.includes(item.stage));
+  if (selection != null && (!id(selection.pipelineId) || !validPosition(selection))) return;
+  if (selection?.replay !== undefined && (!validPosition(selection.replay) || selection.replay.runId === selection.runId)) return;
   if (selection?.task !== undefined && (value.mode !== "changes" || !validTaskPointer(selection.task) ||
       typeof selection.task.inputDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(selection.task.inputDigest))) return;
   if (value.mode === "pipeline" && !selection) return;

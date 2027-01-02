@@ -192,6 +192,7 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/check-metrics":                                           object{"get": checkMetricsOperation()},
 		"/v1/projects/{projectId}/changes":                                                 object{"get": projectChangesOperation(false)},
 		"/v1/projects/{projectId}/changes/{runId}/supply-chain":                            object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/original":                                object{"get": originalChangeOperation()},
 		"/v1/projects/{projectId}/changes/{runId}/timing":                                  object{"get": timingOperation()},
 		"/v1/projects/{projectId}/changes/{runId}/sbom":                                    object{"get": supplyOperation(true)},
 		"/v1/projects/{projectId}/changes/{runId}":                                         object{"get": projectChangesOperation(true)},
@@ -427,7 +428,7 @@ func createOperation(operationID, summary, requestSchema, responseSchema string)
 
 func personalWorkOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
-	responses["200"] = response("Up to eight visible projects with pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision.", "PersonalWorkPage", nil)
+	responses["200"] = response("Up to eight visible projects with personal tasks, pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision.", "PersonalWorkPage", nil)
 	return object{"operationId": "listMyWork", "summary": "Read the current user's project work", "parameters": []any{object{"name": "after", "in": "query", "schema": object{"type": "string", "minLength": 1, "maxLength": 128}}}, "responses": responses}
 }
 
@@ -983,6 +984,7 @@ func projectChangesOperation(detail bool) object {
 		params = append(params, pipelineRunIDParameter())
 	} else {
 		params = append(params,
+			object{"name": "repositoryBindingId", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Restrict the search and its cursor to one repository binding."},
 			object{"name": "after", "in": "query", "schema": projectCursor(), "description": "Use nextAfter from the same authorized search. Restart on 409."},
 			object{"name": "status", "in": "query", "schema": openapi31.Ref("PipelineRunState"), "description": "Filter the check, independently of deployment."},
 			object{"name": "q", "in": "query", "schema": object{"type": "string", "maxLength": 96, "pattern": "^[!-~]([ -~]*[!-~])?$"}, "description": "Literal case-insensitive match on MR number, head commit, run, pipeline or binding ID."})
@@ -1027,6 +1029,14 @@ func checkMetricsOperation() object {
 			object{"name": "until", "in": "query", "required": true, "schema": checkSecond(), "description": "Exclusive UTC admission time."},
 			object{"name": "pipelineId", "in": "query", "schema": openapi31.Ref("ResourceID")}},
 		"responses": responses}
+}
+
+func originalChangeOperation() object {
+	op := projectChangesOperation(true)
+	op["operationId"] = "getOriginalProjectChange"
+	op["summary"] = "Read the original check of a direct replay after verifying both runs and their identical frozen inputs"
+	op["responses"].(object)["200"] = response("The independently authorized original check. The path identifies the replay. This operation never traverses a chain of replays.", "ProjectChangeDetail", nil)
+	return op
 }
 
 func timingOperation() object {
@@ -2237,13 +2247,24 @@ func deliverySchemas(s object) {
 		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "deliverySummary": false, "trend": false, "risks": false, "evidenceDigest": false}, "required": []string{"progress"}},
 		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}, "deliveryConflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "deliverySummary", "trend", "risks", "evidenceDigest", "progress"}},
 	}
-	closed("PersonalReplay", object{"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "updatedAt": stamp})
+	closed("PersonalReplay", object{
+		"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "startedAt": stamp, "updatedAt": stamp,
+		"latestRunId": object{"type": "string", "pattern": "^pipeline-run-[a-f0-9]{48}$", "description": "Present only on an earlier result. Points to the latest visible terminal rerun requested by this user for the same source run and frozen input in this project."},
+	}, "latestRunId")
+	taskKey := pattern("^task-[a-f0-9]{32}$")
+	taskTitle := object{"type": "string", "minLength": 1, "maxLength": 120}
+	taskInstance := pattern("^instance-[a-f0-9]{64}$")
+	closed("PersonalTask", object{
+		"id": taskKey, "title": taskTitle, "state": enum("TODO", "BRANCH_PENDING", "DEVELOPING", "MR_PENDING", "IN_REVIEW", "VERIFY", "AVAILABLE", "RETURNED"), "updatedAt": stamp,
+		"mergeRequest": positive, "workflowState": enum("PENDING", "RUNNING", "SUCCEEDED", "FAILED"), "instanceId": taskInstance, "nodeId": id,
+		"testVersion": object{"type": "integer", "minimum": 1, "maximum": 63},
+	}, "mergeRequest", "workflowState", "instanceId", "nodeId", "testVersion")
 	label := object{"type": "string", "minLength": 1, "maxLength": 240}
 	closed("PendingReview", object{"version": positive, "digest": digest, "expiresAt": stamp, "title": label}, "title")
 	closed("ReleaseProgress", object{"version": positive, "state": enum("WAITING_APPROVAL", "APPROVED", "BLOCKED", "RELEASING", "FAILED", "SUCCEEDED", "CANCELLED", "REJECTED", "EXPIRED"), "title": label}, "title")
-	closed("ProjectWork", object{"projectId": id, "review": ref("PendingReview"), "release": ref("ReleaseProgress"), "replays": object{"type": "array", "maxItems": 20, "items": ref("PersonalReplay")}}, "review", "release")
+	closed("ProjectWork", object{"projectId": id, "tasks": list("PersonalTask", 1, 20), "review": ref("PendingReview"), "release": ref("ReleaseProgress"), "replays": object{"type": "array", "maxItems": 20, "items": ref("PersonalReplay")}}, "review", "release", "tasks")
 	s["ProjectWork"].(object)["not"] = object{"required": []string{"review", "release"}}
-	s["ProjectWork"].(object)["anyOf"] = []any{object{"required": []string{"review"}}, object{"required": []string{"release"}}, object{"properties": object{"replays": object{"minItems": 1}}}}
+	s["ProjectWork"].(object)["anyOf"] = []any{object{"required": []string{"tasks"}}, object{"required": []string{"review"}}, object{"required": []string{"release"}}, object{"properties": object{"replays": object{"minItems": 1}}}}
 	closed("PersonalWorkPage", object{"scope": ref("ResourceScope"), "subjectId": object{"type": "string", "minLength": 1}, "observedAt": stamp, "items": object{"type": "array", "maxItems": 8, "items": ref("ProjectWork")}, "nextAfter": id}, "nextAfter")
 	closed("GoModulePublication", object{"pipelineId": id, "runId": run, "artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "recordedAt": stamp,
 		"inventoryStatus": enum("MISSING", "VERIFIED"), "inventory": ref("GoInventory"), "target": ref("DeliveryTarget")}, "inventory", "target")
@@ -2261,7 +2282,8 @@ func deliverySchemas(s object) {
 	closed("CheckIssue", object{"stage": ref("PipelineRunStage"), "reason": enum("SOURCE_UNAVAILABLE", "COMMIT_MISMATCH", "EXECUTOR_UNAVAILABLE", "VERIFICATION_FAILED", "DEADLINE_EXCEEDED", "REPORT_UNAVAILABLE", "REPORT_CONFLICT", "CANCELLED", "EXTERNAL_EFFECT_UNCERTAIN", "RECONCILIATION_EXHAUSTED"), "mergeConflict": object{"const": true}}, "mergeConflict")
 	s["CheckIssue"].(object)["if"] = object{"required": []string{"mergeConflict"}}
 	s["CheckIssue"].(object)["then"] = object{"properties": object{"stage": object{"const": "FETCH"}, "reason": object{"const": "SOURCE_UNAVAILABLE"}}}
-	closed("ProjectChangeDetail", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget"), "gitLab": ref("GitLabWeb"), "issue": ref("CheckIssue")}, "delivery", "target", "gitLab", "issue")
+	closed("RunTask", object{"id": taskKey, "title": taskTitle, "instanceId": taskInstance, "nodeId": id})
+	closed("ProjectChangeDetail", object{"task": ref("RunTask"), "scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget"), "gitLab": ref("GitLabWeb"), "issue": ref("CheckIssue")}, "delivery", "target", "gitLab", "issue", "task")
 	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
 	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")
 	closed("DeliveryFlow", object{

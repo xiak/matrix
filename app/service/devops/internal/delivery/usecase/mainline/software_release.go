@@ -156,7 +156,7 @@ func (l Ledger) SoftwareRelease(ctx context.Context, credential string, project,
 		return empty, err
 	}
 	var report SupplyChain
-	detail, err := l.change(ctx, project, pipeline, id, a, read, run, &report)
+	detail, err := l.change(ctx, project, pipeline, id, a, read, run, &report, nil)
 	if err != nil {
 		return empty, err
 	}

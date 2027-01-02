@@ -484,6 +484,67 @@ func TestWorkbenchSeparatesChecksReplaysAndDeploymentEvidence(t *testing.T) {
 	if err != nil || len(out.Flows) != 2 || out.Flows[0].ReplayOf != r.ID || out.Flows[0].Reason != "REPLAY_ONLY" || len(out.Flows[0].History) != 0 || out.Flows[1].RunID != r.ID {
 		t.Fatal("replay inherited deployment evidence", err)
 	}
+	t.Run("replay follows only its separately authorized direct original", func(t *testing.T) {
+		now := Timeline{PipelineID: r.PipelineID, ProjectID: r.ProjectID, Revision: domain.ContentDigest([]byte("replacement"))}
+		repo := &changeArchive{now: now, evidence: evidence, enrollment: enrollment, replay: &replay}
+		ledger := Ledger{Store: repo}
+		projectRead := decision(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, r.ProjectID)
+		pipelineRead := decision(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, r.PipelineID)
+		runRead := func(id devops.ResourceID) port.Authorization {
+			return decision(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, id)
+		}
+		load := func(id devops.ResourceID, grant port.Authorization, allow ProjectAuthorization) (ChangeDetail, error) {
+			return ledger.OriginalChange(t.Context(), r.ProjectID, r.PipelineID, id, projectRead, pipelineRead, grant, allow)
+		}
+		var requested devops.ResourceID
+		allow := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+			requested = id
+			d := decision(action, kind, id)
+			d.DecisionID = "independent-source-read"
+			return d, nil
+		}
+		detail, err := load(replay.ID, runRead(replay.ID), allow)
+		if err != nil || requested != r.ID || detail.Flow.RunID != r.ID || detail.Flow.ReplayOf != "" || len(detail.Flow.History) != 10 || detail.Flow.History[9].Handoff.Operation != "rollback" {
+			t.Fatal("did not return the original verified history", err)
+		}
+		deny := func(id devops.ResourceID, grant port.Authorization, auth ProjectAuthorization) {
+			t.Helper()
+			if got, e := load(id, grant, auth); e == nil || got.Flow.RunID != "" || got.Delivery != nil || got.InputDigest != "" {
+				t.Fatal("exposed an unrelated or unauthorized check", e)
+			}
+		}
+		requested = ""
+		deny(replay.ID, runRead(r.ID), allow)
+		deny(r.ID, runRead(r.ID), allow)
+		if requested != "" {
+			t.Fatal("looked up source for invalid replay")
+		}
+		deny(replay.ID, runRead(replay.ID), func(iam.Action, iam.ResourceKind, devops.ResourceID) (port.Authorization, error) {
+			return port.Authorization{}, port.ErrPermissionDenied
+		})
+		for _, alter := range []func(*port.Authorization){
+			func(d *port.Authorization) { d.Subject.ID = "another-reader" },
+			func(d *port.Authorization) { d.TenantID = "another-tenant" },
+			func(d *port.Authorization) { d.Resource.ID = string(replay.ID) },
+			func(d *port.Authorization) { d.DecisionID = projectRead.DecisionID },
+		} {
+			deny(replay.ID, runRead(replay.ID), func(a iam.Action, k iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+				d, _ := allow(a, k, id)
+				alter(&d)
+				return d, nil
+			})
+		}
+		repo.evidence.Records = slices.Clone(evidence.Records)
+		repo.evidence.Records[0].Receipt.Signature = strings.Repeat("0", 128)
+		deny(replay.ID, runRead(replay.ID), allow)
+		nested, err := domain.ReplayPipelineRun(replay, devops.ResourceID("operation-"+strings.Repeat("8", 64)), replay.Replay.RequestedBy, replay.UpdatedAt.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo.replay = &nested
+		repo.evidence = RunEvidence{Run: replay}
+		deny(nested.ID, runRead(nested.ID), allow)
+	})
 	state.Checks = nil
 	for _, tc := range []struct {
 		name   string
@@ -543,6 +604,7 @@ type changeArchive struct {
 	Transaction
 	now        Timeline
 	evidence   RunEvidence
+	replay     *devops.PipelineRun
 	enrollment domain.Enrollment
 }
 
@@ -560,7 +622,10 @@ func (r *changeArchive) PublicationIndex(_ context.Context, anchor string, after
 	}
 	return []PublicationKey{k}, nil
 }
-func (r *changeArchive) FlowEvidence(context.Context, []devops.ResourceID, []devops.ResourceID) ([]RunEvidence, error) {
+func (r *changeArchive) FlowEvidence(_ context.Context, checks, _ []devops.ResourceID) ([]RunEvidence, error) {
+	if r.replay != nil && len(checks) == 1 && checks[0] == r.replay.ID {
+		return []RunEvidence{{Run: *r.replay}}, nil
+	}
 	return []RunEvidence{r.evidence}, nil
 }
 func (r *changeArchive) HistoricalEnrollment(context.Context, devops.PipelineRun, domain.Candidate) (domain.Enrollment, error) {

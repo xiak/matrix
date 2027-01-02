@@ -3115,6 +3115,8 @@
     "clearRepository": "Clear repository filter",
     "rerun": "Replay",
     "original": "View original check",
+    "originalTitle": "Original check",
+    "backToRerun": "Back to rerun",
     "runTask": "Linked task",
     "allChanges": "All changes",
     "metrics": "Check metrics",

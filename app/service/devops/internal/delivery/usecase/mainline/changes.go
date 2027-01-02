@@ -236,19 +236,52 @@ func (l Ledger) ChangeTiming(ctx context.Context, project, pipeline, id devops.R
 // Change reads exactly one run. A revision switch or a newer deployment
 // cannot substitute a different enrollment or the latest rollback target.
 func (l Ledger) Change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization) (ChangeDetail, error) {
-	return l.change(ctx, project, pipeline, id, a, read, run, nil)
+	return l.change(ctx, project, pipeline, id, a, read, run, nil, nil)
+}
+
+// OriginalChange follows only a verified replay's direct source. Neither a
+// change number nor a client-selected run establishes the relationship.
+func (l Ledger) OriginalChange(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization, authorize ProjectAuthorization) (ChangeDetail, error) {
+	if !canReadChange(project, pipeline, id, a, read, run) || authorize == nil {
+		return ChangeDetail{}, domain.ErrPublicationDenied
+	}
+	var replay devops.PipelineRun
+	err := l.Store.WithinMainline(ctx, read, func(tx Transaction, _ time.Time) error {
+		rows, e := tx.FlowEvidence(ctx, []devops.ResourceID{id}, nil)
+		if e != nil {
+			return e
+		}
+		if len(rows) != 1 {
+			return domain.ErrPublicationDenied
+		}
+		replay = rows[0].Run
+		if replay.Scope.TenantID != a.TenantID || replay.ProjectID != project || replay.PipelineID != pipeline || replay.ID != id ||
+			replay.Replay == nil || devops.ValidatePipelineRun(replay) != nil {
+			return domain.ErrPublicationDenied
+		}
+		return nil
+	})
+	if err != nil {
+		return ChangeDetail{}, err
+	}
+	source := replay.Replay.SourceRunID
+	grant, err := authorize.require(a, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, source)
+	if err != nil {
+		return ChangeDetail{}, err
+	}
+	return l.change(ctx, project, pipeline, source, a, read, grant, nil, &replay)
 }
 
 func (l Ledger) SupplyChain(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization) (SupplyChain, error) {
 	var result SupplyChain
-	_, err := l.change(ctx, project, pipeline, id, a, read, run, &result)
+	_, err := l.change(ctx, project, pipeline, id, a, read, run, &result, nil)
 	if err != nil {
 		return SupplyChain{}, err
 	}
 	return result, nil
 }
 
-func (l Ledger) change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization, report *SupplyChain) (ChangeDetail, error) {
+func (l Ledger) change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization, report *SupplyChain, replayedBy *devops.PipelineRun) (ChangeDetail, error) {
 	if !canReadChange(project, pipeline, id, a, read, run) {
 		return ChangeDetail{}, domain.ErrPublicationDenied
 	}
@@ -266,6 +299,9 @@ func (l Ledger) change(ctx context.Context, project, pipeline, id devops.Resourc
 		e := evidence[0]
 		r := e.Run
 		if r.Scope.TenantID != a.TenantID || r.ProjectID != project || r.PipelineID != pipeline || r.ID != id {
+			return domain.ErrPublicationDenied
+		}
+		if replayedBy != nil && (r.Replay != nil || !domain.DirectReplayOf(r, *replayedBy)) {
 			return domain.ErrPublicationDenied
 		}
 		state = Timeline{ProjectID: project, PipelineID: pipeline, Revision: r.Input.PipelineRevisionDigest}
