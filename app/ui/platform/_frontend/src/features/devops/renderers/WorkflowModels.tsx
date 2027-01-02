@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronLeft, ChevronRight, Copy, FastForward, FilePlus2, GitBranch, Layers, Workflow } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns2, Copy, FastForward, FilePlus2, GitBranch, Layers, Workflow } from "lucide-react";
 import { Alert, Badge, Button, CreateButton, Dialog, FormField, Input, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { activationIssue, draftIssue, samePipelinePin, type InvocationTarget, example, presets, sameDefinition, subjects, validName, type Definition, type Preset } from "../domain/workflowModel";
@@ -12,6 +12,7 @@ import { workflowModels, type ModelIntent, type ModelSummary, type WorkflowModel
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
 import { WorkflowEditor } from "./WorkflowEditor";
+import { WorkflowComparison } from "./WorkflowComparison";
 import { ModelChoice } from "./WorkflowNodes";
 import styles from "./WorkflowModels.module.css";
 
@@ -45,6 +46,10 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
   const [replacement, replace] = useState<Preset>();
   const [failure, fail] = useState<Failure>();
   const [busy, submitting] = useState(false);
+  const [comparing, compare] = useState(false);
+  const compareButton = useRef<HTMLButtonElement>(null);
+  const returning = useRef(false);
+  const [restricted, restrict] = useState(false);
   const [reload, refresh] = useState(0);
   const [previousTools, retainTools] = useState({ search: false, create: false });
   const header = useRef<HTMLElement>(null);
@@ -87,7 +92,16 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
     target?.scrollIntoView?.({ block: "nearest" });
   }, [directory, locating, selected?.latest.id]);
 
+  useEffect(() => {
+    if (!comparing && returning.current && !waiting) {
+      returning.current = false;
+      (compareButton.current ?? header.current)?.focus({ preventScroll: true });
+    }
+  }, [comparing, waiting]);
+
   function navigate(item?: ModelSummary, revision = item?.revision, keepCanvas = false) {
+    compare(false);
+    restrict(false);
     replace(undefined);
     retry.current = undefined;
     ask(undefined);
@@ -105,7 +119,11 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
     else if (source) edit({ name: "", subject: source.subject, graph: source.graph });
   }
   function leave() {
-    if (directory) onBack();
+    if (comparing) {
+      returning.current = true;
+      if (restricted && selected) navigate(selected.latest, selected.revision);
+      else compare(false);
+    } else if (directory) onBack();
     else if (dirty) ask("discard");
     else navigate();
   }
@@ -160,7 +178,7 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
   const error = problem && <Alert status="warning"><span role="alert">{t(problem)}</span></Alert>;
   return <section data-workflow-models={project.id} className={styles.page} aria-label={t("title")}>
     <PageHeader ref={header} title={directory ? t("library") : current?.name ?? t(selected ? "details" : "new")}
-      context={project.name} back={{ label: directory ? backLabel : t("back"), disabled: busy, onClick: leave }}
+      context={project.name} back={{ label: comparing ? t("diff.back") : directory ? backLabel : t("back"), disabled: busy, onClick: leave }}
       refresh={directory ? { action: "refresh-models", label: t("refresh"), disabled: waiting, refreshing: waiting,
         onClick: () => { retainTools(tools); reset(); remember(undefined); navigate(); } } : undefined}
       search={directory && tools.search ? { ...search, disabled: waiting } : undefined}
@@ -168,7 +186,7 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
         <Button variant="secondary" data-action="joint-release" onClick={onJoint}>{t("joint")}</Button>
         {canModel && tools.create && <CreateButton data-action="new-model" label={t("new")} disabled={!creatable}
           aria-haspopup="dialog" onClick={() => ask("new")} />}
-      </> : value && !salesClosed && <>
+      </> : value && !comparing && !salesClosed && <>
         {canModel && current && <Button variant="secondary" disabled={busy} data-action="copy-model" onClick={() => create()}>
           <Copy aria-hidden />{t("copy")}</Button>}
         {canModel && !historical && <Button data-action="save-model" disabled={!canSave}
@@ -197,7 +215,9 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
       {catalog?.error && <Alert status="warning">{t("catalogError")} <Button size="small" variant="secondary"
         data-action="retry-node-types" onClick={() => reloadCatalog(i => i + 1)}>{t("refresh")}</Button></Alert>}
       {waiting && <Spinner />}
-      {current && selected && <div className={styles.versions}>
+      {comparing && current && <WorkflowComparison api={api} selected={current}
+        draft={dirty ? draft?.graph : undefined} onBack={leave} onExpired={onExpired} onRestricted={() => restrict(true)} />}
+      {current && selected && !comparing && <div className={styles.versions}>
         <Button size="small" variant="secondary" iconOnly title={t("previous")} aria-label={t("previous")}
           data-action="previous-revision" disabled={dirty || busy || current.revision <= 1}
           onClick={() => navigate(selected.latest, current.revision - 1)}><ChevronLeft aria-hidden /></Button>
@@ -208,12 +228,16 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
         <span>{t(`subjects.${current.subject}`)}</span>
         {historical && <Badge status="neutral">{t("historical")}</Badge>}
         {current.active && current.action !== "ACTIVATE" && <Badge status="success">{t("active")} · v{current.active.version}</Badge>}
+        {(dirty || current.version > 1) && <Button ref={compareButton} data-action="compare-workflow" size="small"
+          variant="secondary" disabled={busy} onClick={() => compare(true)}>
+          <Columns2 aria-hidden />{t(dirty ? "diff.review" : "diff.title")}
+        </Button>}
         <details className={styles.record}><summary>{t("record")} · {current.revision}</summary>
           <UtcTimestamp value={current.recordedAt} /> · <Table.Identifier value={current.actorId} />
           <code>{current.id}</code><code>{current.digest}</code>
         </details>
       </div>}
-      {value && <>
+      {value && !restricted && <div className={styles.editorShell} hidden={comparing}>
         {!current && <div className={styles.fields}>
           <FormField.Group columns={2}>
             <FormField label={t("name")} error={value.name && !validName(value.name) && t("names")}>
@@ -237,7 +261,7 @@ export default function WorkflowModels({ canModel, mayActivate, starter, onStart
             incomplete && !historical ? <span>{t(incomplete)}</span> : null}
           <span>{t("scope")}</span>
         </div>
-      </>}
+      </div>}
     </>}
     {prompt && <Dialog open title={t(prompt)} closeLabel={t("close")} onClose={() => { ask(undefined); replace(undefined); }} fallbackFocusRef={header}
       footer={(prompt === "discard" || prompt === "activate") && <>

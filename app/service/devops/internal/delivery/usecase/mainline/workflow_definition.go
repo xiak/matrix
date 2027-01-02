@@ -64,6 +64,68 @@ func (l Ledger) WorkflowDefinitions(ctx context.Context, project devops.Resource
 	return visible, nil
 }
 
+type WorkflowComparison struct {
+	Scope    devops.ResourceScope      `json:"scope"`
+	Project  devops.ResourceID         `json:"projectId"`
+	Basis    string                    `json:"basis"`
+	Selected domain.WorkflowSummary    `json:"selected"`
+	Baseline domain.WorkflowDefinition `json:"baseline"`
+}
+
+func workflowRevision(ctx context.Context, tx Transaction, tenant devops.TenantID, project devops.ResourceID, id string, revision uint64) (domain.WorkflowDefinition, error) {
+	rows, err := tx.WorkflowDefinitions(ctx, id, revision)
+	if err != nil {
+		return domain.WorkflowDefinition{}, err
+	}
+	if len(rows) != 1 || !rows[0].ValidFor(tenant, project) || rows[0].ID != id || rows[0].Revision != revision {
+		return domain.WorkflowDefinition{}, domain.ErrPublicationDenied
+	}
+	return rows[0], nil
+}
+
+// CompareWorkflow never scans history or resolves current pipeline heads.
+// Check the union of the two graphs before releasing either side.
+func (l Ledger) CompareWorkflow(ctx context.Context, project devops.ResourceID, a port.Authorization, id string, revision uint64, basis string, authorize ProjectAuthorization) (WorkflowComparison, error) {
+	var zero WorkflowComparison
+	if authorize == nil || a.Subject.Kind != devops.SubjectUser || port.ValidateAuthorizationForRequest(a, iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, project) != nil {
+		return zero, domain.ErrPublicationDenied
+	}
+	if !domain.ValidWorkflowID(id) || revision == 0 || revision > devops.MaximumContractInteger || basis != "previous" && basis != "active" {
+		return zero, domain.ErrInvalidFlow
+	}
+	var selected, before domain.WorkflowDefinition
+	err := l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
+		var err error
+		selected, err = workflowRevision(ctx, tx, a.TenantID, project, id, revision)
+		if err != nil {
+			return err
+		}
+		n, ok := selected.ComparisonRevision(basis)
+		if !ok {
+			return domain.ErrPublicationDenied
+		}
+		before, err = workflowRevision(ctx, tx, a.TenantID, project, id, n)
+		if err != nil {
+			return err
+		}
+		if !selected.MatchesBaseline(basis, before.WorkflowSummary) {
+			return domain.ErrPublicationDenied
+		}
+		return nil
+	})
+	if err != nil {
+		return zero, err
+	}
+	ids := append(selected.Graph.Pipelines(), before.Graph.Pipelines()...)
+	slices.Sort(ids)
+	for _, pipeline := range slices.Compact(ids) {
+		if _, err := authorize.require(a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, pipeline); err != nil {
+			return zero, err
+		}
+	}
+	return WorkflowComparison{Scope: selected.Scope, Project: project, Basis: basis, Selected: selected.WorkflowSummary, Baseline: before}, nil
+}
+
 func (l Ledger) ReviseWorkflow(ctx context.Context, project devops.ResourceID, a port.Authorization, c domain.WorkflowCommand, key string, authorize ProjectAuthorization) (domain.WorkflowDefinition, error) {
 	var zero, previous, out domain.WorkflowDefinition
 	if authorize == nil || a.Subject.Kind != devops.SubjectUser || l.SalesClosed ||
@@ -86,15 +148,9 @@ func (l Ledger) ReviseWorkflow(ctx context.Context, project devops.ResourceID, a
 	// be this user's committed request with a lost response.
 	if c.ID != "" {
 		err = l.Store.WithinMainline(ctx, a, func(tx Transaction, _ time.Time) error {
-			rows, err := tx.WorkflowDefinitions(ctx, c.ID, *c.Expected)
-			if err != nil {
-				return err
-			}
-			if len(rows) != 1 || !rows[0].ValidFor(a.TenantID, project) || rows[0].ID != c.ID || rows[0].Revision != *c.Expected {
-				return domain.ErrPublicationDenied
-			}
-			previous = rows[0]
-			return nil
+			var err error
+			previous, err = workflowRevision(ctx, tx, a.TenantID, project, c.ID, *c.Expected)
+			return err
 		})
 		if err != nil {
 			return zero, err

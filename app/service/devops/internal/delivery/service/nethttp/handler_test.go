@@ -2528,6 +2528,11 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request("workflow-node-types?project=elsewhere", "", 400)
 	request("workflow-node-types", body, 405)
 	request("workflow-models?id=all", "", 400)
+	comparison := "workflow-models?id=flow-" + strings.Repeat("a", 32) + "&revision=3&compare="
+	for _, invalid := range []string{"", "current", "active&compare=previous", "previous&version=2", "active&revision=2"} {
+		request(comparison+invalid, "", 400)
+	}
+	request("workflow-models?compare=previous", "", 400)
 	request("development-tasks?id=all", "", 400)
 	const inspectMR = "review=task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	request("development-tasks?review=17", "", 400)

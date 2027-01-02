@@ -133,7 +133,7 @@ func (v *handler) workflowDefinitions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var key, id string
+	var key, id, compare string
 	var revision uint64
 	var cmd domain.WorkflowCommand
 	if write {
@@ -152,8 +152,17 @@ func (v *handler) workflowDefinitions(w http.ResponseWriter, r *http.Request) {
 	} else if r.URL.RawQuery != "" || r.URL.ForceQuery {
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		id = q.Get("id")
+		fields := 2
+		if q.Has("compare") {
+			compare = q.Get("compare")
+			if len(q["compare"]) != 1 || compare != "active" && compare != "previous" {
+				writeDelivery(w, r, nil, domain.ErrInvalidFlow)
+				return
+			}
+			fields++
+		}
 		n, e := strconv.ParseUint(q.Get("revision"), 10, 64)
-		if err != nil || e != nil || len(q) != 2 || len(q["id"]) != 1 || len(q["revision"]) != 1 || !domain.ValidWorkflowID(id) || n == 0 || n > devops.MaximumContractInteger || strconv.FormatUint(n, 10) != q.Get("revision") {
+		if err != nil || e != nil || len(q) != fields || len(q["id"]) != 1 || len(q["revision"]) != 1 || !domain.ValidWorkflowID(id) || n == 0 || n > devops.MaximumContractInteger || strconv.FormatUint(n, 10) != q.Get("revision") {
 			writeDelivery(w, r, nil, domain.ErrInvalidFlow)
 			return
 		}
@@ -174,6 +183,9 @@ func (v *handler) workflowDefinitions(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if write {
 		result, err = v.config.Mainline.ReviseWorkflow(r.Context(), project, a, cmd, key, authorize)
+	} else if compare != "" {
+		w.Header().Set("Cache-Control", "private, no-store")
+		result, err = v.config.Mainline.CompareWorkflow(r.Context(), project, a, id, revision, compare, authorize)
 	} else {
 		var rows []domain.WorkflowDefinition
 		rows, err = v.config.Mainline.WorkflowDefinitions(r.Context(), project, a, id, revision, authorize)

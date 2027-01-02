@@ -1688,7 +1688,8 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 				t.Fatal("read layout", err)
 			}
 			moved := latest[0].Graph
-			moved.Stages[0].Layout.Position.X = 260
+			moved.Stages = slices.Clone(moved.Stages)
+			moved.Stages[0].Layout = &domain.WorkflowLayout{Position: &domain.WorkflowPoint{X: 260}, Width: 420}
 			updated.Expected, updated.Graph = &latest[0].Revision, &moved
 			next, err := save(updated, "move-stage")
 			if err != nil || next.Version != 3 || next.Active == nil || *next.Active != activated.WorkflowVersion {
@@ -1709,6 +1710,31 @@ func TestPostgresConfigurationJourneyAndAuthority(t *testing.T) {
 			}
 			if rows, err := ledger.WorkflowDefinitions(ctx, projectID, reader, first.ID, 2, readOnly); err != nil || len(rows) != 1 || rows[0].Graph.Stages[0].Layout.Position.X != -60 {
 				t.Fatal("moved historical stage", err)
+			}
+			for basis, expected := range map[string]domain.WorkflowDefinition{"active": activated, "previous": latest[0]} {
+				comparison, err := ledger.CompareWorkflow(ctx, projectID, reader, first.ID, next.Revision, basis, readOnly)
+				if err != nil || comparison.Scope != next.Scope || comparison.Project != projectID || comparison.Basis != basis ||
+					!reflect.DeepEqual(comparison.Selected, next.WorkflowSummary) || !reflect.DeepEqual(comparison.Baseline, expected) {
+					t.Fatal("comparison of immutable revisions", basis, err)
+				}
+			}
+			if _, err := ledger.CompareWorkflow(ctx, projectID, project, first.ID, next.Revision, "previous", denySecond); err != nil {
+				t.Fatal("unrelated historical pipeline prevented comparison", err)
+			}
+			denyCurrent := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if id == pipelineID {
+					return port.Authorization{}, port.ErrActionDenied
+				}
+				return allow(action, kind, id)
+			}
+			for _, auth := range []mainline.ProjectAuthorization{denySecond, denyCurrent} {
+				comparison, err := ledger.CompareWorkflow(ctx, projectID, project, first.ID, next.Revision, "active", auth)
+				if !errors.Is(err, domain.ErrPublicationDenied) || !reflect.DeepEqual(comparison, mainline.WorkflowComparison{}) {
+					t.Fatal("partial disclosure when either side lost read access", err)
+				}
+			}
+			if _, err := ledger.CompareWorkflow(ctx, projectID, reader, first.ID, first.Revision, "previous", readOnly); !errors.Is(err, domain.ErrPublicationDenied) {
+				t.Fatal("invented baseline", err)
 			}
 			if view, err := readProject(); err != nil || view.State != "EMPTY" {
 				t.Fatal("definition changed a running release", err)

@@ -2,7 +2,7 @@ import { useRef, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
-import { activationIssue, connectionIssue, draftIssue, example, presets, type WorkflowGraph } from "../domain/workflowModel";
+import { activationIssue, connectionIssue, draftIssue, example, presets, workflowDifferences, type WorkflowGraph } from "../domain/workflowModel";
 import { installedRoutes } from "../repositories/delivery";
 import { workflowModels } from "../repositories/workflowModels";
 import WorkflowModels from "./WorkflowModels";
@@ -577,13 +577,144 @@ it("connects across stages, rejects invalid connections and confirms removal of 
   expect(checked()).toEqual(["n1", "n3"]);
 });
 
+it("compares immutable versions, skipping an activation of the same graph, and does not allow writes by readers", async () => {
+  const digest = "sha256:" + "c".repeat(64);
+  const latest = { ...first, version: 2, revision: 3, action: "ACTIVATE", digest, active: { version: 2, digest } };
+  const old: WorkflowGraph = { stages: graph.stages.slice(0, -1), nodes: graph.nodes.slice(0, -1) };
+  const api = service([latest], 403, [{ ...latest, graph }, { ...scope, basis: "previous", selected: latest, baseline: { ...first, graph: old } }]);
+  render(<LocaleProvider><WorkflowModels {...props} canModel={false} mayActivate={false} /></LocaleProvider>);
+  await ready("open-model");
+  click("open-model");
+  await ready("compare-workflow");
+  expect(api.mock.calls.every(([path]) => !path.includes("compare="))).toBe(true);
+  click("compare-workflow");
+  const added = () => query("[data-workflow-element=node-n7]");
+  await waitFor(() => expect(added()?.dataset.difference).toBe("added"));
+  expect(added().textContent).toContain("acceptance");
+  expect(added().textContent).toContain("(n6)");
+  expect(query("[data-workflow-element=stage-s6]").dataset.difference).toBe("added");
+  const record = query("[data-workflow-comparison] details");
+  expect(record.hasAttribute("open")).toBe(false);
+  fireEvent.click(record.querySelector("summary")!);
+  expect(record.textContent).toContain(first.actorId);
+  expect(record.textContent).toContain(first.digest);
+  expect(document.querySelectorAll("[data-difference]")).toHaveLength(2);
+  expect(api.mock.calls.at(-1)?.[0]).toBe(root + "workflow-models?id=" + id + "&revision=3&compare=previous");
+  expect(action("activate-model")).toBeNull();
+  expect(action("save-model")).toBeNull();
+  fireEvent.keyDown(query("[data-workflow-comparison] h3"), { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(action("compare-workflow")));
+  expect(added()).toBeNull();
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("reviews the unsaved draft locally without dropping undo state or enabling activation", async () => {
+  const api = service([first], catalog, [{ ...first, graph }]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await ready();
+  expect(action("compare-workflow")).toBeNull();
+  fireEvent.click(query("[data-model-node=n7]"));
+  fill("target-status", "In Progress");
+  const calls = api.mock.calls.length;
+  click("compare-workflow");
+  const row = query("[data-workflow-comparison=draft] [data-workflow-element=node-n7]");
+  expect(row.dataset.difference).toBe("edited");
+  expect(row.textContent).toContain("acceptance");
+  expect(row.textContent).toContain("In Progress");
+  expect(row.textContent).toContain("尚未保存");
+  expect(action("activate-model")).toBeNull();
+  click("back");
+  expect(field("target-status").value).toBe("In Progress");
+  expect(action("activate-model").disabled).toBe(true);
+  click("undo-edit");
+  expect(action("compare-workflow")).toBeNull();
+  expect(action("save-model").disabled).toBe(true);
+  expect(api.mock.calls).toHaveLength(calls);
+});
+
+it("checks the activation in force at the selected save and revalidates the editor after losing historical access", async () => {
+  const latest = { ...first, revision: 4, version: 3, active: active.active, digest: "sha256:" + "b".repeat(64) };
+  const old = { ...graph, nodes: graph.nodes.map(n => n.kind === "JIRA_TRANSITION" ? { ...n, targetStatus: "Review v1" } : n) };
+  const api = service([latest], catalog, [{ ...latest, graph }, 503,
+    { ...scope, basis: "active", selected: latest, baseline: { ...active, graph: old } }, 403, 403]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await ready("compare-workflow");
+  click("compare-workflow");
+  await ready("retry-comparison");
+  expect(api.mock.calls.at(-1)?.[0]).toMatch(/revision=4&compare=active$/);
+  click("retry-comparison");
+  const panel = () => query("[data-workflow-comparison]");
+  await waitFor(() => expect(panel().textContent).toContain("Review v1"));
+  expect(document.activeElement).toBe(panel().querySelector("h3"));
+  fireEvent.click(query("[data-diff-basis=previous]"));
+  expect(panel().textContent).not.toContain("Review v1");
+  await waitFor(() => expect(query("[data-model-editor]")).toBeNull());
+  expect(api.mock.calls.at(-1)?.[0]).toMatch(/revision=4&compare=previous$/);
+  click("back");
+  await screen.findByRole("alert");
+  expect(query("[data-model-editor]")).toBeNull();
+  expect(action("activate-model")).toBeNull();
+  expect(api.mock.calls.at(-1)?.[0]).toMatch(/revision=4$/);
+});
+
+it("rejects a changed selected record or a baseline from another version, workflow, project or tenant", async () => {
+  const latest = { ...first, revision: 4, version: 3, active: active.active, digest: "sha256:" + "b".repeat(64) };
+  const baseline = { ...active, graph };
+  const ok = { ...scope, basis: "active", selected: latest, baseline };
+  const replies = [
+    { ...ok, basis: "previous" }, { ...ok, selected: { ...latest, actorId: "someone" } },
+    { ...ok, selected: { ...latest, revision: 5 } }, { ...ok, scope: { tenantId: "another" } },
+    ...[{ scope: { tenantId: "other" } }, { projectId: "other" }, { id: "flow-" + "b".repeat(32) },
+      { ...first }, { subject: "CHANGE" }, { graph: { ...graph, nodes: [...graph.nodes, graph.nodes[0]] } },
+      { digest: "sha256:" + "c".repeat(64), active: { ...active.active, digest: "sha256:" + "c".repeat(64) } }
+    ].map(change => ({ ...ok, baseline: { ...baseline, ...change } }))
+  ];
+  const count = replies.length;
+  service([latest], catalog, [{ ...latest, graph }, ...replies]);
+  const api = workflowModels("tenant", "shop", "reader", installedRoutes);
+  const signal = new AbortController().signal;
+  const current = await api.read((await api.list(signal))[0]!, latest.revision, signal);
+  for (let i = 0; i < count; i++)
+    await expect(api.compare(current, "active", signal)).rejects.toMatchObject({ status: 409 });
+});
+
+it("compares node identities, exact dependencies, pinned revisions and layout without inferring new links", () => {
+  const original: WorkflowGraph = {
+    stages: [{ id: "a", name: "Source" }, { id: "b", name: "Build" }],
+    nodes: [
+      { id: "x", stageId: "a", name: "Check", kind: "SOURCE_CHECK", kindVersion: 1, needs: [] },
+      { id: "y", stageId: "a", name: "Check", kind: "SOURCE_CHECK", kindVersion: 1, needs: [] },
+      { id: "z", stageId: "b", name: "Check", kind: "PIPELINE", kindVersion: 1, needs: ["x"], mode: "INVOKE",
+        pipelineId: "ci", pipelineRevision: { revision: 1, id: "p1", contentDigest: first.digest } }
+    ]
+  };
+  const copy = structuredClone(original);
+  copy.stages.unshift({ id: "s0", name: "Plan" });
+  copy.nodes[0]!.layout = { width: 320 };
+  const last = copy.nodes[2]!;
+  if (last.kind !== "PIPELINE") throw Error("expected check");
+  last.needs = ["y"];
+  last.pipelineRevision!.contentDigest = "sha256:" + "d".repeat(64);
+  expect(workflowDifferences(original, copy)).toEqual([
+    { id: "x", element: "node", change: "edited", fields: ["layout"] },
+    { id: "z", element: "node", change: "edited", fields: ["parameters", "needs"] },
+    { id: "s0", element: "stage", change: "added", fields: [] }
+  ]);
+  expect(workflowDifferences(copy, original).at(-1)?.change).toBe("removed");
+  expect(workflowDifferences(original, structuredClone(original))).toEqual([]);
+});
+
 it("returns through the page heading from details and protects unsaved work on the way back", async () => {
   const api = service([first], catalog, [{ ...first, graph }]);
   render(view());
   await ready("open-model");
   click("open-model");
   await ready("copy-model");
-  const back = () => screen.getByRole("button", { name: "返回模型库" });
+  const back = () => screen.getByRole("button", { name: "返回流程库" });
   fireEvent.click(back());
   await ready("open-model");
   await waitFor(() => expect(document.activeElement).toBe(action("open-model")));
@@ -629,7 +760,7 @@ it("keeps filter and focus, pins separate save and activation commands and only 
   expect(field("node-name").disabled).toBe(true);
   expect(action("activate-model")).toBeNull();
   expect(action("save-model")).toBeNull();
-  expect(action("back").title).toBe("返回模型库");
+  expect(action("back").title).toBe("返回流程库");
   expect(fireEvent.contextMenu(query("[data-model-node=n1]"))).toBe(true);
   expect(api.mock.calls.filter(([url]) => url.endsWith("?id=" + id + "&revision=1"))).toHaveLength(2);
   click("copy-model");

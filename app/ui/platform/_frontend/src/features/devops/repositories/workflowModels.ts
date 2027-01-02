@@ -14,6 +14,8 @@ export type ModelSummary = Pin & {
   actorId: string; recordedAt: string; active?: Pin;
 };
 export type WorkflowModel = Scope & ModelSummary & Definition;
+export type ComparisonBasis = "previous" | "active";
+type Comparison = Scope & { basis: ComparisonBasis; selected: ModelSummary; baseline: WorkflowModel };
 export type ModelIntent = { action: "SAVE"; definition: Definition; current?: WorkflowModel } |
   { action: "ACTIVATE"; current: WorkflowModel };
 
@@ -70,6 +72,11 @@ function summary(row: ModelSummary) {
         row.revision - row.version > row.active.version || row.revision === row.version : row.revision !== row.version) ||
       (row.action === "ACTIVATE" ? !same(row, row.active) :
         row.action !== "SAVE" || (row.active && (row.active.version >= row.version || row.active.digest === row.digest)))) invalid();
+}
+
+function sameRecord(a: ModelSummary, b: ModelSummary) {
+  return a.id === b.id && a.name === b.name && a.subject === b.subject && a.revision === b.revision &&
+    same(a, b) && same(a.active, b.active) && a.action === b.action && a.recordedAt === b.recordedAt && a.actorId === b.actorId;
 }
 
 export function workflowModels(tenant: string, project: string, credential: string, routes: DeliveryRoutes) {
@@ -139,9 +146,28 @@ export function workflowModels(tenant: string, project: string, credential: stri
           record.revision !== revision || record.version > latest.version ||
           (record.version === latest.version && !same(latest, record)) ||
           (record.version === latest.active?.version && !same(latest.active, record)) ||
-          (revision === latest.revision && (!same(record, latest) || !same(record.active, latest.active) ||
-            record.action !== latest.action || record.recordedAt !== latest.recordedAt || record.actorId !== latest.actorId))) invalid();
+          (revision === latest.revision && !sameRecord(record, latest))) invalid();
       return record;
+    },
+    async compare(current: WorkflowModel, basis: ComparisonBasis, signal: AbortSignal) {
+      check(current);
+      if (current.scope.tenantId !== tenant || current.projectId !== project || current.version < 2 ||
+          (basis === "active" ? current.action !== "SAVE" || !current.active : basis !== "previous")) invalid();
+      const response = await request<Comparison>(signal, "/workflow-models?id=" + current.id +
+        "&revision=" + current.revision + "&compare=" + basis);
+      const { selected, baseline } = response;
+      summary(selected);
+      check(baseline);
+      if (response.basis !== basis || !sameRecord(selected, current) || "graph" in selected ||
+          baseline.scope?.tenantId !== tenant || baseline.projectId !== project || baseline.id !== current.id ||
+          baseline.subject !== current.subject || baseline.name !== current.name || baseline.digest === current.digest) invalid();
+      if (basis === "active") {
+        if (baseline.action !== "ACTIVATE" || !same(baseline, current.active) ||
+            baseline.revision - baseline.version !== current.revision - current.version) invalid();
+      } else if (baseline.version !== current.version - 1 ||
+        baseline.revision !== current.revision - (current.action === "ACTIVATE" ? 2 : 1) ||
+        (current.action === "SAVE" && !same(baseline.active, current.active))) invalid();
+      return baseline;
     },
     async write(intent: ModelIntent, key: string, signal: AbortSignal) {
       const { action, current } = intent;

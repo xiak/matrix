@@ -1126,6 +1126,59 @@ func TestWorkflowLayoutIsVersionedIndependentlyOfActivation(t *testing.T) {
 	}
 }
 
+func TestWorkflowComparisonSeparatesActivationsAndSavedVersions(t *testing.T) {
+	actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "author"}
+	var current WorkflowDefinition
+	advance := func(action string) WorkflowDefinition {
+		c := WorkflowCommand{Action: action, Expected: &current.Revision, ID: current.ID, Digest: current.Digest}
+		if action == "SAVE" {
+			c.Name, c.Subject, c.Digest = "Review", "CHANGE", ""
+			c.Graph = &WorkflowGraph{Stages: []WorkflowStage{{ID: "s", Name: "CI"}}, Nodes: []WorkflowNode{
+				{ID: "n", Name: "Check", Stage: "s", Kind: "APPROVAL", KindVersion: 1, Needs: []string{}, TimeoutHours: int(current.Version) + 1},
+			}}
+		}
+		next, err := current.Apply("one", "shop", actor, c, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		current = next
+		return next
+	}
+	save1 := advance("SAVE")
+	save2 := advance("SAVE")
+	active2 := advance("ACTIVATE")
+	save3 := advance("SAVE")
+	save4 := advance("SAVE")
+	active4 := advance("ACTIVATE")
+	for _, row := range []struct {
+		from, to WorkflowDefinition
+		basis    string
+	}{
+		{save1, save2, "previous"}, {save1, active2, "previous"}, {active2, save3, "active"}, {active2, save3, "previous"},
+		{active2, save4, "active"}, {save3, save4, "previous"}, {save3, active4, "previous"},
+	} {
+		if !row.to.MatchesBaseline(row.basis, row.from.WorkflowSummary) {
+			t.Fatalf("expected %s record %d for %d", row.basis, row.from.Revision, row.to.Revision)
+		}
+	}
+	if save1.MatchesBaseline("previous", save1.WorkflowSummary) || save2.MatchesBaseline("active", save1.WorkflowSummary) ||
+		active4.MatchesBaseline("active", active2.WorkflowSummary) || active4.MatchesBaseline("previous", save4.WorkflowSummary) ||
+		save4.MatchesBaseline("active", save2.WorkflowSummary) || save4.MatchesBaseline("previous", active2.WorkflowSummary) ||
+		save3.MatchesBaseline("latest", active2.WorkflowSummary) {
+		t.Fatal("accepted the wrong comparison")
+	}
+	wrong := active2.WorkflowSummary
+	wrong.Digest = save1.Digest
+	if save4.MatchesBaseline("active", wrong) {
+		t.Fatal("unverified active digest")
+	}
+	wrong = save3.WorkflowSummary
+	wrong.ID = workflowIdentity("other", "shop", wrong.Name)
+	if save4.MatchesBaseline("previous", wrong) {
+		t.Fatal("unrelated definition")
+	}
+}
+
 func TestWorkflowLibraryBindsOnlyRegisteredParameters(t *testing.T) {
 	types := WorkflowNodeTypes()
 	codes, kinds := map[string]bool{}, map[string]bool{}

@@ -267,7 +267,7 @@ func buildPaths() object {
 			"get": deliveryOperation("getPipelineInvocations", "List up to six authorized calls of a pinned pipeline in the latest 64 project runs", "", "InvocationHistory"),
 		},
 		"/v1/projects/{projectId}/workflow-models": object{
-			"get":  deliveryOperation("getWorkflowDefinitions", "List visible workflow models or read one revision", "", "WorkflowRead"),
+			"get":  deliveryOperation("getWorkflowDefinitions", "List visible workflow models, read a revision or compare its graph against an authorized earlier version", "", "WorkflowRead"),
 			"post": deliveryOperation("reviseWorkflow", "Save or activate a workflow definition without executing it", "WorkflowCommand", "WorkflowDefinition"),
 		},
 		"/v1/projects/{projectId}/release-templates": object{
@@ -1140,6 +1140,7 @@ func deliveryOperation(name, summary, input, output string) object {
 		params = []any{openapi31.PathIDParameter("projectId")}
 		if input == "" {
 			params = append(params, object{"name": "id", "in": "query", "schema": object{"type": "string", "pattern": "^flow-[0-9a-f]{32}$"}}, object{"name": "revision", "in": "query", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}})
+			params = append(params, object{"name": "compare", "in": "query", "schema": object{"type": "string", "enum": []string{"previous", "active"}}, "description": "Requires id and revision. Compare with the preceding saved version, skipping a duplicate activation, or with the earlier version active at that save. Both graphs must be readable."})
 		}
 	}
 	if output == "TeamTaskRead" || output == "TeamTask" {
@@ -1553,7 +1554,8 @@ func deliverySchemas(s object) {
 	}
 	closed("WorkflowDefinition", definition, "active")
 	closed("WorkflowDirectory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowSummary", 0, 16)})
-	s["WorkflowRead"] = object{"oneOf": []any{ref("WorkflowDirectory"), ref("WorkflowDefinition")}}
+	closed("WorkflowComparison", object{"scope": ref("ResourceScope"), "projectId": id, "basis": enum("previous", "active"), "selected": ref("WorkflowSummary"), "baseline": ref("WorkflowDefinition")})
+	s["WorkflowRead"] = object{"oneOf": []any{ref("WorkflowDirectory"), ref("WorkflowDefinition"), ref("WorkflowComparison")}}
 	expectedWorkflow := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger - 1}
 	closed("CreateWorkflow", object{"action": enum("SAVE"), "expectedRevision": object{"type": "integer", "const": 0}, "name": templateName, "subject": workflowSubject, "graph": ref("WorkflowGraph")})
 	closed("EditWorkflow", object{"action": enum("SAVE"), "id": workflowID, "expectedRevision": expectedWorkflow, "name": templateName, "subject": workflowSubject, "graph": ref("WorkflowGraph")})

@@ -17979,6 +17979,38 @@
           }
         ]
       },
+      "WorkflowComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/WorkflowDefinition"
+          },
+          "basis": {
+            "enum": [
+              "previous",
+              "active"
+            ],
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/WorkflowSummary"
+          }
+        },
+        "required": [
+          "baseline",
+          "basis",
+          "projectId",
+          "scope",
+          "selected"
+        ],
+        "type": "object"
+      },
       "WorkflowDefinition": {
         "additionalProperties": false,
         "properties": {
@@ -18550,6 +18582,9 @@
           },
           {
             "$ref": "#/components/schemas/WorkflowDefinition"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowComparison"
           }
         ]
       },
@@ -25355,6 +25390,18 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "description": "Requires id and revision. Compare with the preceding saved version, skipping a duplicate activation, or with the earlier version active at that save. Both graphs must be readable.",
+            "in": "query",
+            "name": "compare",
+            "schema": {
+              "enum": [
+                "previous",
+                "active"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -25396,7 +25443,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "List visible workflow models or read one revision"
+        "summary": "List visible workflow models, read a revision or compare its graph against an authorized earlier version"
       },
       "post": {
         "description": "Idempotency-Key is scoped to project and user. SAVE requires release edit and appends a draft. ACTIVATE requires release activate, the latest saved revision and its digest. Both require project read and read on all previous and proposed pipelines. Activation selects a definition only. It never sends work to an external system.",

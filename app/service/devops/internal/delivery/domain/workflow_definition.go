@@ -349,6 +349,47 @@ func (d WorkflowDefinition) ValidFor(tenant devops.TenantID, project devops.Reso
 		d.Action == "SAVE" && d.Active.Version < d.Version && d.Active.Digest != d.Digest
 }
 
+// ComparisonRevision addresses an immutable record, not the latest head.
+// Saving increments both counters. Activation adds just one record to the
+// same version, and all records after the last activation are saves.
+func (d WorkflowSummary) ComparisonRevision(basis string) (uint64, bool) {
+	if d.Version < 2 || d.Revision < d.Version {
+		return 0, false
+	}
+	switch basis {
+	case "previous":
+		if d.Action == "ACTIVATE" && d.Revision > d.Version {
+			return d.Revision - 2, true
+		}
+		if d.Action == "SAVE" {
+			return d.Revision - 1, true
+		}
+	case "active":
+		if d.Action == "SAVE" && d.Active != nil && d.Active.Version > 0 && d.Active.Version < d.Version && d.Revision > d.Version {
+			return d.Revision - d.Version + d.Active.Version, true
+		}
+	}
+	return 0, false
+}
+
+// MatchesBaseline checks the relation between two independently validated
+// records. In particular a save cannot substitute for the activation receipt.
+func (d WorkflowSummary) MatchesBaseline(basis string, base WorkflowSummary) bool {
+	revision, ok := d.ComparisonRevision(basis)
+	if !ok || base.Revision != revision || base.ID != d.ID || base.Name != d.Name || base.Subject != d.Subject || base.Digest == d.Digest {
+		return false
+	}
+	if basis == "active" {
+		return base.Action == "ACTIVATE" && base.WorkflowVersion == *d.Active
+	}
+	if base.Version != d.Version-1 {
+		return false
+	}
+	// A save carries forward the exact activation of its predecessor.
+	return d.Action == "ACTIVATE" || d.Active == nil && base.Active == nil ||
+		d.Active != nil && base.Active != nil && *d.Active == *base.Active
+}
+
 // Apply appends a decision. Activation pins the selected version without
 // creating a new definition or acquiring a pipeline execution grant.
 func (d WorkflowDefinition) Apply(tenant devops.TenantID, project devops.ResourceID, actor devops.SubjectRef, c WorkflowCommand, at time.Time) (WorkflowDefinition, error) {

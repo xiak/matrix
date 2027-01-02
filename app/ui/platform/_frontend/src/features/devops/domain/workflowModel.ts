@@ -178,6 +178,63 @@ export function sameDefinition(a: WorkflowGraph, b: WorkflowGraph) {
     });
 }
 
+// Compare stable graph IDs. A new stage at the beginning must not make
+// every following stage look moved. Explicit inputs alone define edges.
+export type WorkflowDifference = {
+  id: string; element: "stage" | "node"; change: "added" | "removed" | "edited";
+  fields: ("name" | "order" | "layout" | "stage" | "kind" | "needs" | "parameters")[];
+};
+
+function sameParameters(a: WorkflowNode, b: WorkflowNode) {
+  switch (a.kind) {
+    case "PIPELINE": return b.kind === a.kind && a.mode === b.mode && a.pipelineId === b.pipelineId &&
+      samePipelinePin(a.pipelineRevision, b.pipelineRevision);
+    case "JIRA_SYNC": return b.kind === a.kind && a.direction === b.direction;
+    case "JIRA_TRANSITION": return b.kind === a.kind && a.targetStatus === b.targetStatus;
+    case "SHADOW_BRANCH": return b.kind === a.kind && a.base === b.base;
+    case "CODE_REVIEW": return b.kind === a.kind && a.minimumReviews === b.minimumReviews;
+    case "SECURITY_CHECK": return b.kind === a.kind && a.reportType === b.reportType;
+    case "APPROVAL": return b.kind === a.kind && a.timeoutHours === b.timeoutHours;
+    default: return a.kind === b.kind;
+  }
+}
+
+export function workflowDifferences(before: WorkflowGraph, after: WorkflowGraph): WorkflowDifference[] {
+  const changes: WorkflowDifference[] = [];
+  function compare(element: WorkflowDifference["element"], left: WorkflowElement[], right: WorkflowElement[]) {
+    const old = new Map(left.map(item => [item.id, item]));
+    const next = new Map(right.map(item => [item.id, item]));
+    const order = left.filter(item => next.has(item.id));
+    let index = 0;
+    for (const b of right) {
+      const a = old.get(b.id);
+      if (!a) {
+        changes.push({ id: b.id, element, change: "added", fields: [] });
+        continue;
+      }
+      const fields: WorkflowDifference["fields"] = [];
+      if (a.name !== b.name) fields.push("name");
+      if (order[index++]?.id !== b.id) fields.push("order");
+      if (!sameLayout(a.layout, b.layout)) fields.push("layout");
+      if (element === "node") {
+        const from = a as WorkflowNode;
+        const to = b as WorkflowNode;
+        if (from.stageId !== to.stageId) fields.push("stage");
+        if (from.kind !== to.kind || from.kindVersion !== to.kindVersion) fields.push("kind");
+        if (!sameParameters(from, to)) fields.push("parameters");
+        if (from.needs.length !== to.needs.length || from.needs.some((id, i) => id !== to.needs[i])) fields.push("needs");
+      }
+      if (fields.length) changes.push({ id: b.id, element, change: "edited", fields });
+    }
+    for (const { id } of left) {
+      if (!next.has(id)) changes.push({ id, element, change: "removed", fields: [] });
+    }
+  }
+  compare("node", before.nodes, after.nodes);
+  compare("stage", before.stages, after.stages);
+  return changes;
+}
+
 export const presets = ["blank", "daily", "release", "hotfix"] as const;
 export type Preset = typeof presets[number];
 type StageKey = "start" | "sync" | "branch" | "checks" | "join" | "decision" | "finish";
