@@ -214,6 +214,21 @@
 .runName { color: var(--xiak-color-text-strong); }
 .runMeta { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-small); }
 .runActions { grid-column: 2; grid-row: 1 / span 2; }
+.runActions button { white-space: nowrap; }
+.rerun {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--xiak-space-8);
+  overflow-wrap: anywhere;
+}
+.rerun code { user-select: all; font-size: var(--xiak-font-size-small); }
+.rerun p { margin-block: var(--xiak-space-8) 0; line-height: 1.5; }
+.block [data-replay-receipt] { scroll-margin-block: 72px; }
+.block [data-replay-receipt] strong { color: var(--xiak-color-text-strong); }
+@container (max-width: 30rem) {
+  .runActions:has([data-rerun-check]) { gap: 4px; }
+  .runActions:has([data-rerun-check]) button { padding-inline: 6px; min-height: 36px; gap: 4px; }
+}
 .block code { user-select: all; color: var(--xiak-color-text-strong); }
 .inline, .block small, .block li bdi, .block [role="status"] {
   font-size: var(--xiak-font-size-small);

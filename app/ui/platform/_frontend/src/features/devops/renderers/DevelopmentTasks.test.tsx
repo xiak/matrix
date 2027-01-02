@@ -1180,6 +1180,139 @@ it("rejects a cross-repository list and discards a malformed link without losing
 const rerun = { ...observed, runId: "pipeline-run-" + "1".repeat(48), replayOfRunId: check.runId,
   startedAt: "2026-11-10T00:00:04.000002Z", completedAt: "2026-11-10T00:00:05Z" };
 const earlier = { ...rerun, runId: "pipeline-run-2" + "1".repeat(47), startedAt: "2026-11-10T00:00:04.000001Z" };
+const offered = { ...failedRun, runs: [{ ...failedRun.runs[0], replayVersion: 3 }] };
+const accepted = {
+  apiVersion: "devops.matrix.xiak.com/v1", kind: "PipelineRun", id: rerun.runId, scope: page.scope,
+  projectId: mr.projectId, pipelineId: check.pipelineId, inputDigest: digest,
+  createdAt: rerun.startedAt, updatedAt: rerun.startedAt,
+  input: { repositoryBindingId: mr.bindingId, repositoryBindingDigest: mr.bindingDigest, change: trace.start.trigger.change,
+    pipelineRevisionId: pin.id, pipelineRevisionDigest: digest },
+  replay: { sourceRunId: check.runId, commandId: "operation-" + "3".repeat(64), requestedBy: { kind: "USER", id: page.ownerId } },
+  status: { state: "QUEUED", stage: "RECEIVE", reason: "EVENT_ADMITTED", observedAt: rerun.startedAt, resourceVersion: 1 }
+};
+const offerButton = () => document.querySelector<HTMLButtonElement>("[data-rerun-check]");
+const confirmRerun = () => document.querySelector<HTMLButtonElement>('[data-confirm="rerun-check"]');
+const receipt = () => document.querySelector("[data-replay-receipt]");
+
+async function openRerun() {
+  render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(mr.title));
+  await waitFor(() => expect(offerButton()).toBeTruthy());
+  fireEvent.click(offerButton()!);
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain(mr.repositoryPath);
+  expect(dialog.textContent).toContain("!17");
+  expect(dialog.textContent).toContain(mr.headCommit);
+  expect(dialog.textContent).toContain("v5");
+  expect(dialog.textContent).toContain(check.runId);
+}
+it("confirms a single original invocation, retries a lost response with the same key and reads the authorized new run", async () => {
+  const sent: RequestInit[] = [];
+  let reads = 0;
+  vi.stubGlobal("fetch", async (path: string, req: RequestInit) => {
+    if (req.method === "POST") {
+      expect(path).toBe(installedRoutes.devops + "runs/" + check.runId + "/replay");
+      sent.push(req);
+      if (sent.length === 1) throw new Error("lost response");
+      return Response.json(accepted, { status: 201 });
+    }
+    if (path.includes("?id=")) reads++;
+    return Response.json({ ...page, items: [!path.includes("?id=") ? mr : sent.length < 2 ? offered :
+      { ...offered, runs: [{ ...offered.runs[0], replays: [rerun] }] }] });
+  });
+  await openRerun();
+  expect(sent).toHaveLength(0);
+  const confirm = confirmRerun()!;
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await screen.findByRole("alert");
+  expect(sent).toHaveLength(1);
+  expect(reads).toBe(2);
+  expect(sent[0]!.body).toBeUndefined();
+  const headers = new Headers(sent[0]!.headers);
+  expect(headers.get("if-match")).toBe('"3"');
+  expect(headers.get("idempotency-key")).toMatch(/^console-[0-9a-f]{32}$/);
+  const cancel = document.querySelector<HTMLButtonElement>("[data-cancel-rerun]")!;
+  fireEvent.click(cancel);
+  await waitFor(() => expect(confirmRerun()).toBeNull());
+  fireEvent.click(offerButton()!);
+  fireEvent.click(confirmRerun()!);
+  await waitFor(() => expect(receipt()?.getAttribute("data-replay-receipt")).toBe(rerun.runId));
+  expect(sent).toHaveLength(2);
+  expect(new Headers(sent[1]!.headers).get("idempotency-key")).toBe(headers.get("idempotency-key"));
+  expect(reads).toBe(4);
+  expect(document.querySelector("[data-task-replay]")?.getAttribute("data-task-replay")).toBe(rerun.runId);
+  expect(document.querySelector("[data-task-workflow=FAILED]")).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(receipt()));
+  await press("workflow-playback");
+  expect(receipt()).toBeNull();
+  expect(offerButton()).toBeNull();
+});
+
+it("only shows the queue receipt if no run read has been granted, with no automatic log read", async () => {
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", async (path: string, req: RequestInit) => {
+    paths.push(path);
+    if (req.method === "POST") return Response.json(accepted, { status: 201 });
+    return Response.json({ ...page, items: [path.includes("?id=") ? offered : mr] });
+  });
+  await openRerun();
+  fireEvent.click(confirmRerun()!);
+  await waitFor(() => expect(receipt()?.textContent).toContain(rerun.runId));
+  expect(document.querySelector("[data-task-replay]")).toBeNull();
+  expect(document.querySelector("[data-replay-log]")).toBeNull();
+  expect(paths.filter(p => p.includes("runs/"))).toEqual([installedRoutes.devops + "runs/" + check.runId + "/replay"]);
+});
+
+it.each(["withdrawn", "stale", "changed", "unauthorized", "conflict"])("invalidates the selection after %s before accepting a rerun", async scenario => {
+  let looked = false, posts = 0;
+  vi.stubGlobal("fetch", async (path: string, req: RequestInit) => {
+    if (req.method === "POST") {
+      posts++;
+      return Response.json({}, { status: scenario === "conflict" ? 412 : 403 });
+    }
+    if (!path.includes("?id=")) return Response.json({ ...page, items: [mr] });
+    const next = looked;
+    looked = true;
+    if (next && scenario === "withdrawn") return Response.json({ ...page, items: [failedRun] });
+    if (next && scenario === "stale") return Response.json({ ...page, items: [{ ...offered,
+      runs: [{ ...offered.runs[0], replayVersion: 4 }] }] });
+    if (next && scenario === "changed") return Response.json({ ...page, items: [{ ...offered,
+      sourceDigest: "sha256:" + "3".repeat(64) }] });
+    return Response.json({ ...page, items: [offered] });
+  });
+  await openRerun();
+  fireEvent.click(confirmRerun()!);
+  await waitFor(() => expect(document.querySelector("[data-task-detail]")).toBeNull());
+  expect(posts).toBe(["conflict", "unauthorized"].includes(scenario) ? 1 : 0);
+  expect(offerButton()).toBeNull();
+  expect(receipt()).toBeNull();
+});
+
+it.each([
+  { id: check.runId }, { projectId: "other" }, { pipelineId: "other" },
+  { replay: { ...accepted.replay, sourceRunId: earlier.runId } },
+  { replay: { ...accepted.replay, requestedBy: { kind: "USER", id: "other" } } },
+  { inputDigest: "sha256:" + "3".repeat(64) },
+  { input: { ...accepted.input, pipelineRevisionId: "go-6" } },
+  { input: { ...accepted.input, change: { ...accepted.input.change, number: 19 } } },
+  { status: { ...accepted.status, state: "SUCCEEDED" } },
+  { createdAt: observed.completedAt, updatedAt: observed.completedAt, status: { ...accepted.status, observedAt: observed.completedAt } }
+])("rejects changed replay receipts %#", async change => {
+  const api = developmentTasks("tenant", "shop", "user", "test", installedRoutes);
+  vi.stubGlobal("fetch", async (_: string, req: RequestInit) => req.method === "POST" ?
+    Response.json({ ...accepted, ...change }, { status: 201 }) : Response.json({ ...page, items: [offered] }));
+  const signal = new AbortController().signal;
+  const task = (await api.read(signal, id)).items[0]!;
+  await expect(api.rerun(signal, task, check.runId, "user", "replay-key")).rejects.toThrow();
+});
+
+it.each([0, -1, 1.2, "3", null, 9007199254740992])("rejects invalid replay versions %#", async replayVersion => {
+  vi.stubGlobal("fetch", async () => Response.json({ ...page, items: [{ ...offered, runs: [{ ...offered.runs[0], replayVersion }] }] }));
+  await expect(developmentTasks("tenant", "shop", "user", "test", installedRoutes)
+    .read(new AbortController().signal, id)).rejects.toThrow();
+});
+
 const replayedTask = { ...failedRun, runs: [{ ...failedRun.runs[0], replays: [rerun, earlier] }] };
 const replayArchive = { ...runEvidence, flow: { ...archived, ...rerun, updatedAt: rerun.completedAt } };
 

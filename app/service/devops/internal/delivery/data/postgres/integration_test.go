@@ -5453,7 +5453,8 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			t.Fatal(err)
 		}
 		running := get()
-		if running.Instance != review.InstanceID() || len(running.Runs) != 2 || running.Runs[0].Run == "" || running.Runs[1].State != "WAITING" {
+		if running.Instance != review.InstanceID() || len(running.Runs) != 2 || running.Runs[0].Run == "" || running.Runs[1].State != "WAITING" ||
+			running.Runs[0].ReplayVersion != 0 || running.Runs[1].ReplayVersion != 0 {
 			t.Fatal("running", running)
 		}
 		trace := running.Trace
@@ -5498,6 +5499,9 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		assertList(review, "RUNNING")
 		succeed(running.Runs[0].Run)
+		if current := get().Runs[0]; current.State != "RUNNING" || current.Check.CompletedAt == nil || current.ReplayVersion != 0 {
+			t.Fatal("offered replay before workflow observed the result", current)
+		}
 		if err := tasks.Poll(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -5571,6 +5575,11 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 				if e := admin.QueryRow(ctx, `SELECT resource_version FROM delivery.pipeline_runs WHERE tenant_id=$1 AND id=$2`, tenant, source).Scan(&version); e != nil {
 					t.Fatal(e)
 				}
+				for _, run := range get().Runs {
+					if run.Run == source && run.ReplayVersion != version {
+						t.Fatal("replay precondition did not match the selected run", run.ReplayVersion, version)
+					}
+				}
 				result, e := control.Replay(ctx, runcontrol.ReplayCommand{
 					SourceRunID: source, ExpectedResourceVersion: version, IdempotencyKey: key,
 					Authorization: authorize(iamv1.ActionDevOpsRunReplay, iamv1.ResourcePipelineRun, source),
@@ -5582,6 +5591,21 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 				return result.Value.ID
 			}
 			before := get()
+			if before.Runs[0].ReplayVersion == 0 || before.Runs[1].ReplayVersion == 0 {
+				t.Fatal("missing replay versions for authorized invocations")
+			}
+			for _, rejection := range []error{port.ErrActionDenied, port.ErrAuthorizationUnavailable} {
+				partial, err := tasks.Read(ctx, project, actor, review.ID, func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+					if a == iamv1.ActionDevOpsRunReplay && k == iamv1.ResourcePipelineRun && id == invoked.Run {
+						return port.Authorization{}, rejection
+					}
+					return permit(a, k, id)
+				})
+				if err != nil || partial.Items[0].Runs[0].ReplayVersion != 0 ||
+					partial.Items[0].Runs[1].ReplayVersion != before.Runs[1].ReplayVersion {
+					t.Fatal("replay hint escaped its run authorization", err)
+				}
+			}
 			replay(invoked.Run, "older", false)
 			oldest := replay(invoked.Run, "included", false)
 			private := replay(invoked.Run, "restricted", false)
@@ -5650,7 +5674,8 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if e := tasks.Poll(ctx); e != nil {
 			t.Fatal("repeated merge", e)
 		}
-		if done := get(); done.Merge == nil || *done.Merge != *provider.merged || done.Instance != running.Instance || done.Runs[1].Run != next.Run {
+		if done := get(); done.Merge == nil || *done.Merge != *provider.merged || done.Instance != running.Instance || done.Runs[1].Run != next.Run ||
+			done.Runs[0].ReplayVersion != 0 || done.Runs[1].ReplayVersion != 0 {
 			t.Fatal("missing merge evidence", done)
 		}
 		before = provider.reviews

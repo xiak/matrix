@@ -128,7 +128,7 @@ func NewStepPlan(
 	step devopsv1.VerificationStep,
 	sourceRoot string,
 ) (ContainerPlan, error) {
-	if !validEffectID(effectID) || !validSourceRoot(sourceRoot) {
+	if !validEffectID(effectID) || !ValidSourceRoot(sourceRoot) {
 		return ContainerPlan{}, ErrInvalid
 	}
 	var command []string
@@ -487,7 +487,7 @@ func validateContainerRequest(value containerCreateRequest) error {
 	if len(host.Mounts) == 1 {
 		mounted := host.Mounts[0]
 		if value.WorkingDir != stepWorkingDir || mounted.Type != "bind" ||
-			!validSourceRoot(mounted.Source) || mounted.Target != stepWorkingDir ||
+			!ValidSourceRoot(mounted.Source) || mounted.Target != stepWorkingDir ||
 			!mounted.ReadOnly || mounted.Consistency != "" ||
 			mounted.BindOptions != (bindOptions{Propagation: "rprivate", NonRecursive: true}) ||
 			!equalLogConfig(host.LogConfig, fixedStepLogConfig()) {
@@ -551,7 +551,9 @@ func equalStrings(left, right []string) bool {
 	)
 }
 
-func validSourceRoot(value string) bool {
+// ValidSourceRoot applies the same host mount policy to runner startup,
+// step creation and recovery of an existing sandbox.
+func ValidSourceRoot(value string) bool {
 	return len(value) > 1 && len(value) <= 512 && strings.HasPrefix(value, "/") &&
 		path.Clean(value) == value && !strings.ContainsAny(value, "\x00\r\n") &&
 		!strings.HasPrefix(value+"/", "/proc/") &&

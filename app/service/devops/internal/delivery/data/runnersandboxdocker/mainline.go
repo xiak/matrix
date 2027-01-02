@@ -25,7 +25,7 @@ func compileCommand(pkg string) []string {
 // BuildMainline never accepts toolchain, environment, network or host write
 // overrides. Each step receives only the same read-only source snapshot.
 func (c *Client) BuildMainline(ctx context.Context, effect, root, pkg string) ([]byte, error) {
-	if c == nil || !devops.ValidMainPackage(pkg) || !validEffectID(effect) || !validSourceRoot(root) {
+	if c == nil || !devops.ValidMainPackage(pkg) || !validEffectID(effect) || !ValidSourceRoot(root) {
 		return nil, ErrInvalid
 	}
 	ready, err := c.Preflight(ctx)

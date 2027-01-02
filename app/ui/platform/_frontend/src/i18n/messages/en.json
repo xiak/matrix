@@ -627,6 +627,18 @@
     "showCurrent": "View latest version",
     "returnLinked": "Back to linked v{version}",
     "newVersion": "v{version} available",
+    "rerun": {
+      "action": "Rerun",
+      "title": "Rerun this check?",
+      "original": "Original run",
+      "impact": "Uses the original commit and pipeline revision. The check may report its status to GitLab. It will not change the original workflow result or merge the MR.",
+      "cancel": "Cancel",
+      "confirm": "Confirm rerun",
+      "retry": "Retry request",
+      "uncertain": "Submission is unconfirmed. Retrying uses the same request to avoid creating another run.",
+      "submitted": "Rerun submitted",
+      "notVisible": "This run is not in recent results. Refresh or check your access."
+    },
     "recentReplays": "Recent manual reruns",
     "replayHint": "Up to 3 direct reruns. The original workflow result stays unchanged.",
     "replayLog": "Logs",

@@ -2,8 +2,8 @@
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRight, GitBranch, GitPullRequest, ListChecks, RefreshCw, SquareTerminal, Workflow } from "lucide-react";
-import { Alert, Badge, Button, Checkbox, CreateButton, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, UserReference, useCursorPagination } from "@ui/xiak";
+import { ArrowRight, GitBranch, GitPullRequest, ListChecks, RefreshCw, RotateCcw, SquareTerminal, Workflow } from "lucide-react";
+import { Alert, Badge, Button, Checkbox, CreateButton, Dialog, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, UserReference, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { TaskOrigin } from "./changeNavigation";
 import type { taskPage } from "./devOpsMenu";
@@ -71,6 +71,7 @@ export default function DevelopmentTasks(props: Props) {
   const api = useMemo(() => developmentTasks(tenant, project.id, subjectId, credential, routes),
     [tenant, project.id, subjectId, credential, routes]);
   const [selection, open] = useState(props.resumeTask);
+  const [receipt, received] = useState<{ api: typeof api; instance: string; source: string; id: string }>();
   const [cursor, play] = useState<Playback | undefined>(() => {
     if (props.fromInbox?.nodeId && props.fromInbox.instanceId) return { instance: props.fromInbox.instanceId, node: props.fromInbox.nodeId };
     if (props.fromRun) return { instance: props.fromRun.instanceId, node: props.fromRun.nodeId };
@@ -219,6 +220,7 @@ export default function DevelopmentTasks(props: Props) {
   function navigate(to?: string) {
     if (write.current) return;
     play(undefined);
+    received(undefined);
     if (!to) locate.current = undefined;
     if (selection && !to) {
       remember(selection);
@@ -448,6 +450,15 @@ export default function DevelopmentTasks(props: Props) {
       {task && page && <TaskDetails key={task.id} playback={{ cursor, play }} page={page} task={task} linked={requirementLink(task)}
         review={!page.testing && !task.merge && task.mergeRequest && gitLabURL(page.gitLab, task.bindingId, { kind: "mr", iid: task.mergeRequest }) &&
           <TaskMRStatus api={api} task={task} viewer={page.ownerId} onExpired={onExpired} invalidate={fail} />}
+        rerun={!salesClosed && !testing && !fromRun && !busy && task.instanceId && !task.merge ? {
+          api, onExpired, invalidate: fail,
+          receipt: receipt?.api === api && receipt.instance === task.instanceId ? receipt : undefined,
+          accepted(source, id) {
+            received({ api, source, id, instance: task.instanceId! });
+            returnTarget.current = '[data-replay-receipt="' + id + '"]';
+            refresh(v => v + 1);
+          }
+        } : undefined}
         onRun={busy ? undefined : showLog}
         inspect={{ routes, credential, onExpired, invalidate: error => fail(error === "denied" ? "denied" : "changed") }}>
         {task.defect && <DefectDetails task={task} page={page} busy={busy} closed={!canDevelop} change={change} visit={fromRun ? undefined : navigate} />}
@@ -753,7 +764,82 @@ function ManualReplays({ rows, node, open }: { rows: TaskReplay[]; node: string;
   </div>;
 }
 
-export function TaskDetails({ task, page, children, onRun, inspect, linked, playback, review }: {
+type RerunActions = {
+  api: ReturnType<typeof developmentTasks>;
+  receipt?: { source: string; id: string };
+  onExpired(): void;
+  invalidate(reason: "denied" | "changed"): void;
+  accepted(source: string, id: string): void;
+};
+
+function RerunCheck({ actions, task, source, viewer }: {
+  actions: RerunActions; task: Task; source: string; viewer: string;
+}) {
+  const t = useTranslations("DevelopmentTasks.rerun");
+  const { api } = actions;
+  const [open, show] = useState(false);
+  const [busy, sending] = useState(false);
+  const [uncertain, warn] = useState(false);
+  const write = useRef<AbortController>(undefined);
+  const key = useRef<string>(undefined);
+  useEffect(() => () => { write.current?.abort(); write.current = undefined; }, [api]);
+  const run = task.runs!.find(r => r.runId === source)!;
+  const pin = task.workflowTrace!.start.targets[run.pipelineId]!;
+  async function confirm() {
+    if (write.current) return;
+    key.current ??= requestToken("console-");
+    const controller = new AbortController();
+    write.current = controller;
+    sending(true);
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+      const id = await api.rerun(signal, task, source, viewer, key.current);
+      if (controller.signal.aborted) return;
+      key.current = undefined;
+      show(false);
+      actions.accepted(source, id);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      const status = e instanceof HttpProblem ? e.status : 0;
+      if (status === 401 || status === 403) {
+        actions.invalidate("denied");
+        if (status === 401) actions.onExpired();
+      } else if ([404, 409, 412, 428].includes(status)) {
+        actions.invalidate("changed");
+      } else {
+        // The server may already have created this run. Only an explicit
+        // retry may resubmit the same intent, even after dismissing the dialog.
+        warn(true);
+      }
+    } finally {
+      if (write.current === controller) { write.current = undefined; sending(false); }
+    }
+  }
+  return <>
+    <Button variant="ghost" size="small" data-rerun-check={source} aria-haspopup="dialog"
+      aria-label={[t("action"), run.name, run.nodeId].join(" · ")} onClick={() => show(true)}>
+      <RotateCcw aria-hidden />{t("action")}
+    </Button>
+    {open && <Dialog open busy={busy} title={t("title")} closeLabel={t("cancel")} onClose={() => show(false)}
+      footer={<><Button data-cancel-rerun="" variant="secondary" disabled={busy} onClick={() => show(false)}>{t("cancel")}</Button>
+        <Button data-confirm="rerun-check" loading={busy} disabled={busy} onClick={() => void confirm()}>
+          {t(uncertain ? "retry" : "confirm")}
+        </Button></>}>
+      <div className={styles.rerun} data-rerun-confirm={source}>
+        <strong><bdi>{run.name}</bdi> · <bdi>{run.nodeId}</bdi></strong>
+        <span><bdi>{task.repositoryPath}</bdi> · MR !{task.mergeRequest}</span>
+        <code dir="ltr">{task.headCommit}</code>
+        <span><bdi>{run.pipelineId}</bdi> · v{pin.revision}</span>
+        <span className={styles.inline}>{t("original")} <Table.Identifier value={source} /></span>
+        <p>{t("impact")}</p>
+        {uncertain && <Alert status="warning"><span role="alert">{t("uncertain")}</span></Alert>}
+      </div>
+    </Dialog>}
+  </>;
+}
+
+export function TaskDetails({ task, page, children, onRun, inspect, linked, playback, review, rerun }: {
+  rerun?: RerunActions;
   review?: React.ReactNode;
   playback?: { cursor?: Playback; play(next?: Playback): void };
   linked?: React.ReactNode;
@@ -829,9 +915,16 @@ export function TaskDetails({ task, page, children, onRun, inspect, linked, play
               {onRun && <Button size="small" variant="ghost" data-task-log={nodeId} data-log-target={runId}
                 aria-label={[desk("openLog"), run.name, nodeId].join(" · ")}
                 onClick={() => onRun(pipelineId, runId, task.id)}>{desk("openLog")}</Button>}
+              {!replay && rerun && run.replayVersion && <RerunCheck key={runId + ":" + run.replayVersion}
+                actions={rerun} task={task} source={runId} viewer={page.ownerId} />}
             </div>}
           </div>
           {check?.issue && <CheckIssueNotice issue={check.issue} />}
+          {!replay && runId && run.replayVersion && rerun?.receipt?.source === runId &&
+            <div className={styles.inline} role="status" tabIndex={-1} data-replay-receipt={rerun.receipt.id}>
+              <strong>{t("rerun.submitted")}</strong> <Table.Identifier value={rerun.receipt.id} />
+              {!run.replays?.some(row => row.runId === rerun.receipt!.id) && <small>{t("rerun.notVisible")}</small>}
+            </div>}
           {!replay && run.replays && <ManualReplays rows={run.replays} node={nodeId}
             open={onRun && (id => onRun(pipelineId, id, task.id))} />}
           {run.reason && <small data-task-blocked={run.reason}>{issue(`blocked.${run.reason}`)}</small>}

@@ -47,7 +47,7 @@ type Observation = Pick<TimingReference["flow"], "checkState" | "startedAt" | "c
 export type TaskReplay = Observation & { runId: string; replayOfRunId: string };
 type Check = {
   nodeId: string; name: string; pipelineId: string; state: typeof steps[number]; reason?: typeof blocks[number]; runId?: string;
-  check?: Observation; replays?: TaskReplay[];
+  check?: Observation; replays?: TaskReplay[]; replayVersion?: number;
 };
 export type Iteration = { id: string; title: string; startDate: string; endDate: string };
 type Plan = {
@@ -269,13 +269,45 @@ function checkRuns(task: Task, detail: boolean, testing: boolean) {
     if (["RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"].includes(r.state)) {
       if (!r.runId || !r.check || r.state !== "RUNNING" && r.check.checkState !== r.state) invalid();
       checkObservation(r.runId, r.check, seen);
+      if (r.replayVersion !== undefined && (testing || task.merge || !positive(r.replayVersion) ||
+        !r.check.completedAt || r.state !== r.check.checkState)) invalid();
       if (r.replays !== undefined) {
         if (testing) invalid();
         checkReplays(r.runId, r.check, r.replays, seen);
       }
-    } else if (r.runId !== undefined || r.check !== undefined || r.replays !== undefined) invalid();
+    } else if (r.runId !== undefined || r.check !== undefined || r.replays !== undefined || r.replayVersion !== undefined) invalid();
   }
   checkTrace(task, runs);
+}
+
+type ReplayReceipt = {
+  apiVersion: string; kind: string; id: string; scope: TaskPage["scope"]; projectId: string; pipelineId: string;
+  inputDigest: string; createdAt: string; updatedAt: string;
+  replay: { sourceRunId: string; commandId: string; requestedBy: { kind: string; id: string } };
+  input: { repositoryBindingId: string; repositoryBindingDigest: string; pipelineRevisionId: string; pipelineRevisionDigest: string;
+    change: { number: number; action: string; headCommit: string; trustedBaseCommit: string } };
+  status: { state: string; stage: string; reason: string; resourceVersion: number; observedAt: string;
+    completedAt?: string; cancellationRequestedAt?: string };
+};
+
+// A replay receipt is evidence of a new queue entry, never of a new
+// workflow outcome. Display its current status only from an authorized read.
+function acceptedReplay(r: ReplayReceipt, task: Task, run: Check, actor: string) {
+  const pin = task.workflowTrace?.start.targets[run.pipelineId];
+  const change = r?.input?.change;
+  return r?.apiVersion === "devops.matrix.xiak.com/v1" && r.kind === "PipelineRun" &&
+    typeof r.id === "string" && /^pipeline-run-[a-f0-9]{48}$/.test(r.id) && !task.runs?.some(n => n.runId === r.id) &&
+    r.scope?.tenantId === task.tenantId && r.projectId === task.projectId && r.pipelineId === run.pipelineId &&
+    r.replay?.sourceRunId === run.runId && /^operation-[a-f0-9]{64}$/.test(r.replay.commandId) &&
+    r.replay.requestedBy?.kind === "USER" && r.replay.requestedBy.id === actor &&
+    !!run.check?.completedAt && r.inputDigest === run.check.inputDigest && !!pin &&
+    r.input?.pipelineRevisionId === pin.id && r.input.pipelineRevisionDigest === pin.contentDigest &&
+    r.input.repositoryBindingId === task.bindingId && r.input.repositoryBindingDigest === task.bindingDigest &&
+    change?.action === "UPDATED" && change.number === task.mergeRequest && change.headCommit === task.headCommit &&
+    change.trustedBaseCommit === task.baseCommit && r.status?.state === "QUEUED" && r.status.stage === "RECEIVE" &&
+    r.status.resourceVersion === 1 && r.status.reason === "EVENT_ADMITTED" && r.status.completedAt === undefined &&
+    r.status.cancellationRequestedAt === undefined && r.createdAt === r.updatedAt && r.createdAt === r.status.observedAt &&
+    journalTime(r.createdAt) > journalTime(run.check.completedAt);
 }
 
 export function validTestNote(value: string) {
@@ -506,6 +538,29 @@ export function developmentTasks(tenant: string, project: string, owner: string 
       if (!body.canRequestTest) delete body.reviewerIds;
       checkActors(body);
       return body;
+    },
+    async rerun(signal: AbortSignal, task: Task, source: string, viewer: string, key: string) {
+      const run = task.runs?.find(r => r.runId === source);
+      if (!run?.replayVersion || !run.check?.completedAt || task.merge || !viewer || owner && owner !== viewer ||
+        task.tenantId !== tenant || task.projectId !== project || !/^pipeline-run-[a-f0-9]{48}$/.test(source)) invalid();
+      // A dialog may stay open while a task, grant or active binding changes.
+      // Refresh its scope before using the source version the user confirmed.
+      const fresh = await this.read(signal, task.id);
+      const row = fresh.items[0]!;
+      const current = row.runs?.find(r => r.nodeId === run.nodeId && r.runId === source);
+      if (fresh.ownerId !== viewer || row.ownerId !== task.ownerId || row.instanceId !== task.instanceId ||
+        row.workflowDigest !== task.workflowDigest || row.sourceDigest !== task.sourceDigest || row.bindingDigest !== task.bindingDigest ||
+        row.bindingId !== task.bindingId || row.mergeRequest !== task.mergeRequest || row.headCommit !== task.headCommit ||
+        row.baseCommit !== task.baseCommit || current?.pipelineId !== run.pipelineId || current.replayVersion !== run.replayVersion ||
+        current.check?.inputDigest !== run.check.inputDigest || current.check.revisionDigest !== run.check.revisionDigest ||
+        current.check.startedAt !== run.check.startedAt || current.check.completedAt !== run.check.completedAt ||
+        current.check.checkState !== run.check.checkState) invalid();
+      signal.throwIfAborted();
+      const result = await requestJSONResponse<ReplayReceipt>(routes.devops + "runs/" + source + "/replay", {
+        method: "POST", signal, headers: { ...headers(), "If-Match": '"' + run.replayVersion + '"', "Idempotency-Key": key }
+      });
+      if (result.status !== 201 || !acceptedReplay(result.body, task, run, viewer)) invalid();
+      return result.body.id;
     },
     async test(signal: AbortSignal, cmd: TestCommand, key: string, actorId: string) {
       const { body, status } = await requestJSONResponse<TestReceipt>(tests, {

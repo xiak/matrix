@@ -223,6 +223,40 @@ func TestRunnerResultValidationIsClosed(t *testing.T) {
 	}
 }
 
+func TestWorkspaceMustFitSandboxBeforeClaim(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("the Docker sandbox uses Linux host paths")
+	}
+	// Include the execution key and the immutable source subdirectory.
+	prefix := "/var/lib/" + strings.Repeat("a", 212) + "/"
+	maximum := prefix + strings.Repeat("w", 512-len(prefix)-len("/workspaces/")-64-len("/source"))
+	for _, tc := range []struct {
+		root    string
+		allowed bool
+	}{
+		{"/var/lib/matrix-ci", true},
+		{"/var/lib/docker-tools", true},
+		{"/runtime", true},
+		{maximum, true},
+		{maximum + "w", false},
+		{"/run/checkout", false},
+		{"/var/run/checkout", false},
+		{"/var/lib/docker/checkout", false},
+		{"/proc/checkout", false},
+		{"/sys/checkout", false},
+		{"/dev/checkout", false},
+	} {
+		values := runnerConfigurationFixture(t)
+		values[storageRootEnvironment] = tc.root
+		values[journalRootEnvironment] = filepath.Join(tc.root, "journal")
+		values[workspaceRootEnvironment] = filepath.Join(tc.root, "workspaces")
+		setRunnerEnvironment(t, values)
+		if _, err := loadConfiguration(); (err == nil) != tc.allowed {
+			t.Errorf("workspace %q: allowed=%v, error=%v", values[workspaceRootEnvironment], tc.allowed, err)
+		}
+	}
+}
+
 func TestRunRejectsNilContext(t *testing.T) {
 	if err := run(nil); err == nil {
 		t.Fatal("nil runner process context was accepted")

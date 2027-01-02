@@ -137,7 +137,7 @@ func (sandbox *Sandbox) plan(
 		return ContainerPlan{}, ErrInvalid
 	}
 	if reference.Script != (devopsv1.FileSizeParameters{}) {
-		if reference.Step != (devopsv1.VerificationStep{Ordinal: 4, Kind: devopsv1.SourceFileSize}) || !validEffectID(reference.EffectID) || !validSourceRoot(reference.SourceRoot) {
+		if reference.Step != (devopsv1.VerificationStep{Ordinal: 4, Kind: devopsv1.SourceFileSize}) || !validEffectID(reference.EffectID) || !ValidSourceRoot(reference.SourceRoot) {
 			return ContainerPlan{}, ErrInvalid
 		}
 		cmd := fileSizeCommand(reference.Script)

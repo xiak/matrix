@@ -89,6 +89,7 @@ func NewDevelopment(u *Usecase, routes []TaskRoute, git DevelopmentGit, reader M
 // The pipeline's actual state and its acknowledgment by the workflow are
 // separate facts. A finished run can still be waiting for the workflow.
 type DevelopmentCheck struct {
+	version     uint64
 	State       devops.PipelineRunState `json:"checkState"`
 	Input       string                  `json:"inputDigest"`
 	Revision    string                  `json:"revisionDigest"`
@@ -108,11 +109,13 @@ type DevelopmentReplay struct {
 }
 
 type DevelopmentRun struct {
-	Replays  []DevelopmentReplay `json:"replays,omitempty"`
-	Name     string              `json:"name"`
-	Check    *DevelopmentCheck   `json:"check,omitempty"`
-	Node     string              `json:"nodeId"`
-	Pipeline devops.ResourceID   `json:"pipelineId"`
+	// A hint for If-Match only. Run control always reauthorizes the POST.
+	ReplayVersion uint64              `json:"replayVersion,omitempty"`
+	Replays       []DevelopmentReplay `json:"replays,omitempty"`
+	Name          string              `json:"name"`
+	Check         *DevelopmentCheck   `json:"check,omitempty"`
+	Node          string              `json:"nodeId"`
+	Pipeline      devops.ResourceID   `json:"pipelineId"`
 	domain.WorkflowStep
 }
 
@@ -384,6 +387,19 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 	if !s.admission.config.SalesClosed {
 		edit, _, err := developmentGrants(a, auth, p)
 		page.CanRequestTest, page.CanDevelop = edit, err == nil
+		// Reading an invocation, editing a task and replaying that exact run
+		// are independent grants. A failed optional probe leaves it read-only.
+		if id != "" && page.Items[0].Merge == nil {
+			for j := range page.Items[0].Runs {
+				run := &page.Items[0].Runs[j]
+				if run.Check == nil || run.Check.CompletedAt == nil || run.State != string(run.Check.State) {
+					continue
+				}
+				if _, e := grant(a, auth, iam.ActionDevOpsRunReplay, iam.ResourcePipelineRun, run.Run); e == nil {
+					run.ReplayVersion = run.Check.version
+				}
+			}
+		}
 	}
 	if !page.CanRequestTest {
 		page.Reviewers = nil
@@ -1120,7 +1136,7 @@ func observedCheck(r devops.PipelineRun) (*DevelopmentCheck, error) {
 	if err != nil {
 		return nil, ErrReplayConflict
 	}
-	return &DevelopmentCheck{State: r.Status.State, Input: r.InputDigest, Revision: r.Input.PipelineRevisionDigest,
+	return &DevelopmentCheck{version: r.Status.ResourceVersion, State: r.Status.State, Input: r.InputDigest, Revision: r.Input.PipelineRevisionDigest,
 		StartedAt: r.CreatedAt, CompletedAt: r.Status.CompletedAt, Issue: issue}, nil
 }
 

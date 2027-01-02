@@ -300,6 +300,11 @@ func loadConfiguration() (configuration, error) {
 		strictDescendant(config.workspaceRoot, config.journalRoot) {
 		return configuration{}, errors.New("DevOps runner storage roots are invalid")
 	}
+	// The isolation probe has no source bind. Check the eventual Linux
+	// source mount now, while the runner still owns no assignment.
+	if filepath.Separator == '/' && !runnersandboxdocker.ValidSourceRoot(runnerworkspacefile.SampleSourceRoot(config.workspaceRoot)) {
+		return configuration{}, errors.New("DevOps runner workspace cannot be mounted by the sandbox")
+	}
 	for _, protected := range []string{config.dockerSocket} {
 		if strictDescendant(config.storageRoot, protected) {
 			return configuration{}, errors.New("DevOps runner protected input overlaps writable storage")

@@ -627,6 +627,18 @@
     "showCurrent": "查看最新版本",
     "returnLinked": "返回关联版本 v{version}",
     "newVersion": "已有 v{version}",
+    "rerun": {
+      "action": "重跑",
+      "title": "重新运行这次检查？",
+      "original": "原运行",
+      "impact": "使用原提交和原流水线版本，可能向 GitLab 回写检查状态。重跑结果不会改变原研发流程，也不会合并 MR。",
+      "cancel": "取消",
+      "confirm": "确认重跑",
+      "retry": "重试原请求",
+      "uncertain": "暂时无法确认是否已提交。重试会复用本次请求，避免重复创建。",
+      "submitted": "已提交重跑",
+      "notVisible": "此运行未显示在最近记录中。请刷新或确认查看权限。"
+    },
     "recentReplays": "最近的手动重跑",
     "replayHint": "最多显示 3 次直接重跑，不改变原流程结果。",
     "replayLog": "日志",
