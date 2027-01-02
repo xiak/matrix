@@ -12,6 +12,10 @@ var (
 	// ErrBuildUnavailable means the adapter definitively did not retain an
 	// accepted or terminal execution for this command.
 	ErrBuildUnavailable = errors.New("build executor is unavailable")
+	// ErrBuildDeadlineFenced is returned only by Cancel for a dedicated build.
+	// The gateway still has cancellation intent but no receipt beyond the
+	// immutable acceptance deadline. This says nothing about physical cleanup.
+	ErrBuildDeadlineFenced = errors.New("build receipt deadline expired after cancellation request")
 	// ErrBuildOutcomeUnknown means an effect may exist. The caller must retain
 	// the same command and let a later fence observe it rather than execute it.
 	ErrBuildOutcomeUnknown = errors.New("build execution outcome is unknown")

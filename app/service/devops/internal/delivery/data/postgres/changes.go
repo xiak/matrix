@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -16,26 +17,29 @@ import (
 func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anchor devops.ResourceID, after mainline.ProjectChange, limit int) ([]mainline.ProjectChange, error) {
 	sql := `SELECT r.id,r.pipeline_id,r.created_at,r.state,r.document
 	FROM delivery.repository_checks r WHERE r.tenant_id=$1 AND r.project_id=$2
+	AND ($7='' OR r.repository_binding_id=$7)
+	AND ($8='0' OR r.document#>>'{input,change,number}'=$8)
+	AND ($9='' OR r.document#>>'{input,repositoryBindingDigest}'=$9)
 	AND ($3='' OR r.pipeline_id=$3) AND ($4='' OR r.state=$4)
 	AND ($5='' OR strpos(lower(r.pipeline_id),$5)>0 OR strpos(lower(r.repository_binding_id),$5)>0
 		OR strpos(r.id,$5)>0 OR strpos(r.document#>>'{input,change,headCommit}',$5)>0
 		OR strpos('mr #'||(r.document#>>'{input,change,number}'),$5)>0)`
-	args := []any{t.auth.TenantID, t.auth.Resource.ID, q.Pipeline, q.Status, strings.ToLower(q.Query), limit}
+	args := []any{t.auth.TenantID, t.auth.Resource.ID, q.Pipeline, q.Status, strings.ToLower(q.Query), limit, q.Binding, strconv.FormatUint(q.Number, 10), q.BindingDigest}
 	if q.OwnReplays {
 		if anchor != "" || t.auth.Subject.Kind != devops.SubjectUser {
 			return nil, domain.ErrPublicationDenied
 		}
-		sql += " AND r.state IN ('FAILED','SUCCEEDED') AND r.document#>>'{replay,requestedBy,kind}'='USER' AND r.document#>>'{replay,requestedBy,id}'=$7"
+		sql += " AND r.state IN ('FAILED','SUCCEEDED') AND r.document#>>'{replay,requestedBy,kind}'='USER' AND r.document#>>'{replay,requestedBy,id}'=$10"
 		args = append(args, t.auth.Subject.ID)
 	}
 	if anchor != "" {
-		sql += " AND r.id=$7"
+		sql += " AND r.id=$10"
 		args = append(args, anchor)
 	} else if after.RunID != "" {
 		if q.OwnReplays {
-			sql += " AND (r.created_at,r.id)<($8,$9)"
+			sql += " AND (r.created_at,r.id)<($11,$12)"
 		} else {
-			sql += " AND (r.created_at,r.id)<($7,$8)"
+			sql += " AND (r.created_at,r.id)<($10,$11)"
 		}
 		args = append(args, after.StartedAt, after.RunID)
 	}
@@ -59,6 +63,7 @@ func (t mainlineTx) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anc
 			return nil, domain.ErrPublicationDenied
 		}
 		row.StartedAt, row.UpdatedAt = r.CreatedAt.UTC(), r.UpdatedAt.UTC()
+		row.BindingDigest = r.Input.RepositoryBindingDigest
 		row.BindingID, row.InputDigest = r.Input.RepositoryBindingID, r.InputDigest
 		row.Number, row.Head, row.Revision = r.Input.Change.Number, r.Input.Change.HeadCommit, r.Input.PipelineRevisionDigest
 		if r.Replay != nil {
@@ -327,20 +332,22 @@ func (t mainlineTx) WorkCandidates(ctx context.Context, after devops.ResourceID,
 		return nil, domain.ErrPublicationDenied
 	}
 	rows, err := t.tx.Query(ctx, `
- SELECT id,waiting,participant,replays
+ SELECT id,waiting,participant,replays,tasks
  FROM (
   SELECT p.id,COALESCE(f.document->>'state'='WAITING_APPROVAL',false) AS waiting,
     COALESCE(f.document->>'startedBy'<>'' AND $3 IN (f.document->>'author', f.document->>'activatedBy',
        f.document->>'startedBy',f.document->>'approvedBy'),false) AS participant,
     EXISTS (SELECT 1 FROM delivery.repository_checks r WHERE r.tenant_id=p.tenant_id AND r.project_id=p.id
        AND r.state IN ('FAILED','SUCCEEDED') AND r.document#>>'{replay,requestedBy,kind}'='USER'
-       AND r.document#>>'{replay,requestedBy,id}'=$3) AS replays
+       AND r.document#>>'{replay,requestedBy,id}'=$3) AS replays,
+    (EXISTS (SELECT 1 FROM delivery.development_tasks d WHERE d.tenant_id=p.tenant_id AND d.project_id=p.id AND d.owner_id=$3)
+     OR EXISTS (SELECT 1 FROM delivery.development_tests v WHERE v.tenant_id=p.tenant_id AND v.project_id=p.id AND v.reviewer_id=$3)) AS tasks
   FROM delivery.projects p LEFT JOIN LATERAL (
     SELECT document FROM delivery.release_flow_versions v
     WHERE v.tenant_id=p.tenant_id AND v.project_id=p.id ORDER BY v.version DESC LIMIT 1
   ) f ON true
   WHERE p.tenant_id=$1 AND p.id>$2
- ) q WHERE waiting OR participant OR replays ORDER BY id LIMIT $4`, t.auth.TenantID, after, t.auth.Subject.ID, limit)
+ ) q WHERE waiting OR participant OR replays OR tasks ORDER BY id LIMIT $4`, t.auth.TenantID, after, t.auth.Subject.ID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +355,7 @@ func (t mainlineTx) WorkCandidates(ctx context.Context, after devops.ResourceID,
 	var out []mainline.WorkCandidate
 	for rows.Next() {
 		var c mainline.WorkCandidate
-		if err := rows.Scan(&c.Project, &c.Waiting, &c.Participant, &c.Replays); err != nil {
+		if err := rows.Scan(&c.Project, &c.Waiting, &c.Participant, &c.Replays, &c.Tasks); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

@@ -27,7 +27,7 @@ type DutyView struct {
 	ActiveStatus  string               `json:"activeStatus"`
 	PendingStatus string               `json:"pendingStatus"`
 	Decision      *domain.DutyDecision `json:"decision,omitempty"`
-	Actors        []ReleaseActor       `json:"actors,omitempty"`
+	Actors        []port.ProjectActor  `json:"actors,omitempty"`
 }
 
 func DutyPermission(action string) iam.Action {
@@ -110,7 +110,7 @@ func (l Ledger) ReleaseDuty(ctx context.Context, credential string, k domain.Dut
 				ids = append(ids, term.User, term.AssignedBy)
 			}
 		}
-		out.Actors = l.projectActors(ctx, credential, a, rec.Evidence, ids...)
+		out.Actors = a.ProjectActorNames(ctx, l.Actors, credential, rec.Evidence, ids...)
 	}
 	return out, nil
 }

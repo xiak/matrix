@@ -12,6 +12,7 @@ import { inspectGraph } from "../repositories/verificationGraph";
 import { runGraphDensity } from "./jobLayout";
 import { VerificationPath } from "./VerificationPath";
 import { moveSelection } from "./DeliveryWorkbench";
+import { CheckIssueNotice } from "./DeliveryWorkbench";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ChangeTiming.module.css";
 
@@ -254,7 +255,8 @@ function RunGraph({ execution, layout, tasks, show, selected, follow, embedded, 
   </section>;
 }
 
-export function TimingSummary({ timing, embedded, reportTo, ...access }: Access & {
+export function TimingSummary({ timing, issue, embedded, reportTo, ...access }: Access & {
+  issue?: TimingReference["issue"];
   timing: ChangeTiming; embedded?: boolean; reportTo?: "WORKFLOW";
 }) {
   const t = useTranslations("ChangeTiming");
@@ -263,6 +265,11 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
   const { coverage, tasks, firstClaimUs, elapsedUs, taskUs, gapUs } = timing;
   const layout = useMemo(() => timing.execution && inspectGraph(timing.execution.graph), [timing.execution]);
   const last = tasks.at(-1);
+  // Never point at a previous, unrelated attempt when the tail is missing.
+  const focus = coverage !== "COMPLETE" || !issue ? undefined :
+    issue.reason === "VERIFICATION_FAILED" && last?.stage === "REPORT"
+      ? tasks.at(-2)?.verification?.conclusion === "FAILED" ? tasks.at(-2) : undefined
+      : last?.stage === issue.stage ? last : undefined;
   const returned = workflow && last?.stage === "REPORT" && last.completedAt &&
     (timing.checkState === "SUCCEEDED" || timing.checkState === "FAILED") ? last : undefined;
   const panel = useRef<HTMLDivElement>(null);
@@ -345,7 +352,7 @@ export function TimingSummary({ timing, embedded, reportTo, ...access }: Access 
       <p>{t("scope")}</p>
       <ol ref={records}>{tasks.map(task => <li data-timing-stage={task.stage} data-attempt={task.attempt}
         key={task.stage + task.attempt}>
-        <details onToggle={event => {
+        <details open={task === focus || undefined} onToggle={event => {
           if (!event.currentTarget.open && task.stage === "VERIFY") {
             select(current => current && current.mode !== "graph" && current.node.attempt === task.attempt ? undefined : current);
           }
@@ -387,13 +394,15 @@ export function ChangeTimingDialog({ routes, credential, evidence, expected, onE
     if (error && error !== "unavailable") invalidate(error);
   }, 0, revision);
   const timing = result?.data;
+  const issue = "inputDigest" in evidence ? evidence.issue : undefined;
   return <div className={styles.dialog} data-has-graph={!!timing?.execution}><Dialog open onClose={close} title={t("title")} closeLabel={t("close")}
     headerActions={<RefreshButton data-action="refresh-timing" label={t("refresh")}
       refreshing={!result} onClick={() => refresh(v => v + 1)} />}>
     <div data-change-timing={result?.error ?? (timing ? "ready" : "loading")} data-coverage={timing?.coverage}
       className={styles.panel} aria-busy={!result}>
       <div><strong>MR #{evidence.flow.changeNumber}</strong> · {evidence.pipelineId}</div>
-      {timing ? <TimingSummary timing={timing} routes={routes} credential={credential} onExpired={onExpired} /> : result?.error ? <p role="alert">{t(result.error)}</p> :
+      {timing && issue && <CheckIssueNotice issue={issue} />}
+      {timing ? <TimingSummary timing={timing} issue={issue} routes={routes} credential={credential} onExpired={onExpired} /> : result?.error ? <p role="alert">{t(result.error)}</p> :
         <p role="status">{t("loading")}</p>}
     </div>
   </Dialog></div>;

@@ -297,6 +297,38 @@ it("requires a single join, distinct checks and an approval on every path to rel
   expect(activationIssue({ ...graph, nodes: graph.nodes.map((n) => n.kind === "APPROVAL" ? { ...n, kind: "STOP" } : n) })).toBeTruthy();
 });
 
+it("shows only actionable workflow guidance and rechecks joint release access on refresh", async () => {
+  const page = (items: unknown[]) => ({ scope: { tenantId: "tenant" }, items });
+  let allowed = false;
+  const api = vi.fn(async (url: string) => {
+    if (url.endsWith("/projects")) return Response.json(page([project]));
+    if (url.endsWith("/source-connections")) return Response.json(page([]));
+    if (url.endsWith("/pipelines")) return allowed ? Response.json(page(pipelines)) : Response.json({}, { status: 403 });
+    if (url.endsWith("/projects/shop/workflow-models")) return Response.json({ ...page([]), projectId: project.id });
+    return Response.json({}, { status: 500 });
+  });
+  vi.stubGlobal("fetch", api);
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="reader" routes={installedRoutes}
+    git zot hosting canProvision salesClosed={false} version="1" /></LocaleProvider>);
+  await screen.findByRole("option", { name: /Shop/ });
+  choose("project", "shop");
+  fireEvent.click(action("compose"));
+  await screen.findByText("暂无可见流程");
+  expect(screen.queryByText(/新建一个空白流程/)).toBeNull();
+  expect(action("new-model")).toBeNull();
+  expect(action("joint-release")).toBeNull();
+  allowed = true;
+  fireEvent.click(action("refresh-models"));
+  await waitFor(() => expect(action("joint-release")).toBeTruthy());
+  expect(action("new-model")).toBeNull();
+  allowed = false;
+  await waitFor(() => expect(action("refresh-models").disabled).toBe(false));
+  fireEvent.click(action("refresh-models"));
+  await waitFor(() => expect(action("joint-release")).toBeNull());
+  await screen.findByText("暂无可见流程");
+  expect(api.mock.calls.some(([url]) => url.endsWith("/release-flow"))).toBe(false);
+});
+
 it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" } as const])(
   "reads only the chosen project on demand via $devops and clears it on identity change", async (routes) => {
     const page = (items: unknown[]) => ({ scope: { tenantId: "tenant" }, items });
@@ -309,7 +341,8 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     expect(f).toHaveBeenCalledTimes(3);
     choose("project", "shop");
     fireEvent.click(action("compose"));
-    await waitFor(() => expect(action("new-model")).toBeTruthy());
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+    expect(document.querySelector("[data-action=new-model]")).toBeNull();
     expect(f.mock.calls[3]?.[0]).toBe(routes.devops + "projects/shop/workflow-models");
     fireEvent.click(action("joint-release"));
     await stage("WAITING_APPROVAL");

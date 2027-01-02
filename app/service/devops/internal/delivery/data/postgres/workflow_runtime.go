@@ -45,45 +45,57 @@ func (t *admissionTransaction) AppendNodeEvent(ctx context.Context, id string, e
 }
 
 func (t *admissionTransaction) LoadWorkflow(ctx context.Context, project devops.ResourceID, id string) (domain.WorkflowInstance, bool, error) {
-	var i domain.WorkflowInstance
-	var raw, definition []byte
-	err := t.tx.QueryRow(ctx, `SELECT i.document,d.document FROM delivery.workflow_instances i
- JOIN delivery.workflow_definitions d ON d.tenant_id=i.tenant_id AND d.project_id=i.project_id
+	items, err := t.LoadWorkflows(ctx, project, []string{id})
+	i, ok := items[id]
+	return i, ok, err
+}
+
+// Restore the exact revision and ordered journal for each visible instance in
+// one read. Single-task details use the same integrity checks as the directory.
+func (t *admissionTransaction) LoadWorkflows(ctx context.Context, project devops.ResourceID, ids []string) (map[string]domain.WorkflowInstance, error) {
+	instances := make(map[string]domain.WorkflowInstance, len(ids))
+	if len(ids) == 0 {
+		return instances, nil
+	}
+	rows, err := t.tx.Query(ctx, `SELECT i.id,i.document,d.document,
+ ARRAY(SELECT e.document FROM delivery.workflow_node_events e
+       WHERE e.tenant_id=i.tenant_id AND e.instance_id=i.id ORDER BY e.sequence)
+ FROM delivery.workflow_instances i JOIN delivery.workflow_definitions d
+ ON d.tenant_id=i.tenant_id AND d.project_id=i.project_id
  AND d.workflow_id=i.workflow_id AND d.revision=i.revision
- WHERE i.tenant_id=$1 AND i.project_id=$2 AND i.id=$3`, t.tenantID, project, id).Scan(&raw, &definition)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return i, false, nil
-	}
+ WHERE i.tenant_id=$1 AND i.project_id=$2 AND i.id=ANY($3::text[])`, t.tenantID, project, ids)
 	if err != nil {
-		return i, false, err
-	}
-	var start domain.WorkflowStart
-	var d domain.WorkflowDefinition
-	if decodeDocument("WorkflowStart", raw, &start) != nil || start.ID != id || start.Trigger.Scope.TenantID != t.tenantID || start.Trigger.Project != project || decodeDocument("WorkflowDefinition", definition, &d) != nil {
-		return i, false, domain.ErrInvalidFlow
-	}
-	rows, err := t.tx.Query(ctx, `SELECT document FROM delivery.workflow_node_events
- WHERE tenant_id=$1 AND instance_id=$2 ORDER BY sequence`, t.tenantID, id)
-	if err != nil {
-		return i, false, err
+		return nil, err
 	}
 	defer rows.Close()
-	var events []domain.WorkflowEvent
 	for rows.Next() {
-		if err := rows.Scan(&raw); err != nil {
-			return i, false, err
+		var id string
+		var raw, definition []byte
+		var journal [][]byte
+		if err := rows.Scan(&id, &raw, &definition, &journal); err != nil {
+			return nil, err
 		}
-		var e domain.WorkflowEvent
-		if decodeDocument("WorkflowEvent", raw, &e) != nil || e.Sequence != len(events)+1 {
-			return i, false, domain.ErrFlowConflict
+		var start domain.WorkflowStart
+		var d domain.WorkflowDefinition
+		if decodeDocument("WorkflowStart", raw, &start) != nil || start.ID != id || start.Trigger.Scope.TenantID != t.tenantID || start.Trigger.Project != project || decodeDocument("WorkflowDefinition", definition, &d) != nil {
+			return nil, domain.ErrInvalidFlow
 		}
-		events = append(events, e)
+		events := make([]domain.WorkflowEvent, len(journal))
+		for k, doc := range journal {
+			if decodeDocument("WorkflowEvent", doc, &events[k]) != nil || events[k].Sequence != k+1 {
+				return nil, domain.ErrFlowConflict
+			}
+		}
+		i, err := domain.RestoreWorkflow(d, start, events)
+		if err != nil {
+			return nil, err
+		}
+		instances[id] = i
 	}
 	if err := rows.Err(); err != nil {
-		return i, false, err
+		return nil, err
 	}
-	i, err = domain.RestoreWorkflow(d, start, events)
-	return i, err == nil, err
+	return instances, nil
 }
 
 // Pipeline completion itself is the durable inbox. The acknowledgment is an

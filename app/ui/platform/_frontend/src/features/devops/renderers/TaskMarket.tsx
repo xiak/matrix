@@ -16,14 +16,15 @@ import VerificationGraph from "./VerificationGraph";
 import { TeamTasks } from "./TeamTasks";
 import type { TeamTask } from "../repositories/teamTasks";
 import { TaskDetail } from "./TaskDetail";
+import type { InvocationTarget } from "../domain/workflowModel";
 import { NodeMarket } from "./WorkflowNodes";
 import styles from "./TaskMarket.module.css";
 
 type Props = {
-  nodesOnly?: boolean;
+  nodesOnly?: boolean; canModel?: boolean;
   pipelines: ResourceChoice[]; salesClosed: boolean; subjectId?: string;
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice;
-  backLabel: string; onBack(): void; onExpired(): void; onModel?(): void;
+  backLabel: string; onBack(): void; onExpired(): void; onModel?(target?: InvocationTarget): void;
 };
 const icons = {
   CHECKOUT: FileCode2, GO_TEST: FlaskConical, GO_VET: ScanSearch, SOURCE_FILE_SIZE: FileSearch,
@@ -31,7 +32,7 @@ const icons = {
 };
 const inputs = ["CHANGE", "SOURCE_SNAPSHOT", "RELEASE_PLAN"] as const;
 
-export default function TaskMarket({ nodesOnly, routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed, subjectId, onModel }: Props) {
+export default function TaskMarket({ nodesOnly, canModel, routes, tenant, project, credential, backLabel, onBack, onExpired, pipelines, salesClosed, subjectId, onModel }: Props) {
   const t = useTranslations("TaskMarket");
   const models = useTranslations("WorkflowModels");
   const [nodes, browseNodes] = useState(!!nodesOnly);
@@ -60,7 +61,7 @@ export default function TaskMarket({ nodesOnly, routes, tenant, project, credent
   const visible = result?.data?.filter(task => (filter === "ALL" || task.input === filter)
     && matches(task.id, t(`names.${task.id}`))) ?? [];
   const hasScript = result?.data?.some(task => task.execution === "REVIEWED_SCRIPT");
-  if (nodes && onModel) return <NodeMarket backLabel={nodesOnly ? backLabel : undefined} {...{ routes, tenant, project, credential, onExpired, onModel }}
+  if (nodes && onModel) return <NodeMarket subjectId={subjectId} salesClosed={salesClosed} canModel={!!canModel && !salesClosed} backLabel={nodesOnly ? backLabel : undefined} {...{ routes, tenant, project, credential, onExpired, onModel }}
     onBack={() => { if (nodesOnly) return onBack(); browseNodes(false); requestAnimationFrame(() => marketButton.current?.focus()); }} />;
   if (view === "team") return <TeamTasks {...{ routes, tenant, credential, project, subjectId, salesClosed, onExpired }}
     onBack={() => show("teamBack")}

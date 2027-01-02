@@ -212,9 +212,39 @@ func (client *AdminClient) control(
 	request devopsbuildv1.Request,
 	action devopsbuildv1.ControlAction,
 ) (devopsbuildv1.Observation, error) {
+	current, gatewayTime, err := client.sendControl(ctx, request, action)
+	if err != nil || action != devopsbuildv1.ControlCancel ||
+		request.Node != (devopsbuildv1.Node{}) || request.RunnerSet != "" ||
+		current.State != devopsbuildv1.ExecutionCancellationRequested ||
+		gatewayTime.Before(request.DeadlineAt) || time.Now().Before(request.DeadlineAt) {
+		return current, err
+	}
+	// Only issue the deciding read after both clocks have passed the cutoff.
+	// Date alone is never evidence. The mTLS gateway serializes this exact
+	// command against completion and rejects new receipts at the deadline.
+	// A previously committed receipt, even if observed late, wins.
+	confirmed, checkedAt, err := client.sendControl(ctx, request, action)
+	if err != nil {
+		return devopsbuildv1.Observation{}, port.ErrBuildOutcomeUnknown
+	}
+	if confirmed.State == devopsbuildv1.ExecutionTerminal {
+		return confirmed, nil
+	}
+	if confirmed.State != devopsbuildv1.ExecutionCancellationRequested ||
+		checkedAt.Before(request.DeadlineAt) || ctx.Err() != nil {
+		return devopsbuildv1.Observation{}, port.ErrBuildOutcomeUnknown
+	}
+	return devopsbuildv1.Observation{}, port.ErrBuildDeadlineFenced
+}
+
+func (client *AdminClient) sendControl(
+	ctx context.Context,
+	request devopsbuildv1.Request,
+	action devopsbuildv1.ControlAction,
+) (devopsbuildv1.Observation, time.Time, error) {
 	content, err := devopsbuildv1.EncodeControl(action, request)
 	if err != nil {
-		return devopsbuildv1.Observation{}, port.ErrBuildConflict
+		return devopsbuildv1.Observation{}, time.Time{}, port.ErrBuildConflict
 	}
 	executionID, _ := devopsbuildv1.ExecutionID(request)
 	operation := strings.ToLower(string(action))
@@ -223,7 +253,7 @@ func (client *AdminClient) control(
 		ctx, http.MethodPost, target, bytes.NewReader(content),
 	)
 	if err != nil {
-		return devopsbuildv1.Observation{}, port.ErrBuildConflict
+		return devopsbuildv1.Observation{}, time.Time{}, port.ErrBuildConflict
 	}
 	httpRequest.ContentLength = int64(len(content))
 	setRequestHeaders(
@@ -233,11 +263,16 @@ func (client *AdminClient) control(
 	response, err := client.httpClient.Do(httpRequest)
 	if err != nil {
 		if ctx.Err() != nil {
-			return devopsbuildv1.Observation{}, ctx.Err()
+			return devopsbuildv1.Observation{}, time.Time{}, ctx.Err()
 		}
-		return devopsbuildv1.Observation{}, port.ErrBuildOutcomeUnknown
+		return devopsbuildv1.Observation{}, time.Time{}, port.ErrBuildOutcomeUnknown
 	}
-	return decodeAdminResponse(request, response, true)
+	observed, err := decodeAdminResponse(request, response, true)
+	var gatewayTime time.Time
+	if dates := response.Header.Values("Date"); len(dates) == 1 {
+		gatewayTime, _ = http.ParseTime(dates[0])
+	}
+	return observed, gatewayTime, err
 }
 
 func (client *AdminClient) await(

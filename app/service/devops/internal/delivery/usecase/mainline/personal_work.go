@@ -14,8 +14,8 @@ import (
 // WorkCandidate is an internal index hint. No permission or delivery state
 // is inferred from it. Every displayed item is read again through its owner.
 type WorkCandidate struct {
-	Project                       devops.ResourceID
-	Waiting, Participant, Replays bool
+	Project                              devops.ResourceID
+	Waiting, Participant, Replays, Tasks bool
 }
 
 type PersonalWorkPage struct {
@@ -27,10 +27,11 @@ type PersonalWorkPage struct {
 }
 
 type ProjectWork struct {
-	Project devops.ResourceID `json:"projectId"`
-	Review  *PendingReview    `json:"review,omitempty"`
-	Release *ReleaseProgress  `json:"release,omitempty"`
-	Replays []PersonalReplay  `json:"replays"`
+	Tasks   []domain.PersonalTask `json:"tasks,omitempty"`
+	Project devops.ResourceID     `json:"projectId"`
+	Review  *PendingReview        `json:"review,omitempty"`
+	Release *ReleaseProgress      `json:"release,omitempty"`
+	Replays []PersonalReplay      `json:"replays"`
 }
 
 type PendingReview struct {
@@ -47,6 +48,8 @@ type ReleaseProgress struct {
 }
 
 type PersonalReplay struct {
+	StartedAt time.Time               `json:"startedAt"`
+	LatestRun devops.ResourceID       `json:"latestRunId,omitempty"`
 	Pipeline  devops.ResourceID       `json:"pipelineId"`
 	Run       devops.ResourceID       `json:"runId"`
 	Number    uint64                  `json:"changeNumber"`
@@ -54,7 +57,9 @@ type PersonalReplay struct {
 	UpdatedAt time.Time               `json:"updatedAt"`
 }
 
-func (l Ledger) PersonalWork(ctx context.Context, a port.Authorization, after devops.ResourceID, authorize ProjectAuthorization, pipelines func() (port.Authorization, error)) (PersonalWorkPage, error) {
+type TaskInbox func(port.Authorization, ProjectAuthorization) ([]domain.PersonalTask, error)
+
+func (l Ledger) PersonalWork(ctx context.Context, a port.Authorization, after devops.ResourceID, authorize ProjectAuthorization, pipelines func() (port.Authorization, error), tasks TaskInbox) (PersonalWorkPage, error) {
 	var zero PersonalWorkPage
 	if !a.List || a.Subject.Kind != devops.SubjectUser || a.Action != iam.ActionDevOpsProjectRead ||
 		a.Resource != (iam.ResourceReference{Kind: iam.ResourceDevOpsProject, ID: "collection"}) || port.ValidateAuthorization(a) != nil ||
@@ -78,6 +83,15 @@ func (l Ledger) PersonalWork(ctx context.Context, a port.Authorization, after de
 			return port.Authorization{}, port.ErrAuthorizationUnavailable
 		}
 		return decision, nil
+	}
+	track := func(out *[]grant) ProjectAuthorization {
+		return func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
+			d, err := verify(action, kind, id)
+			if err == nil {
+				*out = append(*out, grant{action, kind, id})
+			}
+			return d, err
+		}
 	}
 	var directory port.Authorization
 	var checked, usedDirectory bool
@@ -114,14 +128,7 @@ scan:
 			// sibling or an unreturned project must not invalidate this page.
 			var releaseGrants []grant
 			if row.Waiting || row.Participant {
-				check := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
-					d, err := verify(action, kind, id)
-					if err == nil {
-						releaseGrants = append(releaseGrants, grant{action, kind, id})
-					}
-					return d, err
-				}
-				if err := l.personalRelease(ctx, viewer, row, &item, check); err != nil && !errors.Is(err, port.ErrPermissionDenied) && !errors.Is(err, domain.ErrPublicationDenied) {
+				if err := l.personalRelease(ctx, viewer, row, &item, track(&releaseGrants)); err != nil && !errors.Is(err, port.ErrPermissionDenied) && !errors.Is(err, domain.ErrPublicationDenied) {
 					return zero, err
 				}
 			}
@@ -144,7 +151,14 @@ scan:
 					}
 				}
 			}
-			if len(item.Replays) == 0 && item.Release == nil && item.Review == nil {
+			var taskGrants []grant
+			if row.Tasks && tasks != nil {
+				item.Tasks, err = tasks(viewer, track(&taskGrants))
+				if err != nil {
+					return zero, err
+				}
+			}
+			if len(item.Tasks) == 0 && len(item.Replays) == 0 && item.Release == nil && item.Review == nil {
 				continue
 			}
 			if len(page.Items) == size {
@@ -154,6 +168,11 @@ scan:
 			grants[grant{iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, row.Project}] = struct{}{}
 			if item.Review != nil || item.Release != nil {
 				for _, g := range releaseGrants {
+					grants[g] = struct{}{}
+				}
+			}
+			if len(item.Tasks) > 0 {
+				for _, g := range taskGrants {
 					grants[g] = struct{}{}
 				}
 			}
@@ -217,6 +236,14 @@ func (l Ledger) personalRelease(ctx context.Context, a port.Authorization, index
 
 func (l Ledger) personalReplays(ctx context.Context, a port.Authorization, item *ProjectWork, authorize ProjectAuthorization) error {
 	const batch = 24
+	// Each call is scoped to one project and one requesting user. A later
+	// retry of another source or different inputs cannot resolve this one.
+	type replayInput struct {
+		source, pipeline, binding devops.ResourceID
+		number                    uint64
+		head, revision, digest    string
+	}
+	latest := make(map[replayInput]devops.ResourceID)
 	var after ProjectChange
 	for {
 		var rows []ProjectChange
@@ -250,7 +277,15 @@ func (l Ledger) personalReplays(ctx context.Context, a port.Authorization, item 
 			if !canReadChange(item.Project, row.PipelineID, row.RunID, a, read, run) {
 				return port.ErrAuthorizationUnavailable
 			}
-			item.Replays = append(item.Replays, PersonalReplay{row.PipelineID, row.RunID, row.Number, row.CheckState, row.UpdatedAt})
+			// Rows are newest first. Only visible runs may supersede an alert.
+			key := replayInput{row.ReplayOf, row.PipelineID, row.BindingID, row.Number, row.Head, row.Revision, row.InputDigest}
+			item.Replays = append(item.Replays, PersonalReplay{
+				Pipeline: row.PipelineID, Run: row.RunID, Number: row.Number, State: row.CheckState,
+				StartedAt: row.StartedAt, UpdatedAt: row.UpdatedAt, LatestRun: latest[key],
+			})
+			if latest[key] == "" {
+				latest[key] = row.RunID
+			}
 			if len(item.Replays) == 20 {
 				return nil
 			}

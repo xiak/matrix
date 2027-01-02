@@ -20,6 +20,7 @@
   transition: color var(--xiak-motion-fast) var(--xiak-ease-standard);
 }
 .trigger bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trigger[data-wrap] bdi { white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
 .trigger[data-icon] {
   justify-content: center;
   color: var(--xiak-color-text-muted);

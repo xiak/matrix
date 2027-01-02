@@ -667,6 +667,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS pipeline_runs_event_revision_original_uq
     )
     WHERE replay_of_run_id IS NULL;
 
+CREATE INDEX IF NOT EXISTS pipeline_runs_direct_replays_idx
+    ON delivery.pipeline_runs (tenant_id, project_id, replay_of_run_id, created_at DESC, id DESC)
+    WHERE replay_of_run_id IS NOT NULL;
+
 DO $matrix_pipeline_run_replay_identity$
 BEGIN
     IF NOT EXISTS (

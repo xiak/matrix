@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
 import { GitBranch } from "lucide-react";
-import { Alert, Badge, Button, Checkbox, ChoiceGroup, CreateButton, FormField, Input, Radio, Wizard } from "@ui/xiak";
+import { Alert, Badge, Button, Checkbox, ChoiceGroup, FormField, Input, Radio, Wizard } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import { pipelineID } from "../repositories/delivery";
 import { namePattern, type RepositoryBindingSpec, type ResourceChoice } from "../repositories/provisioning";
@@ -311,8 +311,8 @@ export function RepositoryBrowser({ client, project, matrixLogin, onExpired, onD
   return <Wizard.Page fullWidthSteps scrollKey="add-repository" title={t("browse")} back={{ label: t("returnList"), onClick: close }}
     busy={busy} actions={footer} onSubmit={advance} progress={progress} hint={hint}>
     <div ref={region} className={styles.picker} tabIndex={-1} data-repository-picker={project.id}>
-      {!query ? <FormField.Section title={projectTitle} actions={<CreateButton variant="secondary" label={t("gitLabTitle")}
-        data-action="connect-gitlab" onClick={() => setGitLab("connect")} />}>
+      {!query ? <FormField.Section title={projectTitle} actions={<Button variant="secondary" size="small"
+        data-action="connect-gitlab" onClick={() => setGitLab("connect")}>{t("setupAccess")}</Button>}>
         {mode === "manual" ? <FormField width="medium" label={t("connectionId")} error={source && !ready && t("connectionIdError")}>
           <Input ref={manualId} name="source-connection-id" required autoComplete="off" value={source} maxLength={128}
             onChange={e => setSource(e.currentTarget.value)} />
@@ -424,7 +424,7 @@ function Identity({ spec }: { spec: RepositoryBindingSpec }) {
   </span>;
 }
 
-function GitLabConnection({ client, progress, onExpired, onDenied, onBack }: Pick<Props, "client" | "onExpired" | "onDenied"> & {
+export function GitLabConnection({ client, progress, onExpired, onDenied, onBack }: Pick<Props, "client" | "onExpired" | "onDenied"> & {
   progress: ComponentProps<typeof Wizard.Page>["progress"];
   onBack(connection?: string): void;
 }) {
@@ -440,14 +440,29 @@ function GitLabConnection({ client, progress, onExpired, onDenied, onBack }: Pic
     return () => { active.current?.abort(); active.current = undefined; };
   }, []);
   const { connectionId, endpointOrigin, fetchCredentialRef } = draft;
-  const valid = validName.test(connectionId) && validGitLabOrigin(endpointOrigin) && validGitLabRef(fetchCredentialRef) &&
+  const [proposal, check] = useState<{ id: string }>();
+  const inspect = useMemo(() => proposal && proposal.id === connectionId
+    ? (signal: AbortSignal) => client.creationAccess(proposal.id, signal) : undefined, [client, proposal, connectionId]);
+  const access = useProjectRead(inspect, onExpired);
+  const verifying = !!inspect && !access;
+  const permitted = access?.data === connectionId;
+  const origin = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => { if (permitted) origin.current?.focus(); }, [permitted]);
+  const valid = permitted && validName.test(connectionId) && validGitLabOrigin(endpointOrigin) && validGitLabRef(fetchCredentialRef) &&
     (draft.gitLabAccess !== "PERSONAL" || !!draft.gitLabOAuthRef && draft.gitLabOAuthRef !== fetchCredentialRef && validGitLabRef(draft.gitLabOAuthRef));
   function update(field: keyof GitLabSource, value: string) {
     intent.current = undefined;
     setError(undefined);
-    setDraft({ ...draft, [field]: value });
+    if (field === "connectionId") {
+      check(undefined);
+      setDraft({ connectionId: value, endpointOrigin: "", fetchCredentialRef: "" });
+    } else setDraft({ ...draft, [field]: value });
   }
   async function connect() {
+    if (!permitted) {
+      if (!verifying && validName.test(connectionId)) check({ id: connectionId });
+      return;
+    }
     if (!valid || active.current) return;
     const request = new AbortController();
     active.current = request;
@@ -470,11 +485,13 @@ function GitLabConnection({ client, progress, onExpired, onDenied, onBack }: Pic
     }
   }
   const back = () => onBack();
-  return <Wizard.Page fullWidthSteps scrollKey="connect-gitlab" title={t("gitLabTitle")} back={{ label: t("returnSource"), onClick: back }}
-    progress={progress} busy={busy} onSubmit={connect} hint={t("gitLabNotice")}
+  return <Wizard.Page fullWidthSteps scrollKey="connect-gitlab" title={t(permitted ? "gitLabTitle" : "setupAccess")} back={{ label: t("returnSource"), onClick: back }}
+    progress={progress} busy={busy} onSubmit={connect} hint={t(permitted ? "gitLabNotice" : "setupHint")}
     actions={<>
       <Button type="button" variant="secondary" onClick={back} disabled={busy}>{t("cancel")}</Button>
-      <Button type="submit" data-action="create-gitlab" disabled={busy || !valid} loading={busy}>{t("gitLabCreate")}</Button>
+      {permitted ? <Button type="submit" data-action="create-gitlab" disabled={busy || !valid} loading={busy}>{t("gitLabCreate")}</Button> :
+        <Button type="submit" data-action="check-connection-access" disabled={verifying || !validName.test(connectionId)}
+          loading={verifying}>{t("checkAccess")}</Button>}
     </>}>
     <div className={styles.picker} data-gitlab-connection="">
       <FormField.Group columns={2}>
@@ -482,12 +499,14 @@ function GitLabConnection({ client, progress, onExpired, onDenied, onBack }: Pic
           <Input ref={initial} name="gitlab-id" required placeholder="gitlab-team" autoComplete="off" value={connectionId} maxLength={63}
             onChange={e => update("connectionId", e.currentTarget.value)} />
         </FormField>
-        <FormField label={t("gitLabOrigin")} error={endpointOrigin && !validGitLabOrigin(endpointOrigin) ? t("gitLabOriginHint") : undefined}>
-          <Input name="gitlab-origin" required type="url" autoComplete="off" placeholder="https://gitlab.example.com" value={endpointOrigin} maxLength={512}
+        {permitted && <FormField label={t("gitLabOrigin")} error={endpointOrigin && !validGitLabOrigin(endpointOrigin) ? t("gitLabOriginHint") : undefined}>
+          <Input ref={origin} name="gitlab-origin" required type="url" autoComplete="off" placeholder="https://gitlab.example.com" value={endpointOrigin} maxLength={512}
             onChange={e => update("endpointOrigin", e.currentTarget.value.replace(/^(https:\/\/[^/]+)\/$/, "$1"))} />
-        </FormField>
+        </FormField>}
       </FormField.Group>
-      <FormField.Section title={t("credentialsAndAccess")} divided>
+      {access?.error && <Alert status="warning"><span role="alert">{t(access.error === "denied" || access.error === "missing"
+        ? "setupDenied" : "setupUnavailable")}</span></Alert>}
+      {permitted && <FormField.Section title={t("credentialsAndAccess")} divided>
         <FormField.Group columns={2}>
           <FormField label={t("gitLabRef")} hint={t("gitLabRefHint")} replaceHintOnError error={fetchCredentialRef && !validGitLabRef(fetchCredentialRef) ? t("gitLabRefError") : undefined}>
             <Input name="gitlab-ref" required autoComplete="off" placeholder="gitlab-project-api" value={fetchCredentialRef} maxLength={128}
@@ -499,7 +518,7 @@ function GitLabConnection({ client, progress, onExpired, onDenied, onBack }: Pic
               setDraft({ connectionId, endpointOrigin, fetchCredentialRef, ...(value !== "TEAM" ? { gitLabAccess: value } : {}) });
             }} onApp={value => update("gitLabOAuthRef", value)} />
         </FormField.Group>
-      </FormField.Section>
+      </FormField.Section>}
       {error && <Alert status="warning"><span role="alert">{t(error)}</span></Alert>}
     </div>
   </Wizard.Page>;

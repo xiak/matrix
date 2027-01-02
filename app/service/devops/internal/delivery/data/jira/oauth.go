@@ -68,7 +68,7 @@ func (c *Client) load(ctx context.Context, p port.JiraPrincipal) (*session, erro
 	key := p
 	key.Member = ""
 	r := c.routes[key]
-	if r == nil || p.Member != "" && devops.ValidateID("user", p.Member) != nil {
+	if r == nil || p.Member != "" && (r.personal == "" || devops.ValidateID("user", p.Member) != nil) {
 		return nil, domain.ErrJiraDenied
 	}
 	s := &session{client: c, route: r, p: p}

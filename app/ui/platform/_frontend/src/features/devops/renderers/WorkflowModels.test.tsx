@@ -1,10 +1,13 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
-import { activationIssue, connectionIssue, draftIssue, example, presets, type WorkflowGraph } from "../domain/workflowModel";
-import { installedRoutes } from "../repositories/delivery";
+import { activationIssue, connectionIssue, draftIssue, example, presets, workflowDifferences, type WorkflowGraph } from "../domain/workflowModel";
+import { deliveryClient, installedRoutes, type ProjectChange } from "../repositories/delivery";
 import { workflowModels } from "../repositories/workflowModels";
+import ProjectChanges from "./ProjectChanges";
+import { projectChanges, type ChangeLocation } from "./changeNavigation";
+import WorkflowInstances from "./WorkflowInstances";
 import WorkflowModels from "./WorkflowModels";
 import TaskMarket from "./TaskMarket";
 import { jobLayout, modelCardWidth, modelFrame, modelingBounds, modelingFit, placement, stageAt, stageWidth, type Placements } from "./jobLayout";
@@ -34,15 +37,15 @@ const project = { id: "shop", name: "Shop" };
 const scope = { scope: { tenantId: "tenant" }, projectId: project.id };
 const onExpired = vi.fn();
 const props = { tenant: "tenant", project, credential: "reader", routes: installedRoutes, salesClosed: false,
-  onExpired, pipelines: [], onBack: vi.fn(), backLabel: "Projects", onJoint: vi.fn() };
+  canModel: true, mayActivate: true, onExpired, pipelines: [], onBack: vi.fn(), backLabel: "Projects", onJoint: vi.fn(), onRefreshAccess: vi.fn() };
 const root = installedRoutes.devops + "projects/shop/";
 const number = (name: string, maximum: number) => ({ name, type: "INTEGER", required: true, minimum: 1, maximum });
 const choices = (name: string, ...options: string[]) => ({ name, type: "ENUM", required: true, options });
 function descriptor(code: string, category: string, kind: string, ...parameters: object[]) {
-  return { code, category, kind, kindVersion: 1, availability: "MODELING", parameters };
+  return { code, category, kind, kindVersion: 1, availability: ["JIRA_SYNC", "JIRA_TRANSITION", "PIPELINE", "JOIN"].includes(kind) ? "CONDITIONAL" : "MODELING", parameters };
 }
 // The wire order, including the pipeline parameters and options, is not a rendering contract.
-const catalog = { ...scope, items: [
+const catalog = { ...scope, pipelines: [], items: [
   descriptor("WF-011", "CONTROL", "JOIN"),
   descriptor("WF-010", "GATE", "APPROVAL", number("timeoutHours", 168)),
   descriptor("WF-009", "GATE", "EXECUTION_ORIGIN"),
@@ -82,11 +85,437 @@ function service(models: object[] = [], types: object | number = catalog, replie
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
+const shared = { pipelineId: "checkout-ci", name: "checkout", pipelineRevision: {
+  id: "pipeline-revision-" + "a".repeat(48), revision: 3, contentDigest: "sha256:" + "e".repeat(64)
+} };
+
+const historyRow = {
+  instanceId: "instance-" + "b".repeat(64), workflowId: id, version: 1, revision: 2, digest: first.digest,
+  name: first.name, startedAt: "2026-12-06T00:00:00Z", origin: "JIRA", state: "SUCCEEDED", eventCount: 5,
+  repositoryBindingId: "cart", repositoryBindingDigest: shared.pipelineRevision.contentDigest,
+  mergeRequest: 3801, headCommit: "a".repeat(40), trustedBaseCommit: "b".repeat(40)
+} as const;
+const jiraGraph: WorkflowGraph = {
+  stages: [{ id: "sync", name: "Import" }, { id: "ci", name: "Verify" }, { id: "finish", name: "Finish" }],
+  nodes: [
+    { id: "a", name: "Pull", stageId: "sync", kind: "JIRA_SYNC", kindVersion: 1, direction: "PULL", needs: [] },
+    { id: "b", name: "Check", stageId: "ci", kind: "PIPELINE", kindVersion: 1, mode: "INVOKE", pipelineId: shared.pipelineId,
+      pipelineRevision: shared.pipelineRevision, needs: ["a"] },
+    { id: "c", name: "Transition", stageId: "finish", kind: "JIRA_TRANSITION", kindVersion: 1, targetStatus: "Reviewed", needs: ["b"] }
+  ]
+};
+const invocation = { runId: "pipeline-run-" + "1".repeat(48), inputDigest: first.digest };
+const history = { ...scope, items: [historyRow] };
+const historyDetail = { ...history, playback: {
+  instanceId: historyRow.instanceId, graph: jiraGraph, targets: { [shared.pipelineId]: shared.pipelineRevision },
+  events: [
+    { kind: "ISSUE_SYNCED", nodeId: "a" },
+    { kind: "PIPELINE_INVOKED", nodeId: "b", ...invocation },
+    { kind: "PIPELINE_COMPLETED", nodeId: "b", ...invocation, outcome: "SUCCEEDED" },
+    { kind: "TRANSITION_CLAIMED", nodeId: "c" },
+    { kind: "ISSUE_TRANSITIONED", nodeId: "c" }
+  ].map((event, index) => ({ ...event, sequence: index + 1, recordedAt: "2026-12-06T00:00:0" + (index + 1) + "Z" }))
+} };
+const historyView = () => <LocaleProvider><WorkflowInstances {...props} onTasks={vi.fn()} /></LocaleProvider>;
+
+it("opens only the exact activation, replays Jira and CI in order and restores both return targets", async () => {
+  const activation = { ...active, subject: "REQUIREMENT", graph: jiraGraph };
+  const api = service([{ ...active, subject: activation.subject }], catalog, [activation, history, historyDetail, history]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await ready("version-instances");
+  click("version-instances");
+  await ready("open-instance");
+  expect(api.mock.calls.at(-1)?.[0]).toBe(root + "workflow-instances?workflowId=" + id + "&revision=2");
+  expect(action("instances-by-task")).toBeFalsy();
+  click("open-instance");
+  await ready("previous-event");
+  expect(api.mock.calls.at(-1)?.[0]).toBe(root + "workflow-instances?id=" + historyRow.instanceId);
+  expect(query("[data-step-node=c]").dataset.state).toBe("SUCCEEDED");
+  click("previous-event");
+  expect(query("[data-step-node=c]").dataset.state).toBe("RUNNING");
+  click("previous-event");
+  expect(query("[data-step-node=c]").dataset.state).toBe("READY");
+  expect(action("instance-pipeline")).toBeFalsy();
+  click("previous-event");
+  expect(query("[data-step-node=b]").dataset.state).toBe("RUNNING");
+  click("latest-event");
+  fireEvent.click(query("[data-step-node=b]"));
+  expect(action("instance-pipeline")).toBeTruthy();
+  expect(api.mock.calls.filter(([url]) => url.includes("/changes"))).toHaveLength(0);
+  click("back");
+  await waitFor(() => expect(document.activeElement).toBe(action("open-instance")));
+  click("back");
+  await waitFor(() => expect(document.activeElement).toBe(action("version-instances")));
+  expect(api.mock.calls.every(([,init]) => init.method === "GET")).toBe(true);
+});
+
+const startedAt = "2026-12-06T00:00:02Z", completedAt = "2026-12-06T00:00:03Z";
+const change = { ...scope, pipelineId: shared.pipelineId, repositoryBindingId: historyRow.repositoryBindingId,
+  inputDigest: invocation.inputDigest, flow: {
+    runId: invocation.runId, changeNumber: historyRow.mergeRequest, headCommit: historyRow.headCommit,
+    revisionDigest: shared.pipelineRevision.contentDigest, checkState: "SUCCEEDED" as const, history: [],
+    stages: ["CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"].map(key => ({
+      key, state: key === "CHECK" ? "SUCCEEDED" : "WAITING"
+    })), startedAt, completedAt, updatedAt: completedAt
+  }
+};
+const workflow = { ...invocation, instanceId: historyRow.instanceId, nodeId: "b", repositoryBindingDigest: historyRow.repositoryBindingDigest };
+const checkRow: ProjectChange = { ...change.flow, ...invocation, repositoryBindingId: change.repositoryBindingId, pipelineId: change.pipelineId };
+const checkDetail = { ...change, workflow };
+
+function RunPage({ view }: { view: "logs" | "pipeline-runs" | "project-changes" | "quality" }) {
+  const [location, visit] = useState<ChangeLocation>({ ...projectChanges(project.id),
+    selection: { runId: invocation.runId, pipelineId: checkRow.pipelineId, stage: "CHECK" } });
+  return <ProjectChanges {...props} view={view} directory={{ projects: [project], connections: [], pipelines: [] }}
+    location={location} visit={next => { if (next) visit(next); }} onRelated={vi.fn()} />;
+}
+
+it.each(["logs", "pipeline-runs", "project-changes", "quality"] as const)("returns from the exact Jira caller to %s without looking up the latest start", async view => {
+  const api = service([], catalog, [{ ...scope, items: [checkRow] }, checkDetail, checkDetail, historyDetail, checkDetail]);
+  render(<LocaleProvider><RunPage view={view} /></LocaleProvider>);
+  await ready("open-run-workflow");
+  expect(api.mock.calls).toHaveLength(2);
+  if (view === "pipeline-runs") {
+    const id = query("[data-pipeline-run] details");
+    expect(id.hasAttribute("open")).toBe(false);
+    fireEvent.click(query("[data-pipeline-run] summary"));
+    expect(id.hasAttribute("open")).toBe(true);
+    expect(id.textContent).toContain(invocation.runId);
+  }
+  click("open-run-workflow");
+  await ready("instance-pipeline");
+  expect(query("[data-step-node=b]").getAttribute("aria-pressed")).toBe("true");
+  expect(query("[data-step-node=c]").getAttribute("aria-pressed")).toBe("false");
+  expect(api.mock.calls.at(-1)?.[0]).toBe(root + "workflow-instances?id=" + historyRow.instanceId);
+  click("back");
+  await waitFor(() => expect(document.activeElement).toBe(action("open-run-workflow")));
+  expect(query("[data-instance-detail]")).toBeFalsy();
+  const read = root + "changes/" + invocation.runId + "?pipelineId=" + shared.pipelineId;
+  expect(api.mock.calls.map(([url]) => url)).toEqual([
+    root + "changes", read, read, root + "workflow-instances?id=" + historyRow.instanceId, read
+  ]);
+  expect(api.mock.calls.every(([, init]) => (init.method ?? "GET") === "GET")).toBe(true);
+});
+
+it("drops a previously open caller when the linked check is re-read without workflow access", async () => {
+  const api = service([], catalog, [checkDetail, historyDetail, change]);
+  render(<LocaleProvider><WorkflowInstances {...props} fromCheck={checkRow} /></LocaleProvider>);
+  await ready("instance-pipeline");
+  click("refresh-instances");
+  expect(query("[data-instance-detail]")).toBeFalsy();
+  await screen.findByRole("alert");
+  expect(query("[data-step-node]")).toBeFalsy();
+  expect(api.mock.calls).toHaveLength(3);
+});
+
+it("ignores malformed and contradictory pointers while retaining the authorized check", async () => {
+  const wrong = [
+    null, { ...workflow, nodeId: "wrong/path" }, { ...workflow, instanceId: historyRow.instanceId + "?" },
+    { ...workflow, inputDigest: historyRow.repositoryBindingDigest }, { ...workflow, runId: "pipeline-run-" + "a".repeat(48) },
+    { ...workflow, repositoryBindingDigest: "" }, { ...workflow, ticket: "unrelated" }
+  ];
+  const task = { id: "task-" + "a".repeat(32), nodeId: "other", title: "Another node", instanceId: workflow.instanceId };
+  const api = service([], catalog, [...wrong.map(workflow => ({ ...change, workflow })), { ...checkDetail, task }]);
+  const client = deliveryClient(props.tenant, props.credential, props.routes);
+  for (let n = 0; n <= wrong.length; n++) {
+    const evidence = await client.change(project.id, checkRow, new AbortController().signal);
+    expect(evidence.workflow).toBeUndefined();
+    expect(evidence.flow.runId).toBe(invocation.runId);
+  }
+  expect(api.mock.calls).toHaveLength(wrong.length + 1);
+});
+
+it("verifies the exact node, run, revision and source even when two checks share a merge request", async () => {
+  const other = "pipeline-run-" + "a".repeat(48);
+  const drift = [
+    { items: [{ ...historyRow, mergeRequest: 3802 }] },
+    { items: [{ ...historyRow, repositoryBindingId: "other" }] },
+    { items: [{ ...historyRow, repositoryBindingDigest: first.digest }] },
+    { items: [{ ...historyRow, headCommit: "c".repeat(40) }] },
+    { items: [{ ...historyRow, instanceId: "instance-" + "a".repeat(64) }] },
+    ...[{ runId: other }, { inputDigest: historyRow.repositoryBindingDigest }].map(diff => ({
+      playback: { ...historyDetail.playback, events: historyDetail.playback.events.map(e => e.nodeId === "b" ? { ...e, ...diff } : e) }
+    }))
+  ];
+  service([], catalog, [checkDetail, ...drift.map(v => ({ ...historyDetail, ...v })), historyDetail, historyDetail, historyDetail, 403]);
+  const { signal } = new AbortController();
+  const api = workflowModels(props.tenant, project.id, props.credential, props.routes);
+  const source = await deliveryClient(props.tenant, props.credential, props.routes).change(project.id, checkRow, signal);
+  for (let i = 0; i < drift.length; i++) await expect(api.callingInstance(signal, source)).rejects.toMatchObject({ status: 409 });
+  await expect(api.callingInstance(signal, { ...source, workflow: { ...workflow, nodeId: "a" } })).rejects.toMatchObject({ status: 409 });
+  await expect(api.callingInstance(signal, { ...source, flow: { ...source.flow, revisionDigest: first.digest } })).rejects.toMatchObject({ status: 409 });
+  await expect(api.callingInstance(signal, { ...source, flow: { ...source.flow, checkState: "FAILED" } })).rejects.toMatchObject({ status: 409 });
+  await expect(api.callingInstance(signal, source)).rejects.toMatchObject({ status: 403 });
+});
+
+it("retrieves a run archive on demand only after matching the instance, pipeline revision and MR", async () => {
+  const timing = { ...scope, ...invocation, pipelineId: shared.pipelineId, startedAt, completedAt,
+    elapsedUs: 1_000_000, tasks: [], coverage: "MISSING", checkState: "SUCCEEDED" };
+  const api = service([], catalog, [history, historyDetail, change, timing, 403,
+    { ...change, flow: { ...change.flow, revisionDigest: first.digest } }]);
+  render(historyView());
+  await ready("open-instance");
+  click("open-instance");
+  await ready("previous-event");
+  fireEvent.click(query("[data-step-node=b]"));
+  click("instance-pipeline");
+  await ready("read-log");
+  expect(api.mock.calls).toHaveLength(4);
+  click("read-log");
+  await screen.findByText("当前身份无权读取所请求的记录。");
+  expect(api.mock.calls[4]![0]).toBe(installedRoutes.devops + "runs/" + invocation.runId + "/logs?afterSequence=0");
+  click("previous-event");
+  expect(action("read-log")).toBeFalsy();
+  click("latest-event");
+  fireEvent.click(query("[data-step-node=b]"));
+  click("instance-pipeline");
+  await waitFor(() => expect(query("[data-change-timing=changed]")).toBeTruthy());
+  expect(action("read-log")).toBeFalsy();
+  expect(api.mock.calls).toHaveLength(6);
+});
+
+it("removes instance evidence immediately on recheck and never reuses denied results", async () => {
+  const api = service([], catalog, [history, historyDetail, 403, { ...scope, items: [] }]);
+  render(historyView());
+  await ready("open-instance");
+  expect(action("instances-by-task")).toBeTruthy();
+  click("open-instance");
+  await ready("previous-event");
+  click("refresh-instances");
+  expect(query("[data-instance-detail]")).toBeFalsy();
+  await screen.findByRole("alert");
+  expect(screen.queryByText("Reviewed", { exact: false })).toBeNull();
+  click("back");
+  await waitFor(() => expect(api.mock.calls).toHaveLength(4));
+  await waitFor(() => expect(action("refresh-instances").disabled).toBe(false));
+  expect(action("open-instance")).toBeFalsy();
+});
+
+it("rejects mixed versions, foreign site pins and invalid or over-disclosing Jira receipts", async () => {
+  const client = workflowModels("tenant", project.id, "reader", installedRoutes);
+  const signal = new AbortController().signal;
+  const { events, graph, targets } = historyDetail.playback;
+  const replies: object[] = [
+    { projectId: "other" },
+    { items: [{ ...historyRow, repositoryBindingDigest: first.digest }] },
+    { items: [{ ...historyRow, version: 2, revision: 3 }] },
+    { gitLab: { repositoryBindingId: "foreign" } },
+    ...[
+      { instanceId: "instance-" + "d".repeat(64) },
+      { graph: { ...graph, nodes: [{ ...graph.nodes[0], direction: "PUSH" }, ...graph.nodes.slice(1)] } },
+      { targets: { ...targets, [shared.pipelineId]: { ...shared.pipelineRevision, revision: 7 } } },
+      { events: [{ ...events[0], snapshot: { title: "private" } }, ...events.slice(1)] },
+      { events: [{ ...events[0], recordedAt: first.recordedAt }, ...events.slice(1)] },
+      { events: [events[0], events[1], { ...events[2], runId: "pipeline-run-" + "2".repeat(48) }, ...events.slice(3)] },
+      { events: [...events.slice(0, 3), { ...events[3], kind: "ISSUE_TRANSITIONED" }, events[4]] },
+      { events: [...events.slice(0, 4), { ...events[4], kind: "TRANSITION_UNCONFIRMED" }] }
+    ].map(changes => ({ playback: { ...historyDetail.playback, ...changes } }))
+  ];
+  service([], catalog, replies.map(changes => ({ ...historyDetail, ...changes })));
+  for (let i = 0; i < replies.length; i++) {
+    await expect(client.instance(signal, historyRow)).rejects.toMatchObject({ status: 409 });
+  }
+});
+
+it("supports a standalone Jira instance and keeps an unconfirmed transition blocked without a repository or run", async () => {
+  const row = { name: first.name, workflowId: id, instanceId: historyRow.instanceId, startedAt: historyRow.startedAt, version: 1,
+    revision: 2, digest: first.digest, origin: "JIRA", state: "FAILED", eventCount: 3 };
+  const events = historyDetail.playback.events;
+  const ticket = { ...scope, items: [row] };
+  service([], catalog, [ticket, { ...ticket, playback: {
+    instanceId: row.instanceId, graph: { stages: [jiraGraph.stages[0], jiraGraph.stages[2]], nodes: [
+      jiraGraph.nodes[0], { ...jiraGraph.nodes[2], needs: ["a"] }
+    ] }, targets: {}, events: [events[0], { ...events[3], sequence: 2 }, { ...events[4], kind: "TRANSITION_UNCONFIRMED", sequence: 3 }]
+  } }]);
+  render(historyView());
+  await ready("open-instance");
+  click("open-instance");
+  await waitFor(() => expect(query("[data-step-state=BLOCKED]")).toBeTruthy());
+  expect(query("[data-gitlab-link]")).toBeFalsy();
+  expect(action("instance-pipeline")).toBeFalsy();
+  fireEvent.click(query('[data-workflow-step="2"]'));
+  expect(query("[data-step-state=RUNNING]")).toBeTruthy();
+});
+
+it("keeps shared invocations readable without offering readers a draft or a write", async () => {
+  const api = service([], { ...catalog, pipelines: [shared] }, [{ ...scope, target: shared, items: [] }]);
+  const market = render(<LocaleProvider><TaskMarket {...props} canModel={false} onModel={vi.fn()} nodesOnly /></LocaleProvider>);
+  await waitFor(() => expect(query("[data-shared-pipeline=checkout-ci]")).toBeTruthy());
+  fireEvent.click(query("[data-shared-pipeline=checkout-ci]"));
+  await waitFor(() => expect(api).toHaveBeenCalledTimes(2));
+  expect(query("[data-shared-detail]")).toBeTruthy();
+  expect(action("create-with-pipeline")).toBeNull();
+  market.unmount();
+  render(<LocaleProvider><WorkflowModels {...props} canModel={false} mayActivate={false} starter={shared} /></LocaleProvider>);
+  await ready("joint-release");
+  expect(action("new-model")).toBeNull();
+  expect(action("save-model")).toBeNull();
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("uses the exact project revision from a market detail, without starting a run or silently following updates", async () => {
+  const api = service([], { ...catalog, pipelines: [shared] }, [{ ...scope, target: shared, items: [] }]);
+  const onModel = vi.fn();
+  const market = render(<LocaleProvider><TaskMarket {...props} onModel={onModel} nodesOnly /></LocaleProvider>);
+  await waitFor(() => expect(query("[data-shared-pipeline=checkout-ci]")).toBeTruthy());
+  fireEvent.click(query("[data-shared-pipeline=checkout-ci]"));
+  expect(query("[data-shared-detail=checkout-ci]").textContent).toContain("v3");
+  await waitFor(() => expect(action("create-with-pipeline").disabled).toBe(false));
+  click("create-with-pipeline");
+  expect(onModel).toHaveBeenCalledWith(shared);
+  market.unmount();
+  render(<LocaleProvider><WorkflowModels {...props} starter={shared} /></LocaleProvider>);
+  await ready();
+  await waitFor(() => expect(action("save-model").disabled).toBe(false));
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+  click("save-model");
+  await waitFor(() => expect(api.mock.calls.some(([, init]) => init.method === "POST")).toBe(true));
+  const body = JSON.parse(String(api.mock.calls.find(([, init]) => init.method === "POST")![1].body));
+  expect(body.graph.nodes[0]).toMatchObject({ ...shared, mode: "INVOKE", kind: "PIPELINE" });
+});
+
+const marketCall = {
+  instanceId: historyRow.instanceId, workflowId: id, workflowVersion: 1, nodeId: "b", runId: invocation.runId,
+  state: "SUCCEEDED", mergeRequest: historyRow.mergeRequest, headCommit: historyRow.headCommit, startedAt: historyRow.startedAt,
+  playback: { workflowName: historyRow.name, nodeName: "Check", inputDigest: invocation.inputDigest,
+    repositoryBindingId: historyRow.repositoryBindingId, repositoryBindingDigest: historyRow.repositoryBindingDigest }
+} as const;
+const recent = { ...scope, target: shared, items: [marketCall] };
+const openMarket = async () => {
+  render(<LocaleProvider><TaskMarket {...props} canModel={false} nodesOnly onModel={vi.fn()} /></LocaleProvider>);
+  await waitFor(() => expect(query("[data-shared-pipeline=checkout-ci]")).toBeTruthy());
+  fireEvent.click(query("[data-shared-pipeline=checkout-ci]"));
+  await ready("open-invocation");
+};
+
+it("opens a shared node at its exact call, not the last Jira step, and returns to the reauthorized row", async () => {
+  const other = { ...marketCall, nodeId: "second", runId: "pipeline-run-" + "2" + "1".repeat(47) };
+  const rows = { ...recent, items: [other, marketCall] };
+  const api = service([], { ...catalog, pipelines: [shared] }, [rows, historyDetail, rows]);
+  await openMarket();
+  const buttons = () => [...document.querySelectorAll("[data-action=open-invocation]")];
+  expect(new Set(buttons().map(b => b.getAttribute("aria-label"))).size).toBe(2);
+  expect(buttons()[1]!.closest("[data-invocation]")?.textContent).toContain("Media v1");
+  expect(action("create-with-pipeline")).toBeFalsy();
+  fireEvent.click(buttons()[1]!);
+  await ready("instance-pipeline");
+  expect(query("[data-step-node=b]").getAttribute("aria-pressed")).toBe("true");
+  expect(query("[data-step-node=c]").getAttribute("aria-pressed")).toBe("false");
+  expect(query("[data-shared-detail]")).toBeFalsy();
+  click("back");
+  await ready("open-invocation");
+  await waitFor(() => expect(document.activeElement).toBe(buttons()[1]));
+  const calls = root + "workflow-node-types/pipelines/checkout-ci";
+  expect(api.mock.calls.map(([url]) => url)).toEqual([
+    root + "workflow-node-types", calls, root + "workflow-instances?id=" + historyRow.instanceId, calls
+  ]);
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("clears a shared caller on revocation and keeps the independently readable call without replay rights", async () => {
+  const summary = { ...marketCall, playback: undefined };
+  const api = service([], { ...catalog, pipelines: [shared] }, [recent, historyDetail, 403, { ...recent, items: [summary] }]);
+  await openMarket();
+  click("open-invocation");
+  await ready("instance-pipeline");
+  click("refresh-instances");
+  expect(query("[data-instance-detail]")).toBeFalsy();
+  await screen.findByRole("alert");
+  expect(action("instance-pipeline")).toBeFalsy();
+  click("back");
+  await waitFor(() => expect(query("[data-invocation]")).toBeTruthy());
+  expect(query("[data-invocation]").textContent).not.toContain("Media");
+  expect(action("open-invocation")).toBeFalsy();
+  expect(api.mock.calls.filter(([url]) => url.includes("/changes") || url.includes("/logs"))).toHaveLength(0);
+});
+
+it("checks the frozen call against its node, event, binding and complete pipeline pin", async () => {
+  const read = workflowModels(props.tenant, props.project.id, props.credential, props.routes);
+  const signal = new AbortController().signal;
+  const changes = [
+    { workflowId: "flow-" + "f".repeat(32) }, { workflowVersion: 2 }, { nodeId: "c" },
+    { startedAt: "2026-12-06T00:00:01Z" }, { state: "FAILED" as const }, { runId: "pipeline-run-" + "2".repeat(48) },
+    { mergeRequest: 12 }, { headCommit: "c".repeat(40) },
+    ...[{ workflowName: "Changed" }, { nodeName: "Other" }, { repositoryBindingId: "other" },
+      { repositoryBindingDigest: first.digest }, { inputDigest: shared.pipelineRevision.contentDigest }]
+      .map(patch => ({ playback: { ...marketCall.playback, ...patch } }))
+  ];
+  const graph = { ...jiraGraph, nodes: jiraGraph.nodes.map(n => n.id === "b" ? { ...n, pipelineRevision: undefined } : n) };
+  const unpinned = { ...historyDetail, playback: { ...historyDetail.playback, graph } };
+  const api = service([], catalog, [...changes.map(() => historyDetail), historyDetail, unpinned, historyDetail]);
+  const select = (call: Parameters<typeof read.sharedInstance>[1]["call"], target = shared) => read.sharedInstance(signal, { target, call });
+  for (const patch of changes) await expect(select({ ...marketCall, ...patch })).rejects.toMatchObject({ status: 409 });
+  await expect(select(marketCall, { ...shared, pipelineRevision: { ...shared.pipelineRevision, revision: 4 } })).rejects.toMatchObject({ status: 409 });
+  await expect(select(marketCall)).rejects.toMatchObject({ status: 409 });
+  expect((await select({ ...marketCall, state: "RUNNING" })).focus).toBe("b");
+  await expect(select({ ...marketCall, playback: undefined })).rejects.toMatchObject({ status: 409 });
+  expect(api.mock.calls).toHaveLength(changes.length + 3);
+});
+
+it("rejects unexpected shared metadata and duplicate instance nodes before offering playback", async () => {
+  const read = workflowModels(props.tenant, props.project.id, props.credential, props.routes);
+  const bad = [
+    [{ ...marketCall, playback: { ...marketCall.playback, issue: "unrequested" } }],
+    [{ ...marketCall, playback: { ...marketCall.playback, inputDigest: "other" } }],
+    [marketCall, { ...marketCall, runId: "pipeline-run-" + "2".repeat(48) }]
+  ];
+  service([], catalog, bad.map(items => ({ ...recent, items })));
+  for (let i = 0; i < bad.length; i++) await expect(read.invocations(shared, new AbortController().signal)).rejects.toMatchObject({ status: 409 });
+});
+
+it("binds visible invocation history to the selected revision and discards other results", async () => {
+  const row = { instanceId: "instance-" + "a".repeat(64), workflowId: id, workflowVersion: 1, nodeId: "n1",
+    runId: "pipeline-run-" + "b".repeat(48), state: "SUCCEEDED", mergeRequest: 48,
+    headCommit: "a".repeat(40), startedAt: "2027-01-02T02:06:18.40398Z" };
+  const history = { ...scope, target: shared, items: [row] };
+  const api = service([], { ...catalog, pipelines: [shared] }, [history, { ...history, target: {
+    ...shared, pipelineRevision: { ...shared.pipelineRevision, revision: 4 }
+  } }]);
+  const read = workflowModels(props.tenant, props.project.id, props.credential, props.routes);
+  const signal = new AbortController().signal;
+  expect(await read.invocations(shared, signal)).toEqual([row]);
+  await expect(read.invocations(shared, signal)).rejects.toMatchObject({ status: 409 });
+  expect(api.mock.calls.map(([url]) => url)).toEqual(Array(2).fill(root + "workflow-node-types/pipelines/checkout-ci"));
+});
+
+it("searches shared versions by ID and revision, and adds a pinned node by keyboard", async () => {
+  const api = service([], { ...catalog, pipelines: [shared] });
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=blank]"));
+  await ready();
+  fill("model-name", "Checkout");
+  click("new-node");
+  fill("node-search", "checkout-ci v3");
+  expect(query("[data-shared-node=checkout-ci]").getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(field("node-search"), { key: "Enter" });
+  await ready("unpin-pipeline");
+  click("unpin-pipeline");
+  expect(action("unpin-pipeline")).toBeNull();
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("blocks a draft when the selected revision has disappeared, and rejects a malformed or duplicate offer", async () => {
+  service();
+  render(<LocaleProvider><WorkflowModels {...props} starter={shared} /></LocaleProvider>);
+  await ready();
+  await waitFor(() => expect(action("save-model").disabled).toBe(true));
+  const api = workflowModels(props.tenant, props.project.id, props.credential, props.routes);
+  for (const pipelines of [[shared, shared], [{ ...shared, pipelineRevision: { ...shared.pipelineRevision, contentDigest: "invalid" } }]]) {
+    service([], { ...catalog, pipelines });
+    await expect(api.catalog(new AbortController().signal)).rejects.toMatchObject({ status: 409 });
+  }
+});
+
 it("starts without any pipelines, searches the official library and wires successors without dispatching", async () => {
   const api = service();
   render(view());
   await ready("new-model");
   expect(api.mock.calls.map(([url]) => url)).toEqual([root + "workflow-models"]);
+  expect(screen.getByText(/新建一个空白流程/)).toBeTruthy();
   click("new-model");
   fireEvent.click(query("[data-model-preset=blank]"));
   await ready();
@@ -491,13 +920,144 @@ it("connects across stages, rejects invalid connections and confirms removal of 
   expect(checked()).toEqual(["n1", "n3"]);
 });
 
+it("compares immutable versions, skipping an activation of the same graph, and does not allow writes by readers", async () => {
+  const digest = "sha256:" + "c".repeat(64);
+  const latest = { ...first, version: 2, revision: 3, action: "ACTIVATE", digest, active: { version: 2, digest } };
+  const old: WorkflowGraph = { stages: graph.stages.slice(0, -1), nodes: graph.nodes.slice(0, -1) };
+  const api = service([latest], 403, [{ ...latest, graph }, { ...scope, basis: "previous", selected: latest, baseline: { ...first, graph: old } }]);
+  render(<LocaleProvider><WorkflowModels {...props} canModel={false} mayActivate={false} /></LocaleProvider>);
+  await ready("open-model");
+  click("open-model");
+  await ready("compare-workflow");
+  expect(api.mock.calls.every(([path]) => !path.includes("compare="))).toBe(true);
+  click("compare-workflow");
+  const added = () => query("[data-workflow-element=node-n7]");
+  await waitFor(() => expect(added()?.dataset.difference).toBe("added"));
+  expect(added().textContent).toContain("acceptance");
+  expect(added().textContent).toContain("(n6)");
+  expect(query("[data-workflow-element=stage-s6]").dataset.difference).toBe("added");
+  const record = query("[data-workflow-comparison] details");
+  expect(record.hasAttribute("open")).toBe(false);
+  fireEvent.click(record.querySelector("summary")!);
+  expect(record.textContent).toContain(first.actorId);
+  expect(record.textContent).toContain(first.digest);
+  expect(document.querySelectorAll("[data-difference]")).toHaveLength(2);
+  expect(api.mock.calls.at(-1)?.[0]).toBe(root + "workflow-models?id=" + id + "&revision=3&compare=previous");
+  expect(action("activate-model")).toBeNull();
+  expect(action("save-model")).toBeNull();
+  fireEvent.keyDown(query("[data-workflow-comparison] h3"), { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(action("compare-workflow")));
+  expect(added()).toBeNull();
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("reviews the unsaved draft locally without dropping undo state or enabling activation", async () => {
+  const api = service([first], catalog, [{ ...first, graph }]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await ready();
+  expect(action("compare-workflow")).toBeNull();
+  fireEvent.click(query("[data-model-node=n7]"));
+  fill("target-status", "In Progress");
+  const calls = api.mock.calls.length;
+  click("compare-workflow");
+  const row = query("[data-workflow-comparison=draft] [data-workflow-element=node-n7]");
+  expect(row.dataset.difference).toBe("edited");
+  expect(row.textContent).toContain("acceptance");
+  expect(row.textContent).toContain("In Progress");
+  expect(row.textContent).toContain("尚未保存");
+  expect(action("activate-model")).toBeNull();
+  click("back");
+  expect(field("target-status").value).toBe("In Progress");
+  expect(action("activate-model").disabled).toBe(true);
+  click("undo-edit");
+  expect(action("compare-workflow")).toBeNull();
+  expect(action("save-model").disabled).toBe(true);
+  expect(api.mock.calls).toHaveLength(calls);
+});
+
+it("checks the activation in force at the selected save and revalidates the editor after losing historical access", async () => {
+  const latest = { ...first, revision: 4, version: 3, active: active.active, digest: "sha256:" + "b".repeat(64) };
+  const old = { ...graph, nodes: graph.nodes.map(n => n.kind === "JIRA_TRANSITION" ? { ...n, targetStatus: "Review v1" } : n) };
+  const api = service([latest], catalog, [{ ...latest, graph }, 503,
+    { ...scope, basis: "active", selected: latest, baseline: { ...active, graph: old } }, 403, 403]);
+  render(view());
+  await ready("open-model");
+  click("open-model");
+  await ready("compare-workflow");
+  click("compare-workflow");
+  await ready("retry-comparison");
+  expect(api.mock.calls.at(-1)?.[0]).toMatch(/revision=4&compare=active$/);
+  click("retry-comparison");
+  const panel = () => query("[data-workflow-comparison]");
+  await waitFor(() => expect(panel().textContent).toContain("Review v1"));
+  expect(document.activeElement).toBe(panel().querySelector("h3"));
+  fireEvent.click(query("[data-diff-basis=previous]"));
+  expect(panel().textContent).not.toContain("Review v1");
+  await waitFor(() => expect(query("[data-model-editor]")).toBeNull());
+  expect(api.mock.calls.at(-1)?.[0]).toMatch(/revision=4&compare=previous$/);
+  click("back");
+  await screen.findByRole("alert");
+  expect(query("[data-model-editor]")).toBeNull();
+  expect(action("activate-model")).toBeNull();
+  expect(api.mock.calls.at(-1)?.[0]).toMatch(/revision=4$/);
+});
+
+it("rejects a changed selected record or a baseline from another version, workflow, project or tenant", async () => {
+  const latest = { ...first, revision: 4, version: 3, active: active.active, digest: "sha256:" + "b".repeat(64) };
+  const baseline = { ...active, graph };
+  const ok = { ...scope, basis: "active", selected: latest, baseline };
+  const replies = [
+    { ...ok, basis: "previous" }, { ...ok, selected: { ...latest, actorId: "someone" } },
+    { ...ok, selected: { ...latest, revision: 5 } }, { ...ok, scope: { tenantId: "another" } },
+    ...[{ scope: { tenantId: "other" } }, { projectId: "other" }, { id: "flow-" + "b".repeat(32) },
+      { ...first }, { subject: "CHANGE" }, { graph: { ...graph, nodes: [...graph.nodes, graph.nodes[0]] } },
+      { digest: "sha256:" + "c".repeat(64), active: { ...active.active, digest: "sha256:" + "c".repeat(64) } }
+    ].map(change => ({ ...ok, baseline: { ...baseline, ...change } }))
+  ];
+  const count = replies.length;
+  service([latest], catalog, [{ ...latest, graph }, ...replies]);
+  const api = workflowModels("tenant", "shop", "reader", installedRoutes);
+  const signal = new AbortController().signal;
+  const current = await api.read((await api.list(signal))[0]!, latest.revision, signal);
+  for (let i = 0; i < count; i++)
+    await expect(api.compare(current, "active", signal)).rejects.toMatchObject({ status: 409 });
+});
+
+it("compares node identities, exact dependencies, pinned revisions and layout without inferring new links", () => {
+  const original: WorkflowGraph = {
+    stages: [{ id: "a", name: "Source" }, { id: "b", name: "Build" }],
+    nodes: [
+      { id: "x", stageId: "a", name: "Check", kind: "SOURCE_CHECK", kindVersion: 1, needs: [] },
+      { id: "y", stageId: "a", name: "Check", kind: "SOURCE_CHECK", kindVersion: 1, needs: [] },
+      { id: "z", stageId: "b", name: "Check", kind: "PIPELINE", kindVersion: 1, needs: ["x"], mode: "INVOKE",
+        pipelineId: "ci", pipelineRevision: { revision: 1, id: "p1", contentDigest: first.digest } }
+    ]
+  };
+  const copy = structuredClone(original);
+  copy.stages.unshift({ id: "s0", name: "Plan" });
+  copy.nodes[0]!.layout = { width: 320 };
+  const last = copy.nodes[2]!;
+  if (last.kind !== "PIPELINE") throw Error("expected check");
+  last.needs = ["y"];
+  last.pipelineRevision!.contentDigest = "sha256:" + "d".repeat(64);
+  expect(workflowDifferences(original, copy)).toEqual([
+    { id: "x", element: "node", change: "edited", fields: ["layout"] },
+    { id: "z", element: "node", change: "edited", fields: ["parameters", "needs"] },
+    { id: "s0", element: "stage", change: "added", fields: [] }
+  ]);
+  expect(workflowDifferences(copy, original).at(-1)?.change).toBe("removed");
+  expect(workflowDifferences(original, structuredClone(original))).toEqual([]);
+});
+
 it("returns through the page heading from details and protects unsaved work on the way back", async () => {
   const api = service([first], catalog, [{ ...first, graph }]);
   render(view());
   await ready("open-model");
   click("open-model");
   await ready("copy-model");
-  const back = () => screen.getByRole("button", { name: "返回模型库" });
+  const back = () => screen.getByRole("button", { name: "返回流程库" });
   fireEvent.click(back());
   await ready("open-model");
   await waitFor(() => expect(document.activeElement).toBe(action("open-model")));
@@ -543,7 +1103,7 @@ it("keeps filter and focus, pins separate save and activation commands and only 
   expect(field("node-name").disabled).toBe(true);
   expect(action("activate-model")).toBeNull();
   expect(action("save-model")).toBeNull();
-  expect(action("back").title).toBe("返回模型库");
+  expect(action("back").title).toBe("返回流程库");
   expect(fireEvent.contextMenu(query("[data-model-node=n1]"))).toBe(true);
   expect(api.mock.calls.filter(([url]) => url.endsWith("?id=" + id + "&revision=1"))).toHaveLength(2);
   click("copy-model");
@@ -742,4 +1302,34 @@ it("rejects another tenant, a catalog with a wrong permanent code, and changed a
   await expect(api.read(latest, 1, signal)).rejects.toMatchObject({ status: 409 });
   await expect(api.catalog(signal)).rejects.toMatchObject({ status: 409 });
   await expect(api.write({ action: "ACTIVATE", current: { ...latest, graph } }, "token", signal)).rejects.toMatchObject({ status: 409 });
+});
+
+it("undoes and redoes a gesture, respects field editing and clears redo when the graph diverges", async () => {
+  desktopCanvas();
+  const api = service();
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=release]"));
+  await waitFor(() => expect(field("n1-jira-direction")?.disabled).toBe(false));
+  const canvas = query("[data-model-editor]");
+  expect(action("undo-edit").disabled).toBe(true);
+  fireEvent.click(query("[data-step-for=n1-jira-direction][data-step=next]"));
+  expect(field("n1-jira-direction").value).toBe("PUSH");
+  expect(fireEvent.keyDown(field("n6-timeout-hours"), { key: "z", ctrlKey: true })).toBe(true);
+  expect(field("n1-jira-direction").value).toBe("PUSH");
+  fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
+  expect(field("n1-jira-direction").value).toBe("PULL");
+  fireEvent.keyDown(canvas, { key: "Z", metaKey: true, shiftKey: true });
+  expect(field("n1-jira-direction").value).toBe("PUSH");
+  click("undo-edit");
+  click("add-stage");
+  expect(action("redo-edit").disabled).toBe(true);
+  expect(query("[data-model-stage=s7]")).toBeTruthy();
+  click("undo-edit");
+  expect(query("[data-model-stage=s7]")).toBeNull();
+  expect(canvas.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true, shiftKey: true });
+  expect(query("[data-model-stage=s7]")).toBeTruthy();
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
 });

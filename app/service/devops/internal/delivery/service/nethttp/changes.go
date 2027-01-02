@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
+	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/runadmission"
 )
 
 func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
@@ -32,12 +34,21 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for name, values := range q {
-		if len(values) != 1 || values[0] == "" || (name != "pipelineId" && name != "q" && name != "status" && name != "after") {
+		if len(values) != 1 || values[0] == "" || (name != "pipelineId" && name != "repositoryBindingId" && name != "changeNumber" && name != "bindingDigest" && name != "q" && name != "status" && name != "after") {
 			invalid()
 			return
 		}
 	}
-	filter := mainline.ChangeFilter{Pipeline: devops.ResourceID(q.Get("pipelineId")), Status: devops.PipelineRunState(q.Get("status")), Query: q.Get("q"), After: q.Get("after")}
+	filter := mainline.ChangeFilter{Binding: devops.ResourceID(q.Get("repositoryBindingId")), Pipeline: devops.ResourceID(q.Get("pipelineId")), Status: devops.PipelineRunState(q.Get("status")), Query: q.Get("q"), After: q.Get("after")}
+	filter.BindingDigest = q.Get("bindingDigest")
+	if raw := q.Get("changeNumber"); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || n == 0 || strconv.FormatUint(n, 10) != raw {
+			invalid()
+			return
+		}
+		filter.Number = n
+	}
 	if !filter.Valid() || (run != "" && (devops.ValidatePipelineRunID("runId", run) != nil || len(q) != 1 || filter.Pipeline == "")) {
 		invalid()
 		return
@@ -74,12 +85,69 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 			writeSupplyChain(w, r, result, export)
 			return
 		}
-		detail, e := v.config.Mainline.Change(r.Context(), project, filter.Pipeline, run, a, pipeline, current)
-		writeDelivery(w, r, detail, e)
+		related := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+			return v.authorizeRelated(r, a, action, kind, target)
+		}
+		original := strings.HasSuffix(r.Pattern, "/original")
+		var detail mainline.ChangeDetail
+		var e error
+		if original {
+			detail, e = v.config.Mainline.OriginalChange(r.Context(), project, filter.Pipeline, run, a, pipeline, current, related)
+		} else {
+			detail, e = v.config.Mainline.Change(r.Context(), project, filter.Pipeline, run, a, pipeline, current)
+		}
+		if errors.Is(e, port.ErrUnauthenticated) || errors.Is(e, port.ErrPermissionDenied) {
+			writeAuthorizationError(w, requestID(r), e)
+			return
+		}
+		if e != nil {
+			writeDelivery(w, r, nil, e)
+			return
+		}
+		detail.GitLab = v.gitLabWeb(r, a, project, detail.BindingID, detail.BindingDigest)
+		response := struct {
+			mainline.ChangeDetail
+			Workflow *mainline.RunWorkflow `json:"workflow,omitempty"`
+			Task     *runadmission.RunTask `json:"task,omitempty"`
+		}{ChangeDetail: detail}
+		if detail.Flow.ReplayOf == "" {
+			if v.config.Development != nil {
+				response.Task = v.config.Development.TaskForRun(r.Context(), project, a, detail.Flow.RunID, filter.Pipeline, detail.InputDigest, related)
+			}
+			parent := v.config.Mainline.WorkflowForRun(r.Context(), detail, a, related)
+			if parent != nil && (response.Task == nil || response.Task.Instance == parent.Instance && response.Task.Node == parent.Node) {
+				response.Workflow = parent
+			}
+		}
+		if original || detail.Flow.ReplayOf == "" {
+			// GitLab, task and workflow lookups may have outlived a read grant.
+			for _, grant := range []port.Authorization{a, pipeline, current} {
+				if _, e = related(grant.Action, grant.Resource.Kind, devops.ResourceID(grant.Resource.ID)); e != nil {
+					writeAuthorizationError(w, requestID(r), e)
+					return
+				}
+			}
+			if original {
+				if _, e = related(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, detail.Flow.RunID); e != nil {
+					writeAuthorizationError(w, requestID(r), e)
+					return
+				}
+			}
+		}
+		writeDelivery(w, r, response, nil)
 		return
 	}
 	collection, ok := v.authorizeResource(w, r, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
 	if !ok {
+		return
+	}
+	// A pasted MR link may only identify a currently readable GitLab destination.
+	// Recheck once the per-pipeline lookups finish, including on cursor errors.
+	visible := func() bool {
+		return filter.BindingDigest == "" || v.gitLabWeb(r, a, project, filter.Binding, filter.BindingDigest) != nil
+	}
+	if !visible() {
+		writeDelivery(w, r, nil, domain.ErrPublicationDenied)
 		return
 	}
 	page, e := v.config.Mainline.Changes(r.Context(), project, a, collection, filter, func(id devops.ResourceID) (port.Authorization, error) {
@@ -87,6 +155,10 @@ func (v *handler) changes(w http.ResponseWriter, r *http.Request) {
 	})
 	if errors.Is(e, port.ErrUnauthenticated) {
 		writeAuthorizationError(w, requestID(r), e)
+		return
+	}
+	if !visible() {
+		writeDelivery(w, r, nil, domain.ErrPublicationDenied)
 		return
 	}
 	writeDelivery(w, r, page, e)
@@ -110,11 +182,17 @@ func (v *handler) personalWork(w http.ResponseWriter, r *http.Request) {
 		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
 		return
 	}
+	var tasks mainline.TaskInbox
+	if service := v.config.Development; service != nil {
+		tasks = func(viewer port.Authorization, check mainline.ProjectAuthorization) ([]domain.PersonalTask, error) {
+			return service.PersonalTasks(r.Context(), viewer, runadmission.TaskAuthorization(check))
+		}
+	}
 	page, err := v.config.Mainline.PersonalWork(r.Context(), a, devops.ResourceID(after), func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (port.Authorization, error) {
 		return v.authorizeRelated(r, a, action, kind, id)
 	}, func() (port.Authorization, error) {
 		return v.authorizeRelatedResource(r, a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, "collection", true)
-	})
+	}, tasks)
 	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
 		writeAuthorizationError(w, requestID(r), err)
 		return

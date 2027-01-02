@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
-import { pipelineID, stages, states, validCursor, validSearch, type ChangeFilters } from "../repositories/delivery";
+import type { WorkTarget } from "../repositories/provisioning";
+import { pipelineID, stages, states, validCursor, validMRScope, validSearch, validTaskPointer, type TaskPointer, type ChangeFilters } from "../repositories/delivery";
 
 export function changePage(tab?: string) {
   return (["project-changes", "pipeline-runs", "quality", "logs", "artifacts", "security"] as const).find(id => id === tab);
 }
-export type ChangeSelection = { pipelineId: string; runId: string; stage?: typeof stages[number] };
+export type TaskOrigin = TaskPointer & { inputDigest: string };
+type CheckPosition = { runId: string; stage?: typeof stages[number] };
+export type ChangeSelection = CheckPosition & { workflow?: true; task?: TaskOrigin; relatedInput?: string; pipelineId: string; replay?: CheckPosition };
 export type ChangeLocation = {
   project: string; mode: "changes" | "pipeline"; filters: ChangeFilters;
   cursors: string[];
+  fromWork?: true;
+  pipelineFrom?: "project-changes" | "quality" | "pipeline-runs";
   // Undefined only on first entry. Null deliberately leaves the detail pane empty.
   selection?: ChangeSelection | null;
 };
@@ -28,31 +33,62 @@ function restore(owner: string | undefined): ChangeLocation | undefined {
   if (!value || !id(value.project) || !["changes", "pipeline"].includes(value.mode) ||
       !Array.isArray(value.cursors) || !value.cursors.every(validCursor)) return;
   const { filters, selection } = value;
-  if (!filters || typeof filters.q !== "string" || !validSearch(filters.q) ||
+  if (!filters || typeof filters.q !== "string" || !validSearch(filters.q) || !validMRScope(filters) ||
+      (filters.repositoryBindingId !== undefined && !id(filters.repositoryBindingId)) ||
       (filters.pipelineId !== "" && !id(filters.pipelineId)) ||
       (filters.status !== "" && !states.includes(filters.status))) return;
-  if (selection != null && (!id(selection.pipelineId) || typeof selection.runId !== "string" ||
-      !/^pipeline-run-[a-f0-9]{48}$/.test(selection.runId) ||
-      (selection.stage !== undefined && !stages.includes(selection.stage)))) return;
-  if (value.mode === "pipeline" && !selection) return;
+  const validPosition = (item: CheckPosition) => item && typeof item.runId === "string" &&
+    /^pipeline-run-[a-f0-9]{48}$/.test(item.runId) && (item.stage === undefined || stages.includes(item.stage));
+  if (selection != null && (!id(selection.pipelineId) || !validPosition(selection))) return;
+  if (selection?.replay !== undefined && (!validPosition(selection.replay) || selection.replay.runId === selection.runId)) return;
+  if (selection?.workflow !== undefined && (selection.workflow !== true || value.mode !== "changes" ||
+      selection.task !== undefined || selection.relatedInput !== undefined)) return;
+  if (selection?.relatedInput !== undefined && (value.mode !== "changes" || selection.task !== undefined ||
+      typeof selection.relatedInput !== "string" || !/^sha256:[a-f0-9]{64}$/.test(selection.relatedInput))) return;
+  if (selection?.task !== undefined && (value.mode !== "changes" || !validTaskPointer(selection.task) ||
+      typeof selection.task.inputDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(selection.task.inputDigest))) return;
+  if (value.fromWork !== undefined && (value.fromWork !== true || !filters.pipelineId ||
+      !/^pipeline-run-[a-f0-9]{48}$/.test(filters.q) || filters.status || filters.repositoryBindingId || value.cursors.length ||
+      (selection && (selection.pipelineId !== filters.pipelineId || (selection.replay ?? selection).runId !== filters.q)))) return;
+  if (value.mode === "pipeline") {
+    if (!selection || !["project-changes", "quality", "pipeline-runs"].includes(value.pipelineFrom ?? "")) return;
+  } else if (value.pipelineFrom !== undefined) return;
   return value;
+}
+
+export type TaskMR = NonNullable<ChangeFilters["gitLab"]> & { number: number; filter?: "number" | "link" };
+
+export function validTaskMR(value?: TaskMR): value is TaskMR {
+  return !!value && Number.isSafeInteger(value.number) && value.number > 0 &&
+    (value.filter === undefined || value.filter === "number" || value.filter === "link") &&
+    validMRScope({ q: "!" + value.number, status: "", pipelineId: "", gitLab: value });
+}
+
+export function sameTaskMR(mr: TaskMR | undefined, filters: ChangeFilters) {
+  return validTaskMR(mr) && filters.gitLab?.binding === mr.binding && filters.gitLab.digest === mr.digest &&
+    filters.q === "!" + mr.number;
 }
 
 // Only the registered page id is shareable. A project choice and change
 // filters are scoped to this tab, tenant and session, and confer no access.
-type Position = { tab?: string; project?: string; home?: boolean; policy?: boolean };
+type Position = { tab?: string; byTask?: boolean; project?: string; home?: boolean; policy?: boolean;
+  repositorySource?: { id: string; pages: string[] }; fromRepositories?: boolean;
+  deskOrigin?: "projects" | "work"; fromDesk?: boolean; inbox?: WorkTarget;
+  task?: { tab: string; id: string } & ({ run: string; mr?: never } | { mr: TaskMR; run?: never }) };
 type Entry = { position: Position; location?: ChangeLocation };
 const tabOf = (position: Position) => position.policy ? "plan-policy" : position.tab;
 function readEntry(owner: string | undefined, pages?: ReadonlySet<string>): Entry {
   if (typeof window === "undefined") return { position: {} };
   const location = restore(owner);
   const tab = new URLSearchParams(window.location.search).get("tab");
-  if (!pages || !tab || !pages.has(tab)) return { position: {}, location };
+  if (!pages) return { position: {}, location };
+  if (!tab || !pages.has(tab)) return { position: {} };
   const saved = window.history.state?.matrixWorkspace;
   const value: Position | undefined = owner && saved?.owner === owner ? saved.position : undefined;
   if (value && tabOf(value) === tab && (!value.tab || pages.has(value.tab)) &&
       (!value.project || typeof value.project === "string" && pipelineID.test(value.project))) {
-    return { position: value, location: changePage(value.tab) && value.project === location?.project ? location : undefined };
+    return { position: value, location: changePage(value.tab) && value.project === location?.project &&
+      (location?.mode !== "pipeline" || tab === "pipeline-runs") ? location : undefined };
   }
   return { position: { tab } };
 }
@@ -98,8 +134,14 @@ export function useChangeNavigation(owner: string | undefined, pages: ReadonlySe
     setEntry({ position, location });
   }, [owner, pages, workspace]);
   const visit = useCallback<Visit>((next, push = false) => {
-    write(next ? { project: next.project, tab: next.mode === "changes" ? changePage(entry.position.tab) ?? "project-changes" : undefined,
-      home: entry.position.home } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
-  }, [entry.position.home, entry.position.project, entry.position.tab, write]);
+    write(next ? { project: next.project, tab: next.mode === "pipeline" ? "pipeline-runs" :
+      entry.location?.pipelineFrom ?? changePage(entry.position.tab) ?? "project-changes",
+      ...(next.project === entry.position.project && next.filters.repositoryBindingId ? {
+        repositorySource: entry.position.repositorySource, fromRepositories: entry.position.fromRepositories
+      } : {}),
+      home: entry.position.home, task: next.project === entry.position.project &&
+        (sameTaskMR(entry.position.task?.mr, next.filters) ||
+          entry.position.task?.run === next.filters.q && next.selection?.runId === next.filters.q) ? entry.position.task : undefined } : entry.position.home ? { tab: "projects", home: true, project: entry.position.project } : {}, push, next);
+  }, [entry.location?.pipelineFrom, entry.position, write]);
   return { ...entry, visit, write };
 }

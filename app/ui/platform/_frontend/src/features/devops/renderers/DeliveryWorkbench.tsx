@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   CheckCircle2, CircleDashed, CircleX, Clock3, Files, GitCommitHorizontal, GitPullRequest, History, LockKeyhole,
@@ -9,7 +9,9 @@ import {
 import { Alert, Badge, Button, Dialog, EmptyState, ExpandableFilters, FormActions, Spinner, Table, TableToolbar } from "@ui/xiak";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import type { ChangeEvidence, ChangeFlow, deliveryClient, Timeline } from "../repositories/delivery";
+import { useProjectRead } from "./useProjectRead";
+import { needsCheckIssue, type ChangeEvidence, type ChangeFlow, type CheckIssue, type deliveryClient, type Timeline } from "../repositories/delivery";
+import { GitLabLink } from "./GitLabLink";
 import type { ChangeSelection } from "./changeNavigation";
 import styles from "./DeliveryWorkbench.module.css";
 
@@ -23,6 +25,7 @@ type Props = {
   onRollback: (runId: string) => void;
   inspectRun(flow: ChangeFlow): void;
   readLog: ReturnType<typeof deliveryClient>["log"];
+  readIssue?(flow: ChangeFlow, signal: AbortSignal): Promise<CheckIssue>;
   onExpired: () => void;
 };
 
@@ -37,6 +40,30 @@ function statusOf(flow: ChangeFlow, item?: Delivery) {
       return flow.reason;
     default: return item?.phase ?? flow.checkState;
   }
+}
+
+export function CheckIssueNotice({ issue }: { issue: CheckIssue }) {
+  const t = useTranslations("CheckIssue");
+  const timing = useTranslations("ChangeTiming");
+  const code = issue.mergeConflict ? "MERGE_CONFLICT" : issue.reason;
+  return <div className={styles.issue} data-check-issue={code} data-check-stage={issue.stage}>
+    <span>{timing(`stage.${issue.stage}`)} · <b>{t(`title.${code}`)}</b></span>
+    <span>{t(`action.${code}`)}</span>
+  </div>;
+}
+
+// Workbench visibility grants no access to the underlying project check.
+// Only the selected run may request a cause, independently of the log.
+function RunIssue({ flow, read, onExpired }: {
+  flow: ChangeFlow; read: NonNullable<Props["readIssue"]>; onExpired(): void;
+}) {
+  const changes = useTranslations("ProjectChanges");
+  const request = useMemo(() => (signal: AbortSignal) => read(flow, signal), [read, flow]);
+  const result = useProjectRead(request, onExpired);
+  if (!result) return <div role="status" className={styles.reason}><Spinner /> {changes("issueLoading")}</div>;
+  if (!result.data) return <Alert status="warning">{changes(result.error === "changed" ? "changed" :
+    result.error === "denied" ? "issueDenied" : "issueUnavailable")}</Alert>;
+  return <CheckIssueNotice issue={result.data} />;
 }
 
 export function Outcome({ value }: { value: ReturnType<typeof statusOf> }) {
@@ -133,6 +160,8 @@ export function DeliveryWorkbench(props: Props) {
     if (row.top < bounds.top) container.scrollTop += row.top - bounds.top;
     else if (row.bottom > bounds.bottom) container.scrollTop += row.bottom - bounds.bottom;
   }, [currentId, flows, filter, search]);
+  // Keep the selection and filters while retiring every visible receipt and log.
+  if (props.entry && props.pending) return null;
   if (!flows.length) return <EmptyState compact title={selection ? changes("unselected") : t("noRuns")} icon={<GitPullRequest />}
     description={selection ? changes("choose") : t(enrollment ? "awaitChange" : "disabled")} />;
 
@@ -180,15 +209,17 @@ function focusStage(flow: ChangeFlow) {
 }
 
 type ProjectReview = {
-  evidence: ChangeEvidence; stage?: Stage["key"];
+  evidence: ChangeEvidence; stage?: Stage["key"]; gitLabScope?: boolean;
   inlineStage?: boolean;
   choose?: (stage: Stage["key"]) => void;
   openPipeline?: () => void;
+  restorePipeline?(button: HTMLButtonElement, runId: string): void;
+  restoreRelated?(button: HTMLButtonElement, runId: string): void;
   related?: () => void;
   changeActions?: ReactNode;
 };
 type DetailProps = { marker?: string } & Pick<Props, "readLog" | "onExpired" | "pending"> & (
-  | (Pick<Props, "timeline" | "entry" | "onRollback" | "inspectRun"> & { flow: ChangeFlow; item?: Delivery; review?: never })
+  | (Pick<Props, "timeline" | "entry" | "onRollback" | "inspectRun" | "readIssue"> & { flow: ChangeFlow; item?: Delivery; review?: never })
   | { review: ProjectReview; timeline?: never; entry?: never; onRollback?: never }
 );
 
@@ -214,12 +245,21 @@ export function RunDetails(props: DetailProps) {
   const [drawer, setDrawer] = useState(false);
   const [compact, setCompact] = useState(false);
   const project = Boolean(review);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const compactWidth = 800;
+  useLayoutEffect(() => {
+    if (!review?.openPipeline || !trigger.current) return;
+    // The narrow layout replaces inline evidence with a closed dialog.
+    const width = detail.current?.clientWidth;
+    if (!compact && width && width < compactWidth && typeof ResizeObserver !== "undefined") return;
+    review.restorePipeline?.(trigger.current, flow.runId);
+  }, [review, compact, flow.runId]);
   useLayoutEffect(() => {
     const root = detail.current;
     if (!project || review?.inlineStage || !root || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([box]) => {
       if (!box) return;
-      const narrow = box.contentRect.width < 800;
+      const narrow = box.contentRect.width < compactWidth;
       setCompact(narrow);
       if (!narrow) setDrawer(false);
     });
@@ -301,7 +341,7 @@ export function RunDetails(props: DetailProps) {
       </details>
       {!pending && !review?.inlineStage && <RunLog key={flow.runId + locale} flow={flow} readLog={readLog} onExpired={onExpired} />}
     </div>
-    {review?.openPipeline && <Button data-action="open-pipeline" size="small" variant="secondary"
+    {review?.openPipeline && <Button ref={trigger} data-action="open-pipeline" size="small" variant="secondary"
       onClick={review.openPipeline}>{changes("openPipeline")}</Button>}
   </>;
   if (review?.inlineStage) return <div className={styles.detail} data-flow-id={flow.runId}>{evidence}</div>;
@@ -309,7 +349,7 @@ export function RunDetails(props: DetailProps) {
     data-review={review ? compact ? "compact" : "wide" : undefined}>
     <div className={styles.heading}>
       <div className={review?.changeActions ? styles.summary : styles.inline}>
-        <strong>MR #{flow.changeNumber}</strong>
+        <strong>MR {review?.gitLabScope ? "!" : "#"}{flow.changeNumber}</strong>
         {props.marker && <code title={flow.runId} data-workflow-run={flow.runId}>{props.marker}</code>}
         {review && !item && status === flow.checkState && <span>{changes("check")}</span>}
         <Outcome value={status} />
@@ -319,12 +359,15 @@ export function RunDetails(props: DetailProps) {
       {!props.review && <Button data-action="change-timing" size="small" variant="secondary" aria-haspopup="dialog"
         disabled={pending} onClick={() => props.inspectRun(flow)}>{timing("graph")}</Button>}
       {(review?.related || review?.changeActions) && <div className={styles.changeActions}>
-        {review.related && <Button data-action="related-requirements" size="small" variant="secondary"
+        {review.related && <Button ref={button => { if (button) review.restoreRelated?.(button, flow.runId); }}
+          data-action="related-requirements" size="small" variant="secondary"
           onClick={review.related}>{changes("related")}</Button>}
         {review.changeActions}
       </div>}
     </div>
-    {flow.reason && <p className={styles.reason} role="status"
+    {review?.evidence.issue ? <CheckIssueNotice issue={review.evidence.issue} /> :
+      !props.review && props.readIssue && needsCheckIssue(flow.checkState) ?
+        !pending && <RunIssue flow={flow} read={props.readIssue} onExpired={onExpired} /> : flow.reason && <p className={styles.reason} role="status"
       data-publication-authorization={flow.reason === "PUBLICATION_AUTHORIZATION_REQUIRED" ? "required" : undefined}>
       {t(`reasons.${flow.reason}`)}
     </p>}
@@ -359,7 +402,7 @@ export function RunDetails(props: DetailProps) {
       })}
     </ol>
     {review && compact ? <>
-      <Button variant="secondary" data-action="stage-details" aria-haspopup="dialog"
+      <Button ref={trigger} variant="secondary" data-action="stage-details" aria-haspopup="dialog"
         onClick={() => setDrawer(true)}>{changes("details")} · {t(`stage.${active}`)}</Button>
       <Dialog title={t(`stage.${active}`)} open={drawer} closeLabel={changes("close")}
         onClose={() => setDrawer(false)}>{evidence}</Dialog>
@@ -400,14 +443,41 @@ function Rollback({ handoff, target, online, confirm }: {
 }
 
 // Log reads have their own permission and lifetime. Unmount on run or identity change.
-export function RunLog({ flow, readLog, onExpired }: Pick<Props, "readLog" | "onExpired"> & { flow: ChangeFlow }) {
+export function RunArchive({ evidence, fromTask, readLog, onExpired, timingAction, children }: Pick<Props, "readLog" | "onExpired"> & {
+  evidence: ChangeEvidence; fromTask?: boolean; timingAction: ReactNode; children: ReactNode;
+}) {
+  const { flow, gitLab } = evidence;
+  return <section className={styles.reason} data-log-run={flow.runId}>
+    <div className={styles.logSummary}>
+      <Outcome value={flow.checkState} /><GitLabLink site={gitLab} binding={evidence.repositoryBindingId} target={{ kind: "mr", iid: flow.changeNumber }}>!{flow.changeNumber}</GitLabLink>
+      {gitLab && <GitLabLink site={gitLab} binding={evidence.repositoryBindingId} target={{ kind: "commit", sha: flow.headCommit }}>
+        <code>{flow.headCommit.slice(0, 8)}</code></GitLabLink>}
+      {!fromTask && <bdi>{evidence.pipelineId}</bdi>}
+      <Table.Identifier value={flow.runId} />
+      {timingAction}
+    </div>
+    {evidence.issue && <CheckIssueNotice issue={evidence.issue} />}
+    <RunLog key={flow.runId + (fromTask ? "/task" : "")} initialOpen={fromTask} flow={flow} readLog={readLog} onExpired={onExpired} />
+    {children}
+  </section>;
+}
+
+export function RunLog({ flow, readLog, onExpired, initialOpen }: Pick<Props, "readLog" | "onExpired"> & {
+  flow: ChangeFlow; initialOpen?: boolean;
+}) {
   const t = useTranslations("PipelineConsole");
   const [page, setPage] = useState<Awaited<ReturnType<typeof readLog.page>>>();
   const [following, follow] = useState(false);
   const [error, setError] = useState<"denied" | "logUnavailable">();
   const [loading, setLoading] = useState(false);
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  // The explicit task action requests the archive for this exact run. A
+  // regular change selection still waits for the reader to ask for logs.
+  const openArchive = useEffectEvent(() => { void read(0); });
+  useEffect(() => {
+    const timer = initialOpen ? window.setTimeout(() => openArchive(), 0) : undefined;
+    return () => { window.clearTimeout(timer); active.current?.abort(); };
+  }, [initialOpen]);
   async function read(cursor: number) {
     const controller = new AbortController();
     active.current = controller;

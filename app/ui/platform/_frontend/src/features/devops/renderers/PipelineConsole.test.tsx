@@ -1,12 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ContentPage, TableHistoryProvider } from "@ui/xiak";
+import { ContentPage, Sider, TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes, readNodeLog } from "../repositories/delivery";
 import { moduleUsage } from "../repositories/moduleUsage";
 import { checkHistory, checkMetrics, reviewRisks, type HistoryItem } from "../repositories/checkMetrics";
 import { changeTiming } from "../repositories/changeTiming";
 import { proposedScope } from "../repositories/hostingPermissions";
+import ProjectChanges from "./ProjectChanges";
 import { supplyChain, verifiedSBOM } from "../repositories/supplyChain";
 import { registrationClient } from "../repositories/registration";
 import { setupClient } from "../repositories/provisioning";
@@ -3674,7 +3675,7 @@ it("configures private cloud scale to zero without sending instance or access de
   expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual(policy);
 });
 
-const product = (closed = false) => <LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" matrixLogin="matrix-member"
+const product = (closed = false, subjectId?: string) => <LocaleProvider><DevOpsWorkspace subjectId={subjectId} tenant="tenant" credential="browser" matrixLogin="matrix-member"
   git zot hosting canProvision salesClosed={closed} version="1.0" /></LocaleProvider>;
 const page = (items: unknown[], extra: object = {}) => Response.json({ scope: { tenantId: "tenant" }, items, ...extra });
 
@@ -3910,6 +3911,62 @@ it("requires manual refresh on lost plan policy receipt, reuses the intent key a
   expect(document.querySelector("[data-policy-version]")).toBeNull();
 });
 
+it("never infers a Git provider or artifact registry binding from a visible source connection", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/projects")) return visibleProjects();
+    if (url.endsWith("/source-connections")) return page([{ id: "gitlab", name: "GitLab" }]);
+    if (url.endsWith("/pipelines")) return orders();
+    throw new Error(url);
+  }));
+  render(<LocaleProvider><DevOpsWorkspace tenant="tenant" credential="browser" git={false} zot={false}
+    routes={{ devops: "/api/devops/v1/", hosting: "/api/paas/v1/" }} hosting canProvision salesClosed={false} version="1.0" /></LocaleProvider>);
+  expect(await screen.findByText("可见 1 个")).toBeTruthy();
+  expect(screen.getByText("按流水线配置")).toBeTruthy();
+  expect(screen.queryByText("Zot")).toBeNull();
+  expect(screen.queryByText("Gitea")).toBeNull();
+});
+
+it.each(["direct", "history"])("reads delivery directories only when returning from requirements to pipelines (%s)", async entry => {
+  const projects = delayedDirectory();
+  const paths: string[] = [];
+  const delivery = () => paths.filter(path => path === "source-connections" || path === "pipelines");
+  vi.stubGlobal("fetch", async (url: string) => {
+    const path = url.slice(installedRoutes.devops.length);
+    paths.push(path);
+    if (path === "projects") return projects.promise;
+    if (path === "projects/sales/workspace") return Response.json({ scope: { tenantId: "tenant" },
+      projectId: "sales", viewerId: "user", actions: ["devops.requirement.read"] });
+    if (path === "projects/sales/requirements") return page([], { projectId: "sales" });
+    if (path === "pipelines") return orders();
+    if (path === "source-connections") return page([]);
+    return refused();
+  });
+  const address = window.location.href;
+  const base = "/console/devops/pipelines/";
+  const requirements = base + "?tab=requirements";
+  window.history.replaceState(null, "", entry === "direct" ? requirements : base);
+  try {
+    render(<LocaleProvider><Sider.MenuContext.Provider value={vi.fn()}>
+      <DevOpsWorkspace view="pipelines" subjectId="user" tenant="tenant" credential="browser" matrixLogin="member"
+        git zot hosting canProvision salesClosed={false} version="1.0" />
+    </Sider.MenuContext.Provider></LocaleProvider>);
+    await waitFor(() => expect(paths).toContain("projects"));
+    if (entry === "history") {
+      window.history.replaceState(null, "", requirements);
+      fireEvent(window, new PopStateEvent("popstate"));
+    }
+    await act(async () => projects.resolve(page([{ id: "sales", name: "Sales" }])));
+    await waitFor(() => expect(paths).toContain("projects/sales/requirements"));
+    expect(paths).toContain("projects/sales/workspace");
+    expect(delivery()).toEqual([]);
+    fireEvent.click(projectAction("back"));
+    await waitFor(() => expect(delivery().sort()).toEqual(["pipelines", "source-connections"]));
+    await waitFor(() => expect(document.querySelector("[data-directory=pipelines][data-state=ready]")).toBeTruthy());
+  } finally {
+    window.history.replaceState(null, "", address);
+  }
+});
+
 it("keeps a focused plan draft while both optional reads settle, then retries only the denied connection", async () => {
   const git = delayedDirectory(), pipelines = delayedDirectory();
   let reads = 0;
@@ -3917,11 +3974,14 @@ it("keeps a focused plan draft while both optional reads settle, then retries on
     if (url.endsWith("/projects")) return visibleProjects();
     if (url.endsWith("/source-connections")) return reads++ ? page([{ id: "source", name: "Source" }]) : git.promise;
     if (url.endsWith("/pipelines")) return pipelines.promise;
+    if (url.endsWith("/risk-subscriptions")) return refused();
+    if (url.endsWith("/projects/sales/workspace")) return Response.json({ scope: { tenantId: "tenant" },
+      projectId: "sales", viewerId: "user", actions: ["devops.requirement.read", "devops.requirement.edit"] });
     if (url.endsWith("/projects/sales/requirements")) return page([], { projectId: "sales" });
     throw new Error(url);
   });
   vi.stubGlobal("fetch", f);
-  render(product());
+  render(product(false, "user"));
   await screen.findByRole("option", { name: /Sales/ });
   expect(projectAction("requirements").disabled).toBe(false);
   expect(projectAction("project-review").disabled).toBe(false);
@@ -3948,7 +4008,9 @@ it("keeps a focused plan draft while both optional reads settle, then retries on
   fireEvent.click(retry);
   await waitFor(() => expect(screen.getByRole("button", { name: /创建流水线|Create pipeline/ })).toHaveProperty("disabled", false));
   expect(f.mock.calls.filter(([url]) => !url.endsWith("/requirements")).map(([url]) =>
-    url.substring(installedRoutes.devops.length))).toEqual(["projects", "source-connections", "pipelines", "source-connections"]);
+    url.substring(installedRoutes.devops.length))).toEqual([
+      "projects", "source-connections", "pipelines", "risk-subscriptions", "projects/sales/workspace", "source-connections"
+    ]);
 });
 
 it("times out only the pending directory and rejects a late result after a targeted retry", async () => {
@@ -5365,7 +5427,9 @@ const repoItem = (id = "git:east", connection = "gitea-east"): RepositoryBinding
   spec: { sourceConnectionId: connection, externalRepositoryId: "42", repositoryPath: "shop/checkout", trustedDefaultBranch: "release/q4" },
   status: { health: "PENDING", reason: "CONFIGURATION_CHANGED", observedAt: "2027-01-26T02:03:03.120001Z" }
 });
-const repoPage = (items: unknown[], extra: object = {}) => page(items, { projectId: "sales", ...extra });
+const repoPage = (items: unknown[], extra: object = {}) => page(items, { projectId: "sales",
+  access: { discover: true, address: true, recheck: (items as RepositoryBinding[]).flatMap(item => item?.metadata?.id ? [item.metadata.id] : []) },
+  ...extra });
 const bindingRow = (id = "git:east") => document.querySelector<HTMLTableRowElement>('[data-repository-binding="' + id + '"]');
 const repositoryError = () => document.querySelector("[data-project-repositories] [role=alert]");
 async function visitRepositories(replies: (Response | Promise<Response>)[], closed = false) {
@@ -5381,6 +5445,18 @@ async function visitRepositories(replies: (Response | Promise<Response>)[], clos
   return f;
 }
 
+it("enters a repository's exact change history and drops only the binding filter on clear", async () => {
+  const f = await visitRepositories([repoPage([repoItem()]), listPage([]), listPage([])]);
+  await waitFor(() => expect(projectAction("repository-changes")).toBeTruthy());
+  fireEvent.click(projectAction("repository-changes"));
+  await waitFor(() => expect(projectAction("clear-repository")?.textContent).toContain("git:east"));
+  const path = installedRoutes.devops + "projects/sales/changes";
+  await waitFor(() => expect(f.mock.calls.map(call => call[0])).toContain(path + "?repositoryBindingId=git%3Aeast"));
+  fireEvent.click(projectAction("clear-repository"));
+  await waitFor(() => expect(f.mock.calls.map(call => call[0])).toContain(path));
+  expect(projectAction("clear-repository")).toBeNull();
+});
+
 it("keeps opaque project repository IDs outside the managed executor number contract", async () => {
   const item = repoItem();
   item.spec.externalRepositoryId = "org:orders.002";
@@ -5388,6 +5464,93 @@ it("keeps opaque project repository IDs outside the managed executor number cont
   const client = repositoryBindingsClient(installedRoutes, "tenant", "sales", "browser");
   const result = await client.list(undefined, new AbortController().signal);
   expect(result.items).toEqual([item]);
+});
+
+it("keeps first connection setup reachable from an empty authorized repository list", async () => {
+  const f = await visitRepositories([repoPage([], { access: { discover: false, address: false, recheck: [] } }), repoPage([])]);
+  await waitFor(() => expect(projectAction("view-connections")).toBeTruthy());
+  expect(projectAction("add-repository")).toBeNull();
+  fireEvent.click(projectAction("view-connections"));
+  await waitFor(() => expect(projectAction("connection-setup")).toBeTruthy());
+  fireEvent.click(projectAction("connection-setup"));
+  await waitFor(() => expect(document.querySelector("[data-gitlab-connection]")).toBeTruthy());
+  expect(document.querySelectorAll("[data-project-page=connections] [data-page-header]")).toHaveLength(1);
+  expect(f.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET", "GET", "GET"]);
+  expect(f.mock.calls[3]?.[0]).toBe(installedRoutes.devops + "projects/sales/repository-connections");
+});
+
+it("returns through one visible source without offering discovery or reusing its grants", async () => {
+  const access = { discover: false, address: false, recheck: [] };
+  const row = { id: "git:east", repositories: 1, ready: 0, unavailable: 0 };
+  const item = repoItem("east", row.id);
+  const connections = () => page([row], { projectId: "sales" });
+  const f = await visitRepositories([
+    repoPage([item], { access }), connections(),
+    repoPage([item], { access, sourceConnectionId: row.id }), connections(), repoPage([item], { access })
+  ]);
+  await waitFor(() => expect(projectAction("view-connections")).toBeTruthy());
+  fireEvent.click(projectAction("view-connections"));
+  await waitFor(() => expect(projectAction("connection-repositories")).toBeTruthy());
+  expect(projectAction("connection-access")).toBeNull();
+  expect(projectAction("connection-setup")).toBeNull();
+  fireEvent.click(projectAction("connection-repositories"));
+  await waitFor(() => expect(bindingRow("east")).toBeTruthy());
+  expect(f.mock.calls.at(-1)?.[0]).toBe(repositoryPath + "?sourceConnectionId=git%3Aeast");
+  expect(projectAction("view-connections")).toBeNull();
+  expect(projectAction("add-repository")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /返回.*代码源连接|Back to Source connections/i }));
+  await waitFor(() => expect(projectAction("connection-repositories")).toBeTruthy());
+  expect(document.activeElement).toBe(projectAction("connection-repositories"));
+  fireEvent.click(screen.getByRole("button", { name: /返回代码仓库|Back to repositories/i }));
+  await waitFor(() => expect(projectAction("view-connections")).toBeTruthy());
+  expect(f.mock.calls.at(-1)?.[0]).toBe(repositoryPath);
+  expect(f.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+});
+
+it("refuses a repository page without the exact requested source and matching rows", async () => {
+  const client = repositoryBindingsClient(installedRoutes, "tenant", "sales", "browser");
+  const f = vi.fn()
+    .mockResolvedValueOnce(repoPage([repoItem()]))
+    .mockResolvedValueOnce(repoPage([repoItem()], { sourceConnectionId: "west" }))
+    .mockResolvedValueOnce(repoPage([repoItem()], { sourceConnectionId: "gitea-east" }));
+  vi.stubGlobal("fetch", f);
+  const signal = new AbortController().signal;
+  await expect(client.list(undefined, signal, "gitea-east")).rejects.toThrow();
+  await expect(client.list(undefined, signal, "west")).rejects.toThrow();
+  await expect(client.list(undefined, signal)).rejects.toThrow();
+  await expect(client.list(undefined, signal, "../")).rejects.toThrow();
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it("shows team discovery separately from personal URL entry and rechecks only permitted bindings", async () => {
+  const items = [repoItem(), repoItem("git:west", "gitea-west")];
+  const f = await visitRepositories([
+    repoPage(items, { access: { discover: true, address: false, recheck: ["git:west"] } }),
+    repoPage(items, { access: { discover: false, address: false, recheck: [] } })
+  ]);
+  await waitFor(() => expect(bindingRow("git:west")).toBeTruthy());
+  expect(projectAction("add-repository")).toBeNull();
+  expect(projectAction("browse-repositories")).toBeTruthy();
+  expect(bindingRow()?.querySelector("[data-action=recheck-repository]")).toBeNull();
+  expect(bindingRow("git:west")?.querySelector("[data-action=recheck-repository]")).toBeTruthy();
+  fireEvent.click(projectAction("refresh-repositories"));
+  await waitFor(() => expect(projectAction("view-connections")).toBeTruthy());
+  expect(projectAction("add-repository")).toBeNull();
+  expect(projectAction("browse-repositories")).toBeNull();
+  expect(projectAction("recheck-repository")).toBeNull();
+  expect(bindingRow("git:west")).toBeTruthy();
+  expect(f).toHaveBeenCalledTimes(4);
+});
+
+it.each([undefined, { discover: false, address: true, recheck: [] },
+  { discover: true, address: true, recheck: ["elsewhere"] },
+  { discover: true, address: true, recheck: ["git:east", "git:east"] }
+])("keeps only authorized repository data for unconfirmed actions %j", async access => {
+  await visitRepositories([repoPage([repoItem()], { access })]);
+  await waitFor(() => expect(bindingRow()).toBeTruthy());
+  expect(projectAction("add-repository")).toBeNull();
+  expect(projectAction("browse-repositories")).toBeNull();
+  expect(projectAction("recheck-repository")).toBeNull();
 });
 
 it("distinguishes identical repository paths and remote IDs by connection, and only treats a recheck as accepted", async () => {
@@ -5631,6 +5794,44 @@ const gitLabConnection = {
   status: { health: "PENDING", reason: "CONFIGURATION_CHANGED", observedAt: "2027-01-26T01:02:03Z" }
 };
 
+const setupAccess = { scope: { tenantId: "tenant" }, projectId: "sales", sourceConnectionId: "team-git", canCreate: true };
+
+it("never opens the credentials form with a denied, mismatched, or stale setup decision", async () => {
+  const delayed = delayedDirectory();
+  const f = await visitRepositories([repoPage([]), repoPage([]), refused(403),
+    Response.json({ ...setupAccess, projectId: "another" }),
+    Response.json({ ...setupAccess, sourceConnectionId: "other" }), delayed.promise, Response.json(setupAccess)]);
+  await openPicker();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  fireEvent.click(projectAction("connect-gitlab"));
+  const field = document.querySelector<HTMLInputElement>('[name="gitlab-id"]')!;
+  const setId = (value: string) => fireEvent.change(field, { target: { value } });
+  const check = () => fireEvent.click(projectAction("check-connection-access"));
+  const credentials = () => document.querySelector<HTMLInputElement>('[name="gitlab-ref"]');
+  setId("team-git");
+  for (const calls of [5, 6, 7]) {
+    check();
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(calls));
+    await waitFor(() => expect(repositoryError()).toBeTruthy());
+    expect(credentials()).toBeNull();
+    expect(projectAction("create-gitlab")).toBeNull();
+  }
+  check();
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(8));
+  setId("different");
+  await act(async () => delayed.resolve(Response.json(setupAccess)));
+  expect(credentials()).toBeNull();
+  setId("team-git");
+  expect(credentials()).toBeNull();
+  check();
+  await waitFor(() => expect(credentials()).toBeTruthy());
+  fireEvent.change(credentials()!, { target: { value: "private-reference" } });
+  setId("different");
+  expect(credentials()).toBeNull();
+  expect(projectAction("create-gitlab")).toBeNull();
+  expect(f.mock.calls.slice(4).every(([, init]) => init.method === "GET" && !init.body)).toBe(true);
+});
+
 async function openGitLab() {
   await openPicker();
   await waitFor(() => expect(screen.queryByText(/正在读取已授权的连接|Loading authorized connections/)).toBeNull());
@@ -5639,6 +5840,10 @@ async function openGitLab() {
   const change = (field: string, value: string) => fireEvent.change(
     document.querySelector<HTMLInputElement>('input[name="gitlab-' + field + '"]')!, { target: { value } });
   change("id", "team-git");
+  expect(document.querySelector('[name="gitlab-ref"]')).toBeNull();
+  fireEvent.click(projectAction("check-connection-access"));
+  await waitFor(() => expect(projectAction("create-gitlab")).toBeTruthy());
+  expect(document.activeElement).toBe(document.querySelector('[name="gitlab-origin"]'));
   change("ref", gitLabSpec.fetchCredentialRef);
   for (const invalid of ["http://git.example", "https://git.example/acme/api", "https://name@git.example", "https://localhost"]) {
     change("origin", invalid);
@@ -5657,33 +5862,36 @@ it("connects GitLab by reference and binds only the confirmed subgroup repositor
     repositoryPath: "shop/eu/shipping", trustedDefaultBranch: "release/stable" };
   const key = "team-git-" + spec.externalRepositoryId;
   const item = { ...repoItem(key), metadata: { ...repoItem(key).metadata, name: key }, spec };
-  const f = await visitRepositories([repoPage([]), repoPage([]), refused(503), Response.json(gitLabConnection, { status: 201 }),
+  const f = await visitRepositories([repoPage([]), repoPage([]), Response.json(setupAccess), refused(503), Response.json(gitLabConnection, { status: 201 }),
     Response.json({ ...discoveryPage, sourceConnectionId: "team-git", items: [spec] }), Response.json(item, { status: 201 })]);
   await openGitLab();
   await waitFor(() => expect(repositoryError()).toBeTruthy());
-  expect(f.mock.calls[4]![0]).toBe(installedRoutes.devops + "source-connections");
-  expect(JSON.parse(f.mock.calls[4]![1].body)).toEqual({ id: "team-git", name: "team-git", spec: gitLabSpec });
+  expect(f.mock.calls[4]![0]).toBe(sourceDirectoryPath + "/team-git/creation-access");
+  expect(f.mock.calls[4]![1].method).toBe("GET");
+  expect(f.mock.calls[5]![0]).toBe(installedRoutes.devops + "source-connections");
+  expect(JSON.parse(f.mock.calls[5]![1].body)).toEqual({ id: "team-git", name: "team-git", spec: gitLabSpec });
   fireEvent.click(projectAction("create-gitlab"));
   await waitFor(() => expect(projectAction("discover-repositories")?.disabled).toBe(false));
   expectPickerStep(1);
   expect(sourceChoices().map(input => [input.value, input.checked])).toEqual([["team-git", true]]);
   expect(document.querySelector('[name="source-connection-id"]')).toBeNull();
   expect(projectAction("manage-gitlab")).toBeTruthy();
-  expect(f.mock.calls[5]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[4]![1].headers["Idempotency-Key"]);
-  expect(f).toHaveBeenCalledTimes(6);
+  expect(f.mock.calls[6]![1].headers["Idempotency-Key"]).toBe(f.mock.calls[5]![1].headers["Idempotency-Key"]);
+  expect(f).toHaveBeenCalledTimes(7);
   fireEvent.click(projectAction("discover-repositories"));
   await waitFor(() => expect(selectedRepositories()).toHaveLength(1));
-  expect(f.mock.calls[6]![0]).toBe(sourceDirectoryPath + "/team-git/repositories?page=1");
+  expect(f.mock.calls[7]![0]).toBe(sourceDirectoryPath + "/team-git/repositories?page=1");
   fireEvent.click(selectedRepositories()[0]!);
   fireEvent.click(projectAction("review-repositories"));
-  expect(f).toHaveBeenCalledTimes(7);
+  expect(f).toHaveBeenCalledTimes(8);
+  expect(f.mock.calls.some(([path, options]) => path.endsWith("/repository-bindings") && options.method === "POST")).toBe(false);
   fireEvent.click(projectAction("confirm-repositories"));
   await waitFor(() => expect(document.querySelector('[data-binding-result="added"]')).toBeTruthy());
-  expect(JSON.parse(f.mock.calls[7]![1].body)).toEqual({ id: key, name: key, projectId: "sales", sourceConnectionVersion: 7, spec });
+  expect(JSON.parse(f.mock.calls[8]![1].body)).toEqual({ id: key, name: key, projectId: "sales", sourceConnectionVersion: 7, spec });
 });
 
 it("rejects a different GitLab origin on creation and clears the form on lost permission", async () => {
-  const f = await visitRepositories([repoPage([]), repoPage([sourceEast]),
+  const f = await visitRepositories([repoPage([]), repoPage([sourceEast]), Response.json(setupAccess),
     Response.json({ ...gitLabConnection, spec: { ...gitLabSpec, endpointOrigin: "https://different.example" } }, { status: 201 }),
     refused(403)]);
   await openGitLab();
@@ -5691,7 +5899,7 @@ it("rejects a different GitLab origin on creation and clears the form on lost pe
   expect(projectAction("discover-repositories")).toBeNull();
   fireEvent.click(projectAction("create-gitlab"));
   await waitFor(() => expect(document.querySelector("[data-gitlab-connection]")).toBeNull());
-  expect(f).toHaveBeenCalledTimes(6);
+  expect(f).toHaveBeenCalledTimes(7);
   expect(document.body.textContent).not.toContain(gitLabSpec.fetchCredentialRef);
 });
 
@@ -5994,7 +6202,7 @@ it("keeps one repository editor heading in the console and restores the original
     <ContentPage.Header title="DevOps" moduleTitle="Repositories" />
     <ContentPage.Body>
       <ProjectRepositories routes={installedRoutes} tenant="tenant" credential="browser" project={{ id: "sales", name: "Sales" }}
-        salesClosed={false} backLabel="Back to project" onBack={vi.fn()} onExpired={expire} />
+        salesClosed={false} backLabel="Back to project" onConnections={vi.fn()} onBack={vi.fn()} onExpired={expire} />
     </ContentPage.Body>
   </ContentPage></LocaleProvider>);
   await waitFor(() => expect(bindingRow("git:east-10")).toBeTruthy());
@@ -6230,7 +6438,8 @@ it("opens only the exact project by ID, keeping requirements and policy accessib
   expect(projectAction("compose").disabled).toBe(false);
   expect(projectAction("software-releases").disabled).toBe(true);
   fireEvent.click(projectAction("requirements"));
-  await waitFor(() => expect(projectAction("new-requirement")).toBeTruthy());
+  await waitFor(() => expect(document.querySelector("[data-project-requirements]")).toBeTruthy());
+  expect(projectAction("new-requirement")).toBeNull();
   fireEvent.click(projectAction("back"));
   fireEvent.click(projectAction("plan-policy"));
   await policyReady(0);
@@ -6448,6 +6657,225 @@ function changesAPI(read: (path: string) => Response | Promise<Response>) {
 const selectedRun = () => document.querySelector("section[data-flow-id]")?.getAttribute("data-flow-id");
 const selectStage = (key: string) => fireEvent.click(document.querySelector('button[data-stage="' + key + '"]')!);
 const reloadChanges = () => fireEvent.click(document.querySelector('[data-action="refresh-changes"]')!);
+
+const linkedMR = "https://gitlab." + "long-host-label-".repeat(3) + "example.test/shop/checkout/-/merge_requests/23";
+const linkedBinding = (id: string) => {
+  const record = repoItem(id, "gitlab-team");
+  const item = { ...record, status: { health: "READY", reason: "OBSERVED", observedAt: record.metadata.updatedAt } };
+  const site = { bindingDigest: digest, repositoryBindingId: id, repositoryPath: item.spec.repositoryPath, origin: new URL(linkedMR).origin };
+  return { item, site };
+};
+function pasteMR(input: HTMLElement, text: string) {
+  fireEvent.paste(input, { clipboardData: { getData: () => text } });
+}
+
+it("resolves a pasted GitLab MR across authorized pages without storing or forwarding the address", async () => {
+  const { item, site } = linkedBinding(archiveRow.repositoryBindingId);
+  const calls = changesAPI(path => {
+    if (path === "projects/sales/repository-bindings") return repoPage([repoItem("apple")], { nextAfter: "apple" });
+    if (path.endsWith("repository-bindings?after=apple")) return repoPage([item], { gitLab: [site] });
+    if (path.endsWith("/changes")) return listPage([archiveRow]);
+    if (path.includes("/changes?")) {
+      const query = new URLSearchParams(path.split("?")[1] ?? "");
+      return page([archiveRow], { projectId: "sales", changeNumber: Number(query.get("changeNumber")), bindingDigest: query.get("bindingDigest") ?? undefined });
+    }
+    return Response.json(archive);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
+  const input = screen.getByRole("searchbox") as HTMLInputElement;
+  expect(linkedMR.length).toBeGreaterThan(input.maxLength);
+  pasteMR(input, linkedMR);
+  expect(selectedRun()).toBeUndefined();
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(input.value).toBe("!23");
+  const run = document.querySelector("[data-run-id]")?.textContent;
+  expect(run).toContain(archiveRow.headCommit.slice(0, 8));
+  expect(run).not.toContain(archiveRow.repositoryBindingId);
+  expect(run).toContain("MR !23");
+  await waitFor(() => expect(document.querySelector("[data-flow-id]")?.textContent).toContain("MR !23"));
+  expect(document.querySelector("[data-action=clear-repository]")?.textContent).toContain(archiveRow.repositoryBindingId);
+  expect(calls.mock.calls.some(([url]) => url.endsWith("?repositoryBindingId=checkout-bind&bindingDigest=" + encodeURIComponent(digest) + "&changeNumber=23"))).toBe(true);
+  expect(JSON.stringify(window.history.state)).not.toContain(site.origin);
+  fireEvent.change(input, { target: { value: "MR !23" } });
+  expect(document.querySelector("[data-action=clear-repository]")).toBeNull();
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(calls.mock.calls.some(([url]) => url.endsWith("/changes?changeNumber=23"))).toBe(true);
+  expect(document.querySelector("[data-run-id]")?.textContent).toContain("MR #23");
+  expect(calls.mock.calls.every(([url]) => !url.includes("gitlab") && !url.includes("/merge_requests/"))).toBe(true);
+});
+
+it("rejects malformed, foreign and ambiguous GitLab MR links without a number-only fallback", async () => {
+  const east = linkedBinding("a-east"), west = linkedBinding("b-west");
+  const calls = changesAPI(path => path.endsWith("/repository-bindings") ?
+    repoPage([east.item, west.item], { gitLab: [east.site, west.site] }) :
+    path.endsWith("/changes") ? listPage([archiveRow]) : Response.json(archive));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
+  const input = screen.getByRole("searchbox");
+  const reads = calls.mock.calls.length;
+  for (const value of [linkedMR + "?token=private", linkedMR + "#private", linkedMR.replace("gitlab.", "private@gitlab."),
+    linkedMR.replace("shop", "other/../shop"), linkedMR + "00000000000000000", "!00023", "#9007199254740992"]) {
+    if (value.startsWith("http")) pasteMR(input, value);
+    else fireEvent.change(input, { target: { value } });
+    expect(document.querySelector("[data-mr-error]")).toBeTruthy();
+    expect(selectedRun()).toBeUndefined();
+    expect(JSON.stringify(window.history.state)).not.toContain("private");
+  }
+  expect(calls.mock.calls.length).toBe(reads);
+  pasteMR(input, linkedMR.replace("gitlab.", "other."));
+  await screen.findByText(/没有可核对的仓库|No verifiable repository/);
+  pasteMR(input, linkedMR);
+  await screen.findByText(/多个仓库绑定|Multiple bindings/);
+  expect(calls.mock.calls.slice(reads).every(([url]) => url.endsWith("/repository-bindings"))).toBe(true);
+  expect(document.querySelector("[data-run-id]")).toBeNull();
+});
+
+it("discards a late GitLab MR lookup and rejects a wrong MR or binding digest in the page", async () => {
+  const { item, site } = linkedBinding(archiveRow.repositoryBindingId);
+  let finish!: (value: Response) => void;
+  const late = new Promise<Response>(resolve => { finish = resolve; });
+  let requests = 0;
+  const calls = changesAPI(path => {
+    if (path.endsWith("/repository-bindings")) return ++requests === 1 ? late : repoPage([item], { gitLab: [site] });
+    if (path.endsWith("/changes")) return listPage([archiveRow]);
+    if (path.includes("/changes?")) return page([archiveRow], {
+      projectId: "sales", changeNumber: path.includes("changeNumber=24") ? 24 : 23
+    });
+    return Response.json(archive);
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  fireEvent.click(document.querySelector('[data-search-toggle="flow-search"]')!);
+  const input = screen.getByRole("searchbox") as HTMLInputElement;
+  pasteMR(input, linkedMR);
+  await waitFor(() => expect(requests).toBe(1));
+  fireEvent.change(input, { target: { value: "!24" } });
+  await act(async () => finish(repoPage([item], { gitLab: [site] })));
+  await screen.findByText(/无法确认交付结果|could not be verified/);
+  expect(input.value).toBe("!24");
+  expect(document.querySelector("[data-run-id]")).toBeNull();
+  pasteMR(input, linkedMR);
+  await screen.findByText(/无法确认交付结果|could not be verified/);
+  expect(requests).toBe(2);
+  expect(document.querySelector("[data-run-id]")).toBeNull();
+  expect(calls.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(1);
+});
+
+it("opens the exact archive directly from a task, keeps regular selections on demand, and clears output after revocation", async () => {
+  let denied = false;
+  const logPath = "runs/" + runId + "/logs?afterSequence=0";
+  const fetcher = changesAPI(path => path.startsWith("projects/sales/changes?") ? listPage([archiveRow]) :
+    path === logPath ? Response.json(chunks(0, 1).page) :
+    denied ? Response.json({}, { status: 403 }) : Response.json(path === timingPath ? timing : timed));
+  const back = vi.fn();
+  const logView = (q: string, task: boolean) => <LocaleProvider>
+    <ProjectChanges view="logs" tenant="tenant" routes={installedRoutes} credential="browser" fromTask={task}
+      directory={{ projects: [{ id: "sales", name: "Sales" }], connections: [], pipelines: [{ id: "orders", projectId: "sales", name: "Orders" }] }}
+      backLabel="Back to task" onBack={back} onExpired={vi.fn()} onRelated={vi.fn()} visit={vi.fn()}
+      location={{ project: "sales", mode: "changes", filters: { q, status: "", pipelineId: "orders" }, cursors: [],
+        selection: { pipelineId: "orders", runId } }} />
+  </LocaleProvider>;
+  const rendered = render(logView(runId, false));
+  const logButton = () => document.querySelector("[data-action=read-log]");
+  await waitFor(() => expect(logButton()?.getAttribute("aria-expanded")).toBe("false"));
+  rendered.rerender(logView("orders", true));
+  await waitFor(() => expect(logButton()?.getAttribute("aria-expanded")).toBe("false"));
+  expect(fetcher.mock.calls.some(([path]) => path.includes("/logs?"))).toBe(false);
+  rendered.rerender(logView(runId, true));
+  await waitFor(() => expect(document.querySelector("[data-log-run] pre")?.textContent).toContain("trace 1"));
+  expect(document.querySelector("[data-run-id], [name=flow-search]")).toBeNull();
+  fireEvent.click(screen.getByText("Back to task"));
+  expect(back).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls.some(([path]) => path.endsWith(timingPath))).toBe(false);
+  fireEvent.click(document.querySelector("[data-action=change-timing]")!);
+  await waitFor(() => expect(document.querySelector("[data-change-timing=ready]")).toBeTruthy());
+  denied = true;
+  fireEvent.click(document.querySelector("[data-action=refresh-timing]")!);
+  await waitFor(() => expect(logButton()).toBeNull());
+  expect(document.querySelector("[data-log-run] pre")).toBeNull();
+  expect(fetcher.mock.calls.filter(([url]) => url.endsWith(logPath))).toHaveLength(1);
+});
+
+it("selects an exact on-page original without a separate lookup and keeps the task off the replay", async () => {
+  const task = { id: "task-" + "b".repeat(32), title: "Check threshold", instanceId: "instance-" + "f".repeat(64), nodeId: "verify" };
+  changesAPI(path => path === "projects/sales/changes" ? listPage([retryRow, archiveRow]) :
+    Response.json({ ...(path.includes(replayId) ? failed : archive), task }));
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(projectAction("original-check")).toBeTruthy());
+  expect(projectAction("open-run-task")).toBeNull();
+  fireEvent.click(projectAction("original-check"));
+  await waitFor(() => expect(projectAction("open-run-task")?.textContent).toBe(task.title));
+  expect(projectAction("original-check")).toBeNull();
+  expect(document.querySelector("[data-run-id][aria-pressed=true]")?.getAttribute("data-run-id")).toBe(runId);
+});
+
+it("follows an off-page original on demand and returns to the same rerun stage without expanding the query", async () => {
+  const sourcePath = "projects/sales/changes/" + replayId + "/original?pipelineId=orders";
+  const task = { id: "task-" + "b".repeat(32), title: "Off-page task", instanceId: "instance-" + "f".repeat(64), nodeId: "verify" };
+  let revoked = false;
+  const read = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([retryRow], cursor);
+    if (path === "projects/sales/changes/" + replayId + "?pipelineId=orders") return Response.json(failed);
+    if (path === sourcePath) return revoked ? Response.json({}, { status: 403 }) : Response.json({ ...archive, task });
+    throw new Error("unexpected request");
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  selectStage("BUILD");
+  const lookups = () => read.mock.calls.filter(([url]) => url.endsWith(sourcePath));
+  expect(lookups()).toHaveLength(0);
+  fireEvent.click(projectAction("original-check"));
+  expect(selectedRun()).toBeUndefined();
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(document.querySelector("[data-run-id]")).toBeNull();
+  expect(document.querySelector("[data-stage=CHECK][aria-pressed=true]")).toBeTruthy();
+  expect(projectAction("open-run-task")?.textContent).toBe(task.title);
+  const back = () => fireEvent.click(screen.getByRole("button", { name: /返回重跑|Back to rerun/ }));
+  back();
+  expect(projectAction("open-run-task")).toBeNull();
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(document.querySelector("[data-stage=BUILD][aria-pressed=true]")).toBeTruthy();
+  expect(document.activeElement).toBe(projectAction("original-check"));
+  expect(lookups()).toHaveLength(1);
+  fireEvent.click(projectAction("original-check"));
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  revoked = true;
+  reloadChanges();
+  expect(selectedRun()).toBeUndefined();
+  expect(screen.queryByText(task.title)).toBeNull();
+  await waitFor(() => expect(lookups()).toHaveLength(3));
+  expect(document.querySelector("[data-flow-id], [data-action=open-run-task]")).toBeNull();
+  back();
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(read.mock.calls.some(([url]) => url.includes("after=") || url.includes("/changes/" + runId))).toBe(false);
+});
+
+it("rejects other checks of the same MR, nested reruns, changed inputs and impossible completion times", async () => {
+  const source = { ...failed, flow: { ...failed.flow, runId, replayOfRunId: undefined } };
+  let body: unknown = source;
+  const read = changesAPI(() => Response.json(body));
+  const client = deliveryClient("tenant", "browser", installedRoutes);
+  const check = () => client.originalChange("sales", retryRow, new AbortController().signal);
+  expect((await check()).flow.runId).toBe(runId);
+  const other = "pipeline-run-" + "c".repeat(48);
+  for (body of [
+    { ...source, repositoryBindingId: "other-binding" }, { ...source, inputDigest: "sha256:" + "1".repeat(64) },
+    ...[{ runId: other }, { replayOfRunId: other }, { headCommit: "1".repeat(40) }, { changeNumber: 42 },
+      { revisionDigest: "sha256:" + "2".repeat(64) }, { completedAt: undefined },
+      { completedAt: "2026-12-20T01:02:04Z" }].map(change => ({ ...source, flow: { ...source.flow, ...change } }))
+  ]) await expect(check()).rejects.toThrow();
+  read.mockClear();
+  await expect(client.originalChange("sales", archiveRow, new AbortController().signal)).rejects.toThrow();
+  expect(read).not.toHaveBeenCalled();
+});
 
 it("shows the exact unpublished result in project changes and clears it on loss of run access", async () => {
   let denied = false;
@@ -6928,7 +7356,7 @@ it("opens a verified delivery risk task on demand and clears it on another attem
   const ready = deliveryReport(["BUILDING", "PUBLISHING", "PUBLISHED", "DEPLOYING", "DEPLOY_FAILED", "ROLLING_BACK", "ROLLED_BACK"],
     { published: 1, deployFailed: 1, rolledBack: 1, timeToPublish: band(2), timeToRollback: band(1) });
   const id = "task-" + "4".repeat(32);
-  const page = { plan: { version: 0, iterations: [], requirements: [] }, canPlan: false, assigneeIds: ["user"], scope: archive.scope,
+  const page = { plan: { version: 0, iterations: [], requirements: [] }, canPlan: false, canDevelop: true, canRequestTest: true, assigneeIds: ["user"], scope: archive.scope,
     projectId: "sales", ownerId: "user", repositoryPath: "shop/app", targetBranch: "main", workflowName: "Check changes" };
   const task = { id, sourceConnectionId: "external", externalRepositoryId: "151", sourceDigest: digest, bindingDigest: digest,
     bindingId: checkSample.repositoryBindingId, sourceBranch: "feat/devops-candidates/" + id, tenantId: "tenant", projectId: "sales", ownerId: "user",
@@ -6936,7 +7364,17 @@ it("opens a verified delivery risk task on demand and clears it on another attem
     updatedAt: observedAt, title: "Boundary threshold", state: "IN_REVIEW", version: 5, mergeRequest: checkSample.changeNumber,
     baseCommit: "b".repeat(40), headCommit: "c".repeat(40) };
   const detail = (run: string) => Response.json({ ...page, items: [{ ...task, workflowState: "SUCCEEDED", instanceId: "instance-" + "f".repeat(64),
-    runs: [{ nodeId: "unit", pipelineId: checkSample.pipelineId, state: "SUCCEEDED", runId: run }] }] });
+    workflowTrace: { version: 1, start: { id: "instance-" + "f".repeat(64), workflowId: task.workflowId, revision: 2, digest,
+      at: observedAt, targets: { [checkSample.pipelineId]: { id: "rev1", revision: 1, contentDigest: digest } },
+      trigger: { scope: archive.scope, projectId: task.projectId, sourceConnectionId: task.sourceConnectionId, externalRepositoryId: task.externalRepositoryId,
+        repositoryBindingId: task.bindingId, repositoryBindingDigest: digest, sourceBranch: task.sourceBranch, targetBranch: task.targetBranch,
+        change: { number: task.mergeRequest, action: "UPDATED", headCommit: task.headCommit, trustedBaseCommit: task.baseCommit } } },
+      graph: { stages: [{ id: "s", name: "Tests" }], nodes: [{ id: "unit", name: "Unit tests", stageId: "s", kind: "PIPELINE", kindVersion: 1,
+        needs: [], mode: "INVOKE", pipelineId: checkSample.pipelineId }] },
+      events: [{ sequence: 1, nodeId: "unit", kind: "PIPELINE_INVOKED", recordedAt: observedAt, runId: run, inputDigest: digest },
+        { sequence: 2, nodeId: "unit", kind: "PIPELINE_COMPLETED", recordedAt: observedAt, runId: run, inputDigest: digest, outcome: "SUCCEEDED" }] },
+    runs: [{ nodeId: "unit", name: "Unit tests", pipelineId: checkSample.pipelineId, state: "SUCCEEDED", runId: run,
+      check: { checkState: "SUCCEEDED", inputDigest: digest, revisionDigest: digest, startedAt: observedAt, completedAt: observedAt } }] }] });
   const fetcher = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
     .mockImplementationOnce(async url => insightLimit(url))
     .mockResolvedValueOnce(Response.json({ ...ready, projectIds: ["sales"] }))
@@ -7253,7 +7691,10 @@ it("keeps six independent previews and archive batches separate by instance and 
     node: fileNode(id, attempt), content: "[stdout] preview-" + id + "/" + attempt + "\n" });
   const batch = (after: number, blocks: ReturnType<typeof fileBlock>[], previews?: unknown[]) => {
     const seq = blocks.at(-1)?.sequence ?? after;
-    const frame = { type: "PAGE", page: { ...chunks(after, seq).page, readAt: at, chunks: blocks }, previews };
+    // These frames use the live clock. Archive expiry must use that same clock.
+    const expiresAt = new Date(Date.parse(at) + 60_000).toISOString();
+    const frame = { type: "PAGE", page: { ...chunks(after, seq).page, readAt: at,
+      chunks: blocks.map(block => ({ ...block, expiresAt })) }, previews };
     return [frame, { ...insight(seq), observedAt: at }];
   };
   await act(async () => push(...batch(0, [], [sample("GO_TEST", at), sample("GO_VET", at),
@@ -8239,6 +8680,87 @@ it("cancels a late SBOM on close and removes untrusted details when download byt
   expect(createObjectURL).not.toHaveBeenCalled();
   expect(chainButton("download-sbom")).toBeNull();
   expect(screen.queryByText("example.test/box")).toBeNull();
+});
+
+it("keeps pipeline review scoped and returns through the exact original to the off-page rerun stage", async () => {
+  const read = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([retryRow], cursor);
+    if (path.endsWith("/" + replayId + "?pipelineId=orders")) return Response.json(failed);
+    if (path.endsWith("/" + replayId + "/original?pipelineId=orders")) return Response.json(archive);
+    if (path === "pipelines/orders/delivery?view=workbench") return Response.json(paired);
+    throw new Error("unexpected request");
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  selectStage("BUILD");
+  fireEvent.click(projectAction("original-check"));
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  selectStage("DEPLOY");
+  const start = read.mock.calls.length;
+  fireEvent.click(projectAction("open-pipeline"));
+  await screen.findByRole("button", { name: /回滚部署|Roll back deployment/ });
+  expect(selectedRun()).toBe(runId);
+  expect(document.querySelector("[data-stage=DEPLOY][aria-pressed=true]")).toBeTruthy();
+  expect(document.querySelector("select[name=pipeline]")).toBeNull();
+  expect(screen.queryByRole("button", { name: /管理执行器池|Manage executor pool/ })).toBeNull();
+  expect(read.mock.calls.slice(start).map(([url]) => url.split("/v1/")[1])).toEqual(["pipelines/orders/delivery?view=workbench"]);
+  fireEvent.click(document.querySelector(`button[data-run-id="${replayId}"]`)!);
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  fireEvent.click(screen.getByRole("button", { name: /刷新|Refresh/ }));
+  expect(selectedRun()).toBeUndefined();
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  fireEvent.click(screen.getByRole("button", { name: /返回原检查|Back to Original check/i }));
+  await waitFor(() => expect(selectedRun()).toBe(runId));
+  expect(document.activeElement).toBe(projectAction("open-pipeline"));
+  expect(document.querySelector("[data-stage=DEPLOY][aria-pressed=true]")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /返回重跑|Back to rerun/ }));
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  expect(document.querySelector("[data-stage=BUILD][aria-pressed=true]")).toBeTruthy();
+  expect(document.activeElement).toBe(projectAction("original-check"));
+});
+
+it("reauthorizes the selected pipeline failure and discards denied, changed and late causes", async () => {
+  const evidence = { ...failed, issue: { stage: "FETCH", reason: "SOURCE_UNAVAILABLE" } };
+  let lookup = () => Promise.resolve(Response.json(evidence));
+  const read = changesAPI(path => {
+    if (path === "projects/sales/changes") return listPage([retryRow]);
+    if (path.endsWith("/" + replayId + "?pipelineId=orders")) return lookup();
+    if (path === "pipelines/orders/delivery?view=workbench") return Response.json({
+      ...paired, checks: [{ ...paired.checks[0], state: "FAILED" }], flows: [failed.flow, paired.flows[1]] });
+    throw new Error("unexpected request");
+  });
+  render(changes());
+  fireEvent.click(await changesButton());
+  await waitFor(() => expect(selectedRun()).toBe(replayId));
+  const issue = () => document.querySelector("[data-check-issue=SOURCE_UNAVAILABLE]");
+  expect(issue()).toBeTruthy();
+  fireEvent.click(projectAction("open-pipeline"));
+  expect(issue()).toBeNull();
+  await waitFor(() => expect(issue()).toBeTruthy());
+  expect(read.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(2);
+  expect(JSON.stringify(window.history.state)).not.toContain("SOURCE_UNAVAILABLE");
+  const refresh = () => fireEvent.click(screen.getByRole("button", { name: /刷新|Refresh/ }));
+  lookup = async () => Response.json({}, { status: 403 });
+  refresh();
+  expect(issue()).toBeNull();
+  await screen.findByText(/当前账号无权查看这次检查|access to the cause/);
+  expect(selectedRun()).toBe(replayId);
+  lookup = async () => Response.json({ ...evidence, flow: { ...failed.flow, updatedAt: "2026-12-20T01:02:03.000001Z" } });
+  refresh();
+  await screen.findByText(/记录已变化|record has changed/i);
+  expect(issue()).toBeNull();
+  let resolve!: (value: Response) => void;
+  const waiting = new Promise<Response>(done => { resolve = done; });
+  lookup = () => waiting;
+  refresh();
+  await screen.findByText(/正在核对检查原因|Checking the cause/);
+  await waitFor(() => expect(read.mock.calls.filter(([url]) => url.includes("/changes/"))).toHaveLength(5));
+  fireEvent.click(document.querySelector(`button[data-run-id="${runId}"]`)!);
+  await act(async () => { resolve(Response.json(evidence)); await waiting; });
+  expect(selectedRun()).toBe(runId);
+  expect(issue()).toBeNull();
+  expect(read.mock.calls.some(([url]) => url.includes("/logs"))).toBe(false);
 });
 
 it("reads one exact historical run, preserves selection and rechecks the latest pipeline before any rollback", async () => {

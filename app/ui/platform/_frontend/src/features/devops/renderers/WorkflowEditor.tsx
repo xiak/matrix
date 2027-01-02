@@ -2,9 +2,10 @@
 
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type MouseEvent, type PointerEvent } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, ChevronDown, ChevronRight, LayoutTemplate, Library, List, Network, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, ChevronDown, ChevronRight, LayoutTemplate, Library, List, Network, Plus, Redo2, Trash2, Undo2, X } from "lucide-react";
 import { ActionMenu, Button, Checkbox, ChoiceGroup, CreateButton, Dialog, FormField, Input, Spinner, type ActionMenuItem } from "@ui/xiak";
-import { autoPosition, canReorder, connectionIssue, defaultParameters, maxExtent, maxOffset, nextId, nodeCodes, nodeKinds, relocateNode, validName, withLayout, type NodeKind, type WorkflowGraph, type WorkflowLayout, type WorkflowNode } from "../domain/workflowModel";
+import { autoPosition, canReorder, connectionIssue, defaultParameters, maxExtent, maxOffset, nextId, nodeCodes, nodeKinds, relocateNode, sameDefinition, validName, withLayout, type NodeKind, type WorkflowGraph, type WorkflowLayout, type WorkflowNode } from "../domain/workflowModel";
+import type { InvocationTarget } from "../domain/workflowModel";
 import type { Point, Size } from "./jobLayout";
 import type { Camera, TextWidth } from "./PipelineJobGraph";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -17,6 +18,8 @@ const CardParameters = memo(ParametersForm);
 type Stage = WorkflowGraph["stages"][number];
 type Add = { stage: string; after?: WorkflowNode; point?: CanvasPoint };
 type Selection = { stage: string; node?: string };
+type Snapshot = { graph: WorkflowGraph; choice: Selection };
+type EditHistory = { applied: WorkflowGraph; past: Snapshot[]; future: Snapshot[] };
 type Commands = {
   label: string; actions: ActionMenuItem[]; add(): void; full: boolean;
   input: string; output: string; linking: boolean; eligible?: boolean; begin(): void; connect(): void;
@@ -167,8 +170,8 @@ function move<T>(list: T[], from: number, to: number) {
   return next;
 }
 
-export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, leave, templates }: {
-  graph: WorkflowGraph; editable: boolean; onChange(graph: WorkflowGraph): void; pipelines: ResourceChoice[];
+export function WorkflowEditor({ graph, editable, onChange: apply, pipelines, targets = [], busy, leave, templates }: {
+  targets?: InvocationTarget[]; graph: WorkflowGraph; editable: boolean; onChange(graph: WorkflowGraph): void; pipelines: ResourceChoice[];
   busy: boolean; leave(): void; templates?: () => void;
 }) {
   const t = useTranslations("WorkflowModels");
@@ -265,6 +268,43 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  // Each discrete gesture contributes one immutable graph. A saved revision,
+  // another model or a refreshed definition has a new graph identity.
+  const [history, record] = useState<EditHistory>();
+  const typing = useRef<Element | null>(null);
+  const { past, future } = history?.applied === graph ? history : { past: [], future: [] };
+  function onChange(next: WorkflowGraph) {
+    if (!editable || sameDefinition(graph, next)) return;
+    const input = document.activeElement;
+    const field = input instanceof HTMLInputElement && ["text", "number"].includes(input.type) ? input : null;
+    const merge = field && field === typing.current && past.length > 0;
+    typing.current = field;
+    record({ applied: next, past: merge ? past : [...past.slice(-39), { graph, choice }], future: [] });
+    apply(next);
+  }
+  function restore(redo: boolean) {
+    if (!editable || busy || pending || menu || removal || drag.current || resizing) return;
+    const item = (redo ? future : past).at(-1);
+    if (!item) return;
+    typing.current = null;
+    cancelLink();
+    // The diagram can remount after a structural edit. Keep the next shortcut
+    // on the persistent surface when the focused control is about to disappear.
+    const active = document.activeElement;
+    if (!active?.closest("[data-action=undo-edit],[data-action=redo-edit]") ||
+        (redo ? future : past).length === 1) surface.current?.focus({ preventScroll: true });
+    const from = { graph, choice };
+    record({ applied: item.graph, past: redo ? [...past, from] : past.slice(0, -1),
+      future: redo ? future.slice(0, -1) : [...future, from] });
+    select(item.choice);
+    apply(item.graph);
+  }
+  const undoTools = editable && <div className={styles.history} role="group" aria-label={t("editHistory")}>
+    <Button data-action="undo-edit" size="small" iconOnly variant="ghost" aria-label={t("undo")} title={t("undo") + " (Ctrl/⌘ Z)"}
+      aria-keyshortcuts="Control+Z Meta+Z" disabled={!past.length} onClick={() => restore(false)}><Undo2 aria-hidden /></Button>
+    <Button data-action="redo-edit" size="small" iconOnly variant="ghost" aria-label={t("redo")} title={t("redo") + " (Ctrl/⌘ Shift Z)"}
+      aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={!future.length} onClick={() => restore(true)}><Redo2 aria-hidden /></Button>
+  </div>;
   const compact = width < 680;
   const grouped = compact || list;
   function closeInspector() {
@@ -287,13 +327,14 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     onChange({ stages: [...stages, added], nodes });
     focusName({ stage: added.id });
   }
-  function add(kind: NodeKind) {
+  function add(kind: NodeKind, shared?: InvocationTarget) {
     if (!pending || !editable || full) return;
     cancelLink();
     const { after, stage } = pending;
     const target = stages.find(s => s.id === stage) ?? stageAfter();
     const added: WorkflowNode = { id: nextId("n", nodes), name: t(`kind.${kind}`), stageId: target.id, kindVersion: 1,
-      needs: after ? [after.id] : [], ...defaultParameters(kind) };
+      needs: after ? [after.id] : [], ...(shared ? { kind: "PIPELINE", name: shared.name, mode: "INVOKE",
+        pipelineId: shared.pipelineId, pipelineRevision: shared.pipelineRevision } : defaultParameters(kind)) };
     onChange({ stages: stage ? stages : [...stages, target], nodes: [...nodes, added] });
     showLibrary(undefined);
     focusName({ stage: target.id, node: added.id });
@@ -466,7 +507,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
   const topology = JSON.stringify([stages.map(s => s.id), nodes.map(n => [n.id, n.needs])]);
   function context(e: MouseEvent | KeyboardEvent) {
     const target = e.target as HTMLElement;
-    if (!editable || !surface.current?.contains(target) || target.closest("input,textarea,select,[contenteditable],[role=combobox],[data-step-for]")) return;
+    if (!editable || !surface.current?.contains(target) || target.closest("[data-action=undo-edit],[data-action=redo-edit],input,textarea,select,[contenteditable],[role=combobox],[data-step-for]")) return;
     const card = target.closest<HTMLElement>("[data-job]");
     const node = card?.querySelector<HTMLElement>("[data-model-node]");
     const stage = target.closest<HTMLElement>("[data-stage-header]")?.dataset.stageHeader;
@@ -491,8 +532,19 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     ...(templates ? [{ id: "model-templates", label: t("templates"), Icon: LayoutTemplate, disabled: busy, onSelect: templates }] : [])
   ];
 
-  return <section data-model-editor className={styles.editor}
+  return <section data-model-editor className={styles.editor} onBlurCapture={() => { typing.current = null; }}
     onKeyDownCapture={e => {
+      if (editable && (e.ctrlKey || e.metaKey) && !e.altKey && !e.nativeEvent.isComposing &&
+          !pending && !menu && !removal && e.target instanceof HTMLElement && e.currentTarget.contains(e.target) &&
+          !e.target.closest("input, textarea, select, [contenteditable], [role=combobox], [role=dialog], [role=menu]")) {
+        const key = e.key.toLowerCase();
+        if (key === "z" || key === "y" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) restore(key === "y" || e.shiftKey);
+          return;
+        }
+      }
       if (e.key === "Escape" && !pending && !removal && (source || drag.current)) {
         dropClick.current = !!drag.current;
         cancelLink();
@@ -503,7 +555,8 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
         <div className={styles.collapsed}>
           <ActionMenu iconOnly label={t("tools")} disabled={busy} size="small" actions={tools} />
         </div>
-        <strong>{t("canvas")}</strong><small>{t("only")}</small>
+        <strong>{t("canvas")}</strong><small>{t("design")}</small>
+        {grouped && undoTools}
       </div>
       {!compact && <Button variant="ghost" size="small" data-action="toggle-layout" onClick={() => toggle(!list)}>
         {list ? <Network /> : <List />}{t(list ? "canvas" : "list")}</Button>}
@@ -525,6 +578,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
         onPointerUpCapture={drop} onPointerCancelCapture={cancelLink}
         onClickCapture={e => { if (dropClick.current && e.detail) { dropClick.current = false; e.stopPropagation(); } }}
         onContextMenuCapture={context} onKeyDownCapture={e => { if (contextKey(e)) context(e); }}>
+        {!grouped && undoTools}
         {editable && <div role="status" className={styles.linkInfo}>
           {source ? <>{source.name} · {t("toInput")} <Button size="small" variant="ghost" onClick={cancelLink}>{t("cancel")}</Button></> :
             notice ? t(notice) : null}
@@ -624,7 +678,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     </div>
     {menu && menuNode && editable && <NodeActions point={menu.point} close={() => showMenu(undefined)}
       commands={commands(menuNode, stages.findIndex(s => s.id === menuNode.stageId), menu.point)} />}
-    {pending && editable && <NodeLibrary point={pending.point} destination={[pending.after?.name, destination].filter(Boolean).join(" → ")}
+    {pending && editable && <NodeLibrary targets={targets} point={pending.point} destination={[pending.after?.name, destination].filter(Boolean).join(" → ")}
       close={() => showLibrary(undefined)} choose={add} />}
     {removal && editable && <Dialog open title={t("deleteNode")} closeLabel={t("close")} onClose={() => remove(undefined)}
       footer={<><Button variant="secondary" onClick={() => remove(undefined)}>{t("cancel")}</Button>

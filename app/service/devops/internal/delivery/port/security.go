@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	devopsv1 "github.com/xiak/matrix/api/devops/v1"
@@ -173,6 +174,46 @@ type ProjectReviews interface {
 // ProjectActors resolves decision evidence, never arbitrary principal IDs.
 type ProjectActors interface {
 	ResolveProjectActors(context.Context, string, iamv1.ResolveProjectActorsRequest) (iamv1.ProjectActors, error)
+}
+
+// ProjectActor is a display value. Decision references stay inside the service.
+type ProjectActor struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+}
+
+// ProjectActorNames binds one IAM batch to the viewer and the exact pair of
+// principal and project read receipt. A missing name cannot change access.
+func (a Authorization) ProjectActorNames(ctx context.Context, authority ProjectActors, credential string, evidence map[string]string, participants ...string) []ProjectActor {
+	if authority == nil || ctx.Err() != nil || a.Subject.Kind != devopsv1.SubjectUser ||
+		ValidateAuthorizationForRequest(a, iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, devopsv1.ResourceID(a.Resource.ID)) != nil {
+		return nil
+	}
+	var ids []string
+	q := iamv1.ResolveProjectActorsRequest{ProjectID: a.Resource.ID, ViewerDecisionID: a.DecisionID}
+	for _, id := range participants {
+		if id != "" && evidence[id] != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+			q.DecisionIDs = append(q.DecisionIDs, evidence[id])
+		}
+	}
+	if iamv1.ValidateResolveProjectActorsRequest(q) != nil {
+		return nil
+	}
+	result, err := authority.ResolveProjectActors(ctx, credential, q)
+	if err != nil || ctx.Err() != nil || iamv1.CheckProjectActors(q, iamv1.AccountID(a.TenantID), result) != nil {
+		return nil
+	}
+	var actors []ProjectActor
+	for _, id := range ids {
+		for _, actor := range result.Actors {
+			if actor.ID == id && actor.DecisionID == evidence[id] {
+				actors = append(actors, ProjectActor{ID: id, Username: actor.Username})
+				break
+			}
+		}
+	}
+	return actors
 }
 
 func ValidateAuthorizationRequest(value AuthorizationRequest) error {

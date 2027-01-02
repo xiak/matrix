@@ -15,6 +15,8 @@ export type UserReferenceProps = {
   label?: string;
   /** Place beside a username that already navigates to a user detail page. */
   iconOnly?: boolean;
+  /** Keep distinguishing suffixes visible in a narrow owner column. */
+  wrap?: boolean;
 };
 
 // Render only the identity supplied by the caller's authorized view. A stale
@@ -23,7 +25,7 @@ export function UserReference(props: UserReferenceProps) {
   return <Reference key={JSON.stringify([props.userId, props.username])} {...props} />;
 }
 
-function Reference({ userId, username, label, iconOnly }: UserReferenceProps) {
+function Reference({ userId, username, label, iconOnly, wrap }: UserReferenceProps) {
   const t = useTranslations("UserReference");
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -36,7 +38,7 @@ function Reference({ userId, username, label, iconOnly }: UserReferenceProps) {
     trigger.current?.focus({ preventScroll: true });
   }
   return <>
-    <button type="button" ref={trigger} className={styles.trigger} data-icon={iconOnly || undefined}
+    <button type="button" ref={trigger} className={styles.trigger} data-icon={iconOnly || undefined} data-wrap={wrap || undefined}
       aria-label={title} title={title} aria-expanded={!!container} aria-haspopup="dialog"
       aria-controls={container ? id : undefined}
       onClick={(event) => {

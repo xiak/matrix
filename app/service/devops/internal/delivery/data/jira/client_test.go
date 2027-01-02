@@ -369,54 +369,92 @@ func TestJiraInstalledTeamCredentialIsExplicitAndVersioned(t *testing.T) {
 	}
 	team := port.JiraPrincipal{Tenant: app.Tenant, Project: app.Project}
 	login := port.Authorization{TenantID: team.Tenant, Subject: devops.SubjectRef{ID: "alice", Kind: devops.SubjectUser}, DecisionID: "decision"}
-	c, err := install(app)
+	// A team may connect a single managed service without registering an
+	// interactive application. Incomplete OAuth settings must not fall back.
+	managed := app
+	managed.ClientID, managed.ClientSecret, managed.Redirect = "", "", ""
+	for _, mutate := range []func(*Application){
+		func(a *Application) { a.ClientID = app.ClientID },
+		func(a *Application) { a.ClientSecret = app.ClientSecret },
+		func(a *Application) { a.Redirect = app.Redirect },
+		func(a *Application) { a.ServiceToken = "" },
+	} {
+		bad := managed
+		mutate(&bad)
+		if _, err := install(bad); err == nil {
+			t.Fatal("partial authorization route accepted")
+		}
+	}
+	other = managed
+	other.Project = "independent"
+	other.Key = bytes.Repeat([]byte{3}, 32)
+	c, err := install(managed, other)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("unrelated service connections must not share a personal grant", err)
 	}
-	c.http.Transport = server.Client().Transport
-	manage := func(op string, expected uint64) (port.JiraAccount, error) {
-		return c.Account(t.Context(), team, login, port.JiraAccountCommand{Action: op, Team: true, Expected: &expected})
+	personal := team
+	personal.Member = login.Subject.ID
+	for _, operation := range []string{"STATUS", "AUTHORIZE", "EXCHANGE"} {
+		if _, err := c.Account(t.Context(), personal, login, port.JiraAccountCommand{Action: operation}); err != domain.ErrJiraDenied {
+			t.Fatal("service credential exposed through personal route", operation, err)
+		}
 	}
-	if _, err := manage("AUTHORIZE", 0); err == nil {
-		t.Fatal("managed connection accepted oauth")
+	if _, _, err := c.Issue(t.Context(), personal, managed.OnlyIssue, false); err != domain.ErrJiraDenied || requests.Load() != 0 {
+		t.Fatal("personal import reached the service account")
 	}
-	if _, _, err := c.Issue(t.Context(), team, "OPS-5", true); err == nil || requests.Load() != 0 {
-		t.Fatal("implicit use before enable")
-	}
-	v, err := manage("ENABLE", 0)
-	if err != nil || v.Status != "CONNECTED" || !v.Managed || v.AllowsTransition {
-		t.Fatal("enable read-only", err)
-	}
-	old, moves, err := c.Issue(t.Context(), team, "OPS-5", true)
-	if err != nil || !old.Valid() || len(moves) != 0 {
-		t.Fatal("unexpected service scope", err)
-	}
-	prior := requests.Load()
-	app.ServiceToken = "installed-next"
-	c, err = install(app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.http.Transport = server.Client().Transport
-	if _, _, err := c.Issue(t.Context(), team, "OPS-5", false); err != domain.ErrJiraChanged || requests.Load() != prior {
-		t.Fatal("replaced service token was automatically trusted")
-	}
-	state, err := manage("STATUS", 0)
-	if err != nil || state.Status != "INVALID" || state.Version != v.Version || requests.Load() != prior {
-		t.Fatal("rotation not visible to team")
-	}
-	if _, err := manage("ENABLE", v.Version); err == nil {
-		t.Fatal("overwrote current connection")
-	}
-	off, err := manage("DISCONNECT", v.Version)
-	if err != nil || off.Status != "UNLINKED" {
-		t.Fatal("disconnect", err)
-	}
-	if _, err := manage("ENABLE", off.Version); err != nil {
-		t.Fatal(err)
-	}
-	current, _, err := c.Issue(t.Context(), team, "OPS-5", false)
-	if err != nil || !current.Valid() || old.Revision.Grant == current.Revision.Grant {
-		t.Fatal("operation can cross service identities")
+	for name, app := range map[string]Application{"service": managed, "service_and_personal": app} {
+		t.Run(name, func(t *testing.T) {
+			requests.Store(0)
+			c, err := install(app)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.http.Transport = server.Client().Transport
+			manage := func(op string, expected uint64) (port.JiraAccount, error) {
+				return c.Account(t.Context(), team, login, port.JiraAccountCommand{Action: op, Team: true, Expected: &expected})
+			}
+			if _, err := manage("AUTHORIZE", 0); err == nil {
+				t.Fatal("managed connection accepted oauth")
+			}
+			if _, _, err := c.Issue(t.Context(), team, "OPS-5", true); err == nil || requests.Load() != 0 {
+				t.Fatal("implicit use before enable")
+			}
+			v, err := manage("ENABLE", 0)
+			if err != nil || v.Status != "CONNECTED" || !v.Managed || v.AllowsTransition {
+				t.Fatal("enable read-only", err)
+			}
+			old, moves, err := c.Issue(t.Context(), team, "OPS-5", true)
+			if err != nil || !old.Valid() || len(moves) != 0 {
+				t.Fatal("unexpected service scope", err)
+			}
+			prior := requests.Load()
+			app.ServiceToken = "installed-next"
+			c, err = install(app)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.http.Transport = server.Client().Transport
+			if _, _, err := c.Issue(t.Context(), team, "OPS-5", false); err != domain.ErrJiraChanged || requests.Load() != prior {
+				t.Fatal("replaced service token was automatically trusted")
+			}
+			state, err := manage("STATUS", 0)
+			if err != nil || state.Status != "INVALID" || state.Version != v.Version || requests.Load() != prior {
+				t.Fatal("rotation not visible to team")
+			}
+			if _, err := manage("ENABLE", v.Version); err == nil {
+				t.Fatal("overwrote current connection")
+			}
+			off, err := manage("DISCONNECT", v.Version)
+			if err != nil || off.Status != "UNLINKED" {
+				t.Fatal("disconnect", err)
+			}
+			if _, err := manage("ENABLE", off.Version); err != nil {
+				t.Fatal(err)
+			}
+			current, _, err := c.Issue(t.Context(), team, "OPS-5", false)
+			if err != nil || !current.Valid() || old.Revision.Grant == current.Revision.Grant {
+				t.Fatal("operation can cross service identities")
+			}
+		})
 	}
 }

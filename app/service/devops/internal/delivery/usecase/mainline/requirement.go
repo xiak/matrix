@@ -26,7 +26,7 @@ type RequirementRecord struct {
 type RequirementView struct {
 	domain.Requirement
 	DeliveryCheck *domain.RequirementDelivery `json:"deliveryCheck,omitempty"`
-	Actors        []ReleaseActor              `json:"actors,omitempty"`
+	Actors        []port.ProjectActor         `json:"actors,omitempty"`
 }
 
 type RequirementFilter struct {
@@ -393,7 +393,7 @@ func (l Ledger) Requirement(ctx context.Context, credential string, project devo
 		ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer cancel()
 		evidence := map[string]string{out.Owner: result.OwnerDecision, out.Actor: result.Decisions[0]}
-		out.Actors = l.projectActors(ctx, credential, a, evidence, out.Owner, out.Actor)
+		out.Actors = a.ProjectActorNames(ctx, l.Actors, credential, evidence, out.Owner, out.Actor)
 	}
 	return out, nil
 }

@@ -739,6 +739,50 @@ func TestCheckTimingSeparatesWaitsAndAttempts(t *testing.T) {
 	}
 }
 
+func TestCheckIssueUsesOnlyTheRecordedStageAndTrial(t *testing.T) {
+	r := lifecycleRun(t)
+	move := func(run devopsv1.PipelineRun, state devopsv1.PipelineRunState, reason devopsv1.PipelineRunReason) devopsv1.PipelineRun {
+		t.Helper()
+		v, err := AdvancePipelineRun(run, state, reason, run.UpdatedAt.Add(time.Microsecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if issue, err := InspectCheck(r); issue != nil || err != nil {
+		t.Fatal(issue, err)
+	}
+	fetch := move(r, devopsv1.PipelineRunFetching, "")
+	unavailable := move(fetch, devopsv1.PipelineRunFailed, devopsv1.PipelineRunReasonSourceUnavailable)
+	for _, trial := range []*devopsv1.MergeTrial{nil, {Status: "UNAVAILABLE"}, {Status: "CONFLICT"}} {
+		unavailable.MergeTrial = trial
+		got, err := InspectCheck(unavailable)
+		if err != nil || got == nil || got.Stage != "FETCH" || got.Reason != "SOURCE_UNAVAILABLE" || got.MergeConflict != (trial != nil && trial.Status == "CONFLICT") {
+			t.Fatal(got, err)
+		}
+	}
+	unavailable.MergeTrial = nil
+	unavailable.Status.Reason = devopsv1.PipelineRunReasonExecutorUnavailable
+	if issue, err := InspectCheck(unavailable); issue != nil || err == nil {
+		t.Fatal("invented executor failure during checkout", issue)
+	}
+	verify := move(fetch, devopsv1.PipelineRunVerifying, "")
+	report := move(verify, devopsv1.PipelineRunReporting, "")
+	for _, reason := range []devopsv1.PipelineRunReason{devopsv1.PipelineRunReasonVerificationFailed, devopsv1.PipelineRunReasonReportConflict, devopsv1.PipelineRunReasonReportUnavailable} {
+		got, err := InspectCheck(move(report, devopsv1.PipelineRunFailed, reason))
+		if err != nil || got == nil || got.Reason != reason || got.Stage != "REPORT" || got.MergeConflict {
+			t.Fatal(got, err)
+		}
+	}
+	uncertain := move(report, devopsv1.PipelineRunReconciling, devopsv1.PipelineRunReasonExternalEffectUncertain)
+	manual := move(uncertain, devopsv1.PipelineRunManualIntervention, devopsv1.PipelineRunReasonReconciliationExhausted)
+	for _, v := range []devopsv1.PipelineRun{uncertain, manual} {
+		if got, err := InspectCheck(v); err != nil || got == nil || got.Reason != v.Status.Reason {
+			t.Fatal(got, err)
+		}
+	}
+}
+
 func TestPipelineRunLifecycleSuccessAndReconciliationPaths(t *testing.T) {
 	run := lifecycleRun(t)
 	steps := []struct {

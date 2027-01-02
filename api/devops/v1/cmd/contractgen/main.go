@@ -126,8 +126,13 @@ func buildDocument() object {
 			"RepositoryBinding":              openapi31.StructType[devopsv1.RepositoryBinding](),
 			"RepositoryAddress":              openapi31.StructType[devopsv1.RepositoryAddress](),
 			"RepositoryCandidates":           openapi31.StructType[devopsv1.RepositoryCandidates](),
+			"RepositoryConnection":           openapi31.StructType[devopsv1.RepositoryConnection](),
+			"RepositoryConnectionPage":       openapi31.StructType[devopsv1.RepositoryConnectionPage](),
 			"RepositorySource":               openapi31.StructType[devopsv1.RepositorySource](),
 			"RepositorySourcePage":           openapi31.StructType[devopsv1.RepositorySourcePage](),
+			"GitLabWeb":                      openapi31.StructType[devopsv1.GitLabWeb](),
+			"RepositoryDirectoryAccess":      openapi31.StructType[devopsv1.RepositoryDirectoryAccess](),
+			"SourceCreationAccess":           openapi31.StructType[devopsv1.SourceCreationAccess](),
 			"RepositoryBindingPage":          openapi31.StructType[devopsv1.RepositoryBindingPage](),
 			"CreateRepositoryBindingRequest": openapi31.StructType[devopsv1.CreateRepositoryBindingRequest](),
 			"UpdateRepositoryBindingRequest": openapi31.StructType[devopsv1.UpdateRepositoryBindingRequest](),
@@ -172,25 +177,28 @@ func buildDocument() object {
 
 func buildPaths() object {
 	return object{
-		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":                        object{"get": softwareReleaseOperation(false, false)},
-		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":                  object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
-		"/v1/projects/{projectId}/requirements":                                           object{"get": requirementOperation(false, false)},
-		"/v1/projects/{projectId}/release-integration":                                    object{"get": releaseIntegrationOperation(), "post": jointOperation()},
-		"/v1/projects/{projectId}/requirements/{requirementId}/verifications":             workflowVerifications(),
-		"/v1/projects/{projectId}/requirements/{requirementId}/integration":               object{"get": integrationOperation(), "post": integrationDecisionOperation()},
-		"/v1/projects/{projectId}/requirements/{requirementId}":                           object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
-		"/v1/projects/{projectId}/source-connections":                                     object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
-		"/v1/projects/{projectId}/jira":                                                   object{"post": jiraOperation()},
-		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account": object{"post": gitLabAccountOperation()},
-		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories":   object{"get": repositoryCandidatesOperation(), "post": repositoryAddressOperation()},
-		"/v1/projects/{projectId}/repository-bindings":                                    object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
-		"/v1/projects/{projectId}/go-module-usage":                                        object{"get": moduleUsageOperation()},
-		"/v1/projects/{projectId}/check-metrics":                                          object{"get": checkMetricsOperation()},
-		"/v1/projects/{projectId}/changes":                                                object{"get": projectChangesOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/supply-chain":                           object{"get": supplyOperation(false)},
-		"/v1/projects/{projectId}/changes/{runId}/timing":                                 object{"get": timingOperation()},
-		"/v1/projects/{projectId}/changes/{runId}/sbom":                                   object{"get": supplyOperation(true)},
-		"/v1/projects/{projectId}/changes/{runId}":                                        object{"get": projectChangesOperation(true)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases":                         object{"get": softwareReleaseOperation(false, false)},
+		"/v1/projects/{projectId}/pipelines/{pipelineId}/releases/{tag}":                   object{"get": softwareReleaseOperation(true, false), "post": softwareReleaseOperation(true, true)},
+		"/v1/projects/{projectId}/requirements":                                            object{"get": requirementOperation(false, false)},
+		"/v1/projects/{projectId}/release-integration":                                     object{"get": releaseIntegrationOperation(), "post": jointOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}/verifications":              workflowVerifications(),
+		"/v1/projects/{projectId}/requirements/{requirementId}/integration":                object{"get": integrationOperation(), "post": integrationDecisionOperation()},
+		"/v1/projects/{projectId}/requirements/{requirementId}":                            object{"get": requirementOperation(true, false), "post": requirementOperation(true, true)},
+		"/v1/projects/{projectId}/repository-connections":                                  object{"get": repositoryDirectoryOperation("listProjectRepositoryConnections", "List discoverable connections and sources used by readable project repositories. Counts exclude unreadable repositories. Source labels require read and discovery access.", "RepositoryConnectionPage")},
+		"/v1/projects/{projectId}/source-connections":                                      object{"get": repositoryDirectoryOperation("listProjectRepositorySources", "List connections authorized for repository discovery without contacting the remote or requiring an executor", "RepositorySourcePage")},
+		"/v1/projects/{projectId}/jira":                                                    object{"post": jiraOperation()},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/creation-access": object{"get": sourceCreationAccessOperation()},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account":  object{"post": gitLabAccountOperation()},
+		"/v1/projects/{projectId}/source-connections/{sourceConnectionId}/repositories":    object{"get": repositoryCandidatesOperation(), "post": repositoryAddressOperation()},
+		"/v1/projects/{projectId}/repository-bindings":                                     object{"get": repositoryDirectoryOperation("listProjectRepositoryBindings", "List authorized repository bindings independently of pipelines and executors", "RepositoryBindingPage")},
+		"/v1/projects/{projectId}/go-module-usage":                                         object{"get": moduleUsageOperation()},
+		"/v1/projects/{projectId}/check-metrics":                                           object{"get": checkMetricsOperation()},
+		"/v1/projects/{projectId}/changes":                                                 object{"get": projectChangesOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/supply-chain":                            object{"get": supplyOperation(false)},
+		"/v1/projects/{projectId}/changes/{runId}/original":                                object{"get": originalChangeOperation()},
+		"/v1/projects/{projectId}/changes/{runId}/timing":                                  object{"get": timingOperation()},
+		"/v1/projects/{projectId}/changes/{runId}/sbom":                                    object{"get": supplyOperation(true)},
+		"/v1/projects/{projectId}/changes/{runId}":                                         object{"get": projectChangesOperation(true)},
 		"/v1/source-connections/{sourceConnectionId}/pool-claim": object{
 			"get":  deliveryOperation("planPoolClaim", "Read IAM delegation for claiming MR verification tasks in this pool", "", "PoolClaimPlan"),
 			"post": deliveryOperation("delegatePoolClaim", "Bind or revoke consent for claiming MR verification tasks", "PoolVerificationCommand", "PoolVerificationReceipt")},
@@ -253,10 +261,16 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
 			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
 		"/v1/projects/{projectId}/workflow-node-types": object{
-			"get": deliveryOperation("getWorkflowNodeTypes", "List built-in workflow node types and configuration limits", "", "WorkflowNodeCatalog"),
+			"get": deliveryOperation("getWorkflowNodeTypes", "List workflow node types and readable active project pipelines", "", "WorkflowNodeCatalog"),
+		},
+		"/v1/projects/{projectId}/workflow-node-types/pipelines/{pipelineId}": object{
+			"get": deliveryOperation("getPipelineInvocations", "List up to six authorized calls of a pinned pipeline in the latest 64 project runs", "", "InvocationHistory"),
+		},
+		"/v1/projects/{projectId}/workflow-instances": object{
+			"get": deliveryOperation("readWorkflowInstances", "List visible executions in the latest 20 starts for the project or an activation, or replay one exact instance without external issue data", "", "WorkflowHistory"),
 		},
 		"/v1/projects/{projectId}/workflow-models": object{
-			"get":  deliveryOperation("getWorkflowDefinitions", "List visible workflow models or read one revision", "", "WorkflowRead"),
+			"get":  deliveryOperation("getWorkflowDefinitions", "List visible workflow models, read a revision or compare its graph against an authorized earlier version", "", "WorkflowRead"),
 			"post": deliveryOperation("reviseWorkflow", "Save or activate a workflow definition without executing it", "WorkflowCommand", "WorkflowDefinition"),
 		},
 		"/v1/projects/{projectId}/release-templates": object{
@@ -420,7 +434,7 @@ func createOperation(operationID, summary, requestSchema, responseSchema string)
 
 func personalWorkOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "405", "409", "500", "503")
-	responses["200"] = response("Up to eight visible projects with pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision.", "PersonalWorkPage", nil)
+	responses["200"] = response("Up to eight visible projects with personal tasks, pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision.", "PersonalWorkPage", nil)
 	return object{"operationId": "listMyWork", "summary": "Read the current user's project work", "parameters": []any{object{"name": "after", "in": "query", "schema": object{"type": "string", "minLength": 1, "maxLength": 128}}}, "responses": responses}
 }
 
@@ -931,6 +945,13 @@ func jiraOperation() object {
 	return object{"operationId": "jiraAccess", "summary": "Authorize a personal or project Jira account or preview an issue", "parameters": []any{openapi31.PathIDParameter("projectId")}, "requestBody": openapi31.JSONRequestBody("JiraCommand"), "responses": responses}
 }
 
+func sourceCreationAccessOperation() object {
+	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "429", "500", "503")
+	responses["200"] = response("IAM permits creating this source ID. The ID may be occupied. Creation checks permission again.", "SourceCreationAccess", nil)
+	return object{"operationId": "checkSourceCreationAccess", "summary": "Check creation access without reading a connection or contacting the provider",
+		"parameters": []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("sourceConnectionId")}, "responses": responses}
+}
+
 func gitLabAccountOperation() object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "413", "415", "429", "500", "503")
 	responses["200"] = response("Personal GitLab authorization in this Matrix project. Credentials never appear in this view.", "GitLabAccountView", nil)
@@ -955,6 +976,9 @@ func repositoryDirectoryOperation(id, summary, schema string) object {
 	responses := openapi31.ProblemResponses("400", "401", "403", "404", "405", "409", "500", "503")
 	responses["200"] = response("Resources visible to the caller in ascending ID order.", schema, nil)
 	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "after", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Last visible ID from this directory in the selected project. Restart on 409."}}
+	if schema == "RepositoryBindingPage" {
+		params = append(params, object{"name": "sourceConnectionId", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Limit readable repositories to this source connection within the project."})
+	}
 	if schema == "RepositorySourcePage" {
 		params = append(params, object{"name": "origin", "in": "query", "schema": object{"type": "string", "maxLength": 512, "pattern": "^https://"}, "description": "Only authorized connections with this exact HTTPS origin. No provider request."})
 	}
@@ -965,10 +989,13 @@ func projectChangesOperation(detail bool) object {
 	id, summary, schema := "listProjectChanges", "List project checks in descending creation time and run ID order", "ProjectChangePage"
 	params := []any{openapi31.PathIDParameter("projectId"), object{"name": "pipelineId", "in": "query", "required": detail, "schema": openapi31.Ref("ResourceID")}}
 	if detail {
-		id, summary, schema = "getProjectChange", "Read the exact authorized run and its verified delivery receipts", "ProjectChangeDetail"
+		id, summary, schema = "getProjectChange", "Read the exact authorized run, verified receipts and optional independently authorized calling workflow", "ProjectChangeDetail"
 		params = append(params, pipelineRunIDParameter())
 	} else {
 		params = append(params,
+			object{"name": "repositoryBindingId", "in": "query", "schema": openapi31.Ref("ResourceID"), "description": "Restrict the search and its cursor to one repository binding."},
+			object{"name": "changeNumber", "in": "query", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "description": "Exact positive MR number in decimal without leading zeros. Mutually exclusive with q."},
+			object{"name": "bindingDigest", "in": "query", "schema": object{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}, "description": "Resolve a GitLab MR only against its readable current binding and the same frozen binding in each run. Requires repositoryBindingId and changeNumber."},
 			object{"name": "after", "in": "query", "schema": projectCursor(), "description": "Use nextAfter from the same authorized search. Restart on 409."},
 			object{"name": "status", "in": "query", "schema": openapi31.Ref("PipelineRunState"), "description": "Filter the check, independently of deployment."},
 			object{"name": "q", "in": "query", "schema": object{"type": "string", "maxLength": 96, "pattern": "^[!-~]([ -~]*[!-~])?$"}, "description": "Literal case-insensitive match on MR number, head commit, run, pipeline or binding ID."})
@@ -1013,6 +1040,14 @@ func checkMetricsOperation() object {
 			object{"name": "until", "in": "query", "required": true, "schema": checkSecond(), "description": "Exclusive UTC admission time."},
 			object{"name": "pipelineId", "in": "query", "schema": openapi31.Ref("ResourceID")}},
 		"responses": responses}
+}
+
+func originalChangeOperation() object {
+	op := projectChangesOperation(true)
+	op["operationId"] = "getOriginalProjectChange"
+	op["summary"] = "Read the original check of a direct replay after verifying both runs and their identical frozen inputs"
+	op["responses"].(object)["200"] = response("The independently authorized original check. The path identifies the replay. This operation never traverses a chain of replays.", "ProjectChangeDetail", nil)
+	return op
 }
 
 func timingOperation() object {
@@ -1082,6 +1117,10 @@ func deliveryOperation(name, summary, input, output string) object {
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
 		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
 	}
+	if output == "InvocationHistory" {
+		params = []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("pipelineId")}
+		responses["404"] = openapi31.ProblemResponses("404")["404"]
+	}
 	if output == "WorkflowNodeCatalog" || output == "TaskCatalog" || output == "ProjectVerificationPlan" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 	}
@@ -1100,10 +1139,17 @@ func deliveryOperation(name, summary, input, output string) object {
 			params = append(params, object{"name": "version", "in": "query", "description": "Omit for the active revision. Zero returns the platform defaults.", "schema": object{"type": "integer", "minimum": 0, "maximum": devopsv1.MaximumContractInteger}})
 		}
 	}
+	if output == "WorkflowHistory" {
+		params = []any{openapi31.PathIDParameter("projectId"),
+			object{"name": "id", "in": "query", "description": "Read a single instance including receipts. Mutually exclusive with workflowId and revision.", "schema": object{"type": "string", "pattern": "^instance-[0-9a-f]{64}$"}},
+			object{"name": "workflowId", "in": "query", "description": "Requires the activation record revision.", "schema": object{"type": "string", "pattern": "^flow-[0-9a-f]{32}$"}},
+			object{"name": "revision", "in": "query", "description": "Exact workflow activation record, with workflowId.", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}}}
+	}
 	if output == "WorkflowRead" || output == "WorkflowDefinition" {
 		params = []any{openapi31.PathIDParameter("projectId")}
 		if input == "" {
 			params = append(params, object{"name": "id", "in": "query", "schema": object{"type": "string", "pattern": "^flow-[0-9a-f]{32}$"}}, object{"name": "revision", "in": "query", "schema": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}})
+			params = append(params, object{"name": "compare", "in": "query", "schema": object{"type": "string", "enum": []string{"previous", "active"}}, "description": "Requires id and revision. Compare with the preceding saved version, skipping a duplicate activation, or with the earlier version active at that save. Both graphs must be readable."})
 		}
 	}
 	if output == "TeamTaskRead" || output == "TeamTask" {
@@ -1181,7 +1227,7 @@ func deliveryOperation(name, summary, input, output string) object {
 		op["description"] = "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only."
 	}
 	if output == "WorkflowNodeCatalog" {
-		op["description"] = "Requires project read. Codes identify built-in modules in the store. Graphs bind kind and kindVersion. MODELING only describes definitions and confers no execution authority."
+		op["description"] = "Requires project read. Project pipelines require individual pipeline read and an active version with a ready GitLab binding. CONDITIONAL nodes require a supported event and configuration. MODELING nodes carry no execution authority."
 	}
 	if output == "WorkflowRead" {
 		op["description"] = "Omit both parameters for visible project summaries. Supply both id and revision for one immutable graph. Project read and read on all named pipelines are required for the selected revision."
@@ -1480,8 +1526,12 @@ func deliverySchemas(s object) {
 	closed("WorkflowText", object{"name": enum("targetStatus"), "type": enum("TEXT"), "required": object{"const": true}, "maxLength": object{"const": 64}})
 	closed("WorkflowBinding", object{"name": enum("pipelineId"), "type": enum("PIPELINE"), "required": object{"const": false}})
 	s["WorkflowParameter"] = object{"oneOf": []any{ref("WorkflowChoice"), ref("WorkflowInteger"), ref("WorkflowText"), ref("WorkflowBinding")}}
-	closed("WorkflowNodeType", object{"code": pattern("^WF-0(0[1-9]|1[01])$"), "kind": enum("JIRA_SYNC", "JIRA_TRANSITION", "SHADOW_BRANCH", "SOURCE_CHECK", "PIPELINE", "JOINT_TEST", "CODE_REVIEW", "SECURITY_CHECK", "EXECUTION_ORIGIN", "APPROVAL", "JOIN"), "kindVersion": object{"type": "integer", "const": 1}, "category": enum("INTEGRATION", "SOURCE", "EXECUTION", "GATE", "CONTROL"), "availability": enum("MODELING"), "parameters": list("WorkflowParameter", 0, 2)})
-	closed("WorkflowNodeCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowNodeType", 11, 11)})
+	closed("WorkflowNodeType", object{"code": pattern("^WF-0(0[1-9]|1[01])$"), "kind": enum("JIRA_SYNC", "JIRA_TRANSITION", "SHADOW_BRANCH", "SOURCE_CHECK", "PIPELINE", "JOINT_TEST", "CODE_REVIEW", "SECURITY_CHECK", "EXECUTION_ORIGIN", "APPROVAL", "JOIN"), "kindVersion": object{"type": "integer", "const": 1}, "category": enum("INTEGRATION", "SOURCE", "EXECUTION", "GATE", "CONTROL"), "availability": enum("MODELING", "CONDITIONAL"), "parameters": list("WorkflowParameter", 0, 2)})
+	closed("WorkflowInvocationTarget", object{"pipelineId": id, "name": pattern("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"), "pipelineRevision": ref("PipelineRevisionReference")})
+	closed("InvocationPlayback", object{"workflowName": templateName, "nodeName": templateName, "repositoryBindingId": id, "repositoryBindingDigest": digest, "inputDigest": digest})
+	closed("NodeInvocation", object{"instanceId": pattern("^instance-[0-9a-f]{64}$"), "workflowId": workflowID, "workflowVersion": templateVersion, "runId": run, "nodeId": localID, "state": enum("SUCCEEDED", "FAILED", "CANCELLED", "RUNNING"), "headCommit": commit, "mergeRequest": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "startedAt": stamp, "playback": ref("InvocationPlayback")}, "playback")
+	closed("InvocationHistory", object{"scope": ref("ResourceScope"), "projectId": id, "target": ref("WorkflowInvocationTarget"), "items": list("NodeInvocation", 0, 6)})
+	closed("WorkflowNodeCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowNodeType", 11, 11), "pipelines": list("WorkflowInvocationTarget", 0, 128)})
 	var kinds []any
 	workflowNode := func(name string, kind object, parameters object, optional ...string) {
 		props := object{"id": localID, "stageId": localID, "name": templateName, "kind": kind, "kindVersion": object{"type": "integer", "const": 1}, "needs": object{"type": "array", "items": localID, "uniqueItems": true, "maxItems": 8}}
@@ -1492,7 +1542,9 @@ func deliverySchemas(s object) {
 		closed(name, props, append(optional, "layout")...)
 		kinds = append(kinds, ref(name))
 	}
-	workflowNode("WorkflowPipeline", enum("PIPELINE"), object{"mode": enum("OBSERVE", "INVOKE"), "pipelineId": id}, "pipelineId")
+	workflowNode("WorkflowPipeline", enum("PIPELINE"), object{"mode": enum("OBSERVE", "INVOKE"), "pipelineId": id, "pipelineRevision": ref("PipelineRevisionReference")}, "pipelineId", "pipelineRevision")
+	s["WorkflowPipeline"].(object)["if"] = object{"required": []string{"pipelineRevision"}}
+	s["WorkflowPipeline"].(object)["then"] = object{"required": []string{"pipelineId"}, "properties": object{"mode": enum("INVOKE")}}
 	workflowNode("WorkflowApproval", enum("APPROVAL"), object{"timeoutHours": object{"type": "integer", "minimum": 1, "maximum": 168}})
 	workflowNode("WorkflowReview", enum("CODE_REVIEW"), object{"minimumReviews": object{"type": "integer", "minimum": 1, "maximum": 8}})
 	workflowNode("WorkflowSecurity", enum("SECURITY_CHECK"), object{"reportType": enum("STATIC_ANALYSIS", "DEPENDENCY_RISK")})
@@ -1511,8 +1563,21 @@ func deliverySchemas(s object) {
 		definition[k] = v
 	}
 	closed("WorkflowDefinition", definition, "active")
+	instanceID := pattern("^instance-[0-9a-f]{64}$")
+	closed("WorkflowExecutionSummary", object{"instanceId": instanceID, "workflowId": workflowID, "name": templateName, "version": templateVersion, "revision": templateVersion, "digest": digest,
+		"origin": enum("MERGE_REQUEST", "JIRA"), "state": enum("RUNNING", "SUCCEEDED", "FAILED"), "startedAt": stamp,
+		"eventCount": object{"type": "integer", "minimum": 0, "maximum": 67}, "repositoryBindingId": id, "repositoryBindingDigest": digest,
+		"mergeRequest": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "headCommit": commit, "trustedBaseCommit": commit},
+		"repositoryBindingId", "repositoryBindingDigest", "mergeRequest", "headCommit", "trustedBaseCommit")
+	closed("WorkflowExecutionReceipt", object{"sequence": object{"type": "integer", "minimum": 1, "maximum": 67}, "nodeId": localID, "recordedAt": stamp,
+		"kind":  enum("PIPELINE_INVOKED", "PIPELINE_COMPLETED", "INVOCATION_BLOCKED", "ISSUE_SYNCED", "TRANSITION_CLAIMED", "ISSUE_TRANSITIONED", "TRANSITION_UNCONFIRMED"),
+		"runId": run, "inputDigest": digest, "outcome": enum("SUCCEEDED", "FAILED", "CANCELLED"), "reason": enum("CHANGE_SUPERSEDED", "WORKFLOW_CHANGED", "REVISION_CHANGED", "SALES_CLOSED", "JIRA_MOVE_UNAVAILABLE")},
+		"runId", "inputDigest", "outcome", "reason")
+	closed("WorkflowPlayback", object{"instanceId": instanceID, "graph": ref("WorkflowGraph"), "targets": object{"type": "object", "maxProperties": 32, "propertyNames": id, "additionalProperties": ref("PipelineRevisionReference")}, "events": list("WorkflowExecutionReceipt", 0, 67)})
+	closed("WorkflowHistory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowExecutionSummary", 0, 20), "playback": ref("WorkflowPlayback"), "gitLab": ref("GitLabWeb"), "task": ref("WorkflowTask")}, "playback", "gitLab", "task")
 	closed("WorkflowDirectory", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowSummary", 0, 16)})
-	s["WorkflowRead"] = object{"oneOf": []any{ref("WorkflowDirectory"), ref("WorkflowDefinition")}}
+	closed("WorkflowComparison", object{"scope": ref("ResourceScope"), "projectId": id, "basis": enum("previous", "active"), "selected": ref("WorkflowSummary"), "baseline": ref("WorkflowDefinition")})
+	s["WorkflowRead"] = object{"oneOf": []any{ref("WorkflowDirectory"), ref("WorkflowDefinition"), ref("WorkflowComparison")}}
 	expectedWorkflow := object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger - 1}
 	closed("CreateWorkflow", object{"action": enum("SAVE"), "expectedRevision": object{"type": "integer", "const": 0}, "name": templateName, "subject": workflowSubject, "graph": ref("WorkflowGraph")})
 	closed("EditWorkflow", object{"action": enum("SAVE"), "id": workflowID, "expectedRevision": expectedWorkflow, "name": templateName, "subject": workflowSubject, "graph": ref("WorkflowGraph")})
@@ -1967,7 +2032,7 @@ func deliverySchemas(s object) {
 		"pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "runId": run, "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger},
 		"headCommit": pattern("^([a-f0-9]{40}|[a-f0-9]{64})$"), "revisionDigest": digest, "checkState": ref("PipelineRunState"), "startedAt": stamp, "updatedAt": stamp, "replayOfRunId": run,
 	}, "replayOfRunId")
-	closed("ProjectChangePage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ProjectChange", 0, 20), "nextAfter": projectCursor()}, "nextAfter")
+	closed("ProjectChangePage", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("ProjectChange", 0, 20), "changeNumber": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "bindingDigest": digest, "nextAfter": projectCursor()}, "changeNumber", "bindingDigest", "nextAfter")
 	modulePath := object{"type": "string", "maxLength": 256, "pattern": "^[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$"}
 	versionText := object{"type": "string", "maxLength": 96, "pattern": "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?([+]incompatible)?$"}
 	closed("GoModuleVersion", object{"path": modulePath, "version": versionText})
@@ -2214,13 +2279,24 @@ func deliverySchemas(s object) {
 		object{"properties": object{"status": object{"const": "GAP"}, "items": object{"maxItems": 0}, "summary": false, "deliverySummary": false, "trend": false, "risks": false, "evidenceDigest": false}, "required": []string{"progress"}},
 		object{"properties": object{"status": object{"const": "READY"}, "progress": object{"properties": object{"conflicts": object{"const": 0}, "deliveryConflicts": object{"const": 0}}}, "summary": object{"properties": object{"open": object{"const": 0}}}}, "required": []string{"summary", "deliverySummary", "trend", "risks", "evidenceDigest", "progress"}},
 	}
-	closed("PersonalReplay", object{"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "updatedAt": stamp})
+	closed("PersonalReplay", object{
+		"pipelineId": id, "runId": run, "changeNumber": positive, "checkState": enum("FAILED", "SUCCEEDED"), "startedAt": stamp, "updatedAt": stamp,
+		"latestRunId": object{"type": "string", "pattern": "^pipeline-run-[a-f0-9]{48}$", "description": "Present only on an earlier result. Points to the latest visible terminal rerun requested by this user for the same source run and frozen input in this project."},
+	}, "latestRunId")
+	taskKey := pattern("^task-[a-f0-9]{32}$")
+	taskTitle := object{"type": "string", "minLength": 1, "maxLength": 120}
+	taskInstance := pattern("^instance-[a-f0-9]{64}$")
+	closed("PersonalTask", object{
+		"id": taskKey, "title": taskTitle, "state": enum("TODO", "BRANCH_PENDING", "DEVELOPING", "MR_PENDING", "IN_REVIEW", "VERIFY", "AVAILABLE", "RETURNED"), "updatedAt": stamp,
+		"mergeRequest": positive, "workflowState": enum("PENDING", "RUNNING", "SUCCEEDED", "FAILED"), "instanceId": taskInstance, "nodeId": id,
+		"testVersion": object{"type": "integer", "minimum": 1, "maximum": 63},
+	}, "mergeRequest", "workflowState", "instanceId", "nodeId", "testVersion")
 	label := object{"type": "string", "minLength": 1, "maxLength": 240}
 	closed("PendingReview", object{"version": positive, "digest": digest, "expiresAt": stamp, "title": label}, "title")
 	closed("ReleaseProgress", object{"version": positive, "state": enum("WAITING_APPROVAL", "APPROVED", "BLOCKED", "RELEASING", "FAILED", "SUCCEEDED", "CANCELLED", "REJECTED", "EXPIRED"), "title": label}, "title")
-	closed("ProjectWork", object{"projectId": id, "review": ref("PendingReview"), "release": ref("ReleaseProgress"), "replays": object{"type": "array", "maxItems": 20, "items": ref("PersonalReplay")}}, "review", "release")
+	closed("ProjectWork", object{"projectId": id, "tasks": list("PersonalTask", 1, 20), "review": ref("PendingReview"), "release": ref("ReleaseProgress"), "replays": object{"type": "array", "maxItems": 20, "items": ref("PersonalReplay")}}, "review", "release", "tasks")
 	s["ProjectWork"].(object)["not"] = object{"required": []string{"review", "release"}}
-	s["ProjectWork"].(object)["anyOf"] = []any{object{"required": []string{"review"}}, object{"required": []string{"release"}}, object{"properties": object{"replays": object{"minItems": 1}}}}
+	s["ProjectWork"].(object)["anyOf"] = []any{object{"required": []string{"tasks"}}, object{"required": []string{"review"}}, object{"required": []string{"release"}}, object{"properties": object{"replays": object{"minItems": 1}}}}
 	closed("PersonalWorkPage", object{"scope": ref("ResourceScope"), "subjectId": object{"type": "string", "minLength": 1}, "observedAt": stamp, "items": object{"type": "array", "maxItems": 8, "items": ref("ProjectWork")}, "nextAfter": id}, "nextAfter")
 	closed("GoModulePublication", object{"pipelineId": id, "runId": run, "artifactId": pattern("^artifact-[a-f0-9]{64}$"), "manifestDigest": digest, "mergeCommit": commit, "recordedAt": stamp,
 		"inventoryStatus": enum("MISSING", "VERIFIED"), "inventory": ref("GoInventory"), "target": ref("DeliveryTarget")}, "inventory", "target")
@@ -2235,7 +2311,14 @@ func deliverySchemas(s object) {
 	s["ChangeSupplyChain"].(object)["if"] = object{"properties": object{"inventoryStatus": object{"const": "VERIFIED"}}}
 	s["ChangeSupplyChain"].(object)["then"] = object{"required": []string{"inventory", "sbomDigest"}}
 	s["ChangeSupplyChain"].(object)["else"] = object{"properties": object{"inventory": false, "sbomDigest": false}}
-	closed("ProjectChangeDetail", object{"scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget")}, "delivery", "target")
+	closed("CheckIssue", object{"stage": ref("PipelineRunStage"), "reason": enum("SOURCE_UNAVAILABLE", "COMMIT_MISMATCH", "EXECUTOR_UNAVAILABLE", "VERIFICATION_FAILED", "DEADLINE_EXCEEDED", "REPORT_UNAVAILABLE", "REPORT_CONFLICT", "CANCELLED", "EXTERNAL_EFFECT_UNCERTAIN", "RECONCILIATION_EXHAUSTED"), "mergeConflict": object{"const": true}}, "mergeConflict")
+	s["CheckIssue"].(object)["if"] = object{"required": []string{"mergeConflict"}}
+	s["CheckIssue"].(object)["then"] = object{"properties": object{"stage": object{"const": "FETCH"}, "reason": object{"const": "SOURCE_UNAVAILABLE"}}}
+	closed("RunTaskRequirement", object{"id": ref("RequirementID"), "title": title, "version": ref("RequirementVersion"), "latestVersion": ref("RequirementVersion")})
+	closed("WorkflowTask", object{"id": taskKey, "title": taskTitle, "instanceId": taskInstance, "requirement": ref("RunTaskRequirement")}, "requirement")
+	closed("RunTask", object{"id": taskKey, "title": taskTitle, "instanceId": taskInstance, "nodeId": id, "requirement": ref("RunTaskRequirement")}, "requirement")
+	closed("RunWorkflow", object{"instanceId": taskInstance, "nodeId": pattern("^[a-zA-Z][a-zA-Z0-9_-]{0,31}$"), "runId": run, "inputDigest": digest, "repositoryBindingDigest": digest})
+	closed("ProjectChangeDetail", object{"workflow": ref("RunWorkflow"), "task": ref("RunTask"), "scope": ref("ResourceScope"), "projectId": id, "pipelineId": id, "repositoryBindingId": id, "inputDigest": digest, "flow": ref("DeliveryFlow"), "delivery": ref("MainlineDelivery"), "target": ref("DeliveryTarget"), "gitLab": ref("GitLabWeb"), "issue": ref("CheckIssue")}, "delivery", "target", "gitLab", "issue", "task", "workflow")
 	closed("DeliveryFlowStage", object{"key": enum("CHECK", "MERGE", "BUILD", "PUBLISH", "DEPLOY", "ROLLBACK"), "state": enum("WAITING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "BLOCKED", "SKIPPED")})
 	closed("DeliveryFlowStep", object{"version": object{"type": "integer", "minimum": 1, "maximum": 13}, "phase": object{"allOf": []any{phase, object{"not": object{"const": "PENDING"}}}}, "attempt": object{"type": "integer", "minimum": 1, "maximum": 3}, "observedAt": stamp, "handoff": ref("ApplicationHandoff")}, "handoff")
 	closed("DeliveryFlow", object{
@@ -2299,7 +2382,15 @@ func applySemanticOverlays(schemas object) {
 	}
 	schemas["RepositorySource"].(object)["properties"].(object)["personal"] = object{"type": "boolean", "const": true, "description": "Present for GitLab connections requiring the current user’s OAuth grant. Does not reveal grant status."}
 	schemas["RepositoryAddress"].(object)["properties"].(object)["provider"] = object{"type": "string", "enum": []string{devopsv1.RepositoryProviderGit, devopsv1.RepositoryProviderGitLab}, "description": "Exact source type. GitLab requires personal authorization."}
-	for _, page := range []string{"RepositorySourcePage", "RepositoryBindingPage"} {
+	actions := schemas["RepositoryDirectoryAccess"].(object)["properties"].(object)
+	actions["recheck"] = object{"type": "array", "items": openapi31.Ref("ResourceID"), "uniqueItems": true, "maxItems": devopsv1.RepositoryDirectoryPageSize}
+	actions["address"].(object)["description"] = "At least one visible source supports repository URL entry. Requires discovery access."
+	schemas["RepositoryBindingPage"].(object)["properties"].(object)["gitLab"].(object)["maxItems"] = devopsv1.RepositoryDirectoryPageSize
+	schemas["SourceCreationAccess"].(object)["properties"].(object)["canCreate"] = object{"type": "boolean", "const": true}
+	for _, key := range []string{"repositories", "ready", "unavailable"} {
+		schemas["RepositoryConnection"].(object)["properties"].(object)[key] = object{"type": "integer", "minimum": 0}
+	}
+	for _, page := range []string{"RepositoryConnectionPage", "RepositorySourcePage", "RepositoryBindingPage"} {
 		fields := schemas[page].(object)["properties"].(object)
 		fields["items"].(object)["maxItems"] = devopsv1.RepositoryDirectoryPageSize
 	}

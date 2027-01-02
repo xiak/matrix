@@ -1126,11 +1126,69 @@ func TestWorkflowLayoutIsVersionedIndependentlyOfActivation(t *testing.T) {
 	}
 }
 
+func TestWorkflowComparisonSeparatesActivationsAndSavedVersions(t *testing.T) {
+	actor := devops.SubjectRef{Kind: devops.SubjectUser, ID: "author"}
+	var current WorkflowDefinition
+	advance := func(action string) WorkflowDefinition {
+		c := WorkflowCommand{Action: action, Expected: &current.Revision, ID: current.ID, Digest: current.Digest}
+		if action == "SAVE" {
+			c.Name, c.Subject, c.Digest = "Review", "CHANGE", ""
+			c.Graph = &WorkflowGraph{Stages: []WorkflowStage{{ID: "s", Name: "CI"}}, Nodes: []WorkflowNode{
+				{ID: "n", Name: "Check", Stage: "s", Kind: "APPROVAL", KindVersion: 1, Needs: []string{}, TimeoutHours: int(current.Version) + 1},
+			}}
+		}
+		next, err := current.Apply("one", "shop", actor, c, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		current = next
+		return next
+	}
+	save1 := advance("SAVE")
+	save2 := advance("SAVE")
+	active2 := advance("ACTIVATE")
+	save3 := advance("SAVE")
+	save4 := advance("SAVE")
+	active4 := advance("ACTIVATE")
+	for _, row := range []struct {
+		from, to WorkflowDefinition
+		basis    string
+	}{
+		{save1, save2, "previous"}, {save1, active2, "previous"}, {active2, save3, "active"}, {active2, save3, "previous"},
+		{active2, save4, "active"}, {save3, save4, "previous"}, {save3, active4, "previous"},
+	} {
+		if !row.to.MatchesBaseline(row.basis, row.from.WorkflowSummary) {
+			t.Fatalf("expected %s record %d for %d", row.basis, row.from.Revision, row.to.Revision)
+		}
+	}
+	if save1.MatchesBaseline("previous", save1.WorkflowSummary) || save2.MatchesBaseline("active", save1.WorkflowSummary) ||
+		active4.MatchesBaseline("active", active2.WorkflowSummary) || active4.MatchesBaseline("previous", save4.WorkflowSummary) ||
+		save4.MatchesBaseline("active", save2.WorkflowSummary) || save4.MatchesBaseline("previous", active2.WorkflowSummary) ||
+		save3.MatchesBaseline("latest", active2.WorkflowSummary) {
+		t.Fatal("accepted the wrong comparison")
+	}
+	wrong := active2.WorkflowSummary
+	wrong.Digest = save1.Digest
+	if save4.MatchesBaseline("active", wrong) {
+		t.Fatal("unverified active digest")
+	}
+	wrong = save3.WorkflowSummary
+	wrong.ID = workflowIdentity("other", "shop", wrong.Name)
+	if save4.MatchesBaseline("previous", wrong) {
+		t.Fatal("unrelated definition")
+	}
+}
+
 func TestWorkflowLibraryBindsOnlyRegisteredParameters(t *testing.T) {
 	types := WorkflowNodeTypes()
 	codes, kinds := map[string]bool{}, map[string]bool{}
 	for _, def := range types {
-		if codes[def.Code] || kinds[def.Kind] || def.Code == "" || def.KindVersion != 1 || def.Availability != "MODELING" || def.Parameters == nil {
+		want := "MODELING"
+		switch def.Kind {
+		case "JIRA_SYNC", "JIRA_TRANSITION", "PIPELINE", "JOIN":
+			want = "CONDITIONAL"
+		}
+		if codes[def.Code] || kinds[def.Kind] || def.Code == "" || def.KindVersion != 1 || def.Availability != want || def.Parameters == nil {
 			t.Fatal(def)
 		}
 		codes[def.Code], kinds[def.Kind] = true, true
@@ -1254,6 +1312,60 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 		return d, WorkflowStart{ID: fact.InstanceID(d.ID), Trigger: fact, Workflow: d.ID, Revision: d.Revision, Digest: d.Digest, At: now.Add(2 * time.Second), Targets: map[devops.ResourceID]devops.PipelineRevisionReference{"build": {ID: "pipeline-revision-" + devops.ResourceID(strings.Repeat("e", 48)), ContentDigest: ContentDigest([]byte("build")), Revision: 3}}}
 	}
 	d, start := setup(graph)
+	t.Run("shared nodes preserve a single immutable revision until a new explicit selection", func(t *testing.T) {
+		pinned := graph.clone()
+		ref := start.Targets["build"]
+		pinned.Nodes[1].Revision = &ref
+		selected, attempt := setup(pinned)
+		if selected.Digest == d.Digest {
+			t.Fatal("selection missing from definition digest")
+		}
+		ref.Revision++
+		if !selected.ValidFor("org", "shop") {
+			t.Fatal("draft and saved snapshot alias each other")
+		}
+		if i, err := RestoreWorkflow(selected, attempt, nil); err != nil || len(i.Ready()) != 2 {
+			t.Fatal("exact revision unavailable", err)
+		}
+		original := attempt.Targets["build"]
+		for _, changed := range []devops.PipelineRevisionReference{
+			ref, {ID: original.ID, Revision: original.Revision, ContentDigest: ContentDigest([]byte("other"))},
+			{ID: "pipeline-revision-" + devops.ResourceID(strings.Repeat("f", 48)), Revision: original.Revision, ContentDigest: original.ContentDigest},
+		} {
+			attempt.Targets["build"] = changed
+			if _, err := RestoreWorkflow(selected, attempt, nil); err == nil {
+				t.Fatal("silently followed a different activation")
+			}
+		}
+		pinned.Nodes[2].Revision = &original
+		if pinned.Valid(false) {
+			t.Fatal("inconsistent references to one pipeline")
+		}
+		pinned.Nodes[2].Revision = nil
+		pinned.Nodes[1].Mode = "OBSERVE"
+		if pinned.Valid(false) {
+			t.Fatal("pin on observation")
+		}
+		pinned.Nodes[1].Revision = nil
+		pinned.Nodes[0].Revision = &original
+		if pinned.Valid(false) {
+			t.Fatal("pin on join")
+		}
+	})
+	t.Run("uninvoked nodes retain the first blocked decision", func(t *testing.T) {
+		i, err := RestoreWorkflow(d, start, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, node := range []WorkflowNode{b, a} {
+			if err := i.Apply(WorkflowEvent{Kind: WorkflowBlocked, Sequence: len(i.Events) + 1, Node: node.ID, At: start.At, Reason: "REVISION_CHANGED"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, e, count := i.FirstInterruption(); count != 2 || n.ID != b.ID || e.Run != "" || e.Reason != "REVISION_CHANGED" || i.Steps["c"].State != "SKIPPED" {
+			t.Fatal("lost first admission decision", n, e, count)
+		}
+	})
 	for _, outcome := range []devops.PipelineRunState{devops.PipelineRunFailed, devops.PipelineRunCancelled, devops.PipelineRunSucceeded} {
 		i, err := RestoreWorkflow(d, start, nil)
 		if err != nil || len(i.Ready()) != 2 {
@@ -1309,7 +1421,11 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 		if i.State != "RUNNING" {
 			t.Fatal("lost in-flight branch")
 		}
-		apply(event(c, devops.PipelineRunSucceeded))
+		if n, e, count := i.FirstInterruption(); outcome == devops.PipelineRunSucceeded && count != 0 ||
+			outcome != devops.PipelineRunSucceeded && (count != 1 || n.ID != a.ID || e.Outcome != outcome) {
+			t.Fatal("in-flight interruption", n.ID, e, count)
+		}
+		apply(event(c, outcome))
 		recovered, err := RestoreWorkflow(d, start, i.Events)
 		if err != nil || recovered.State != i.State || len(recovered.Ready()) != 0 {
 			t.Fatal("restore", err)
@@ -1320,6 +1436,24 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 			}
 		} else if recovered.State != "FAILED" || recovered.Steps["join"].State != "SKIPPED" {
 			t.Fatal("failure missing")
+		}
+		snapshot := recovered.ExecutionGraph()
+		if !snapshot.Valid(true) || len(snapshot.Nodes) != len(d.Graph.Nodes) {
+			t.Fatal("incomplete execution graph")
+		}
+		snapshot.Stages[0].Name = "edited"
+		snapshot.Nodes[0].Name = "edited"
+		for _, node := range snapshot.Nodes {
+			if len(node.Needs) > 0 {
+				node.Needs[0] = "edited"
+			}
+		}
+		if again := recovered.ExecutionGraph(); !again.Valid(true) || again.Stages[0].Name != d.Graph.Stages[0].Name || again.Nodes[0].Name != d.Graph.Nodes[0].Name {
+			t.Fatal("display mutated the restored graph")
+		}
+		if n, e, count := recovered.FirstInterruption(); outcome == devops.PipelineRunSucceeded && count != 0 ||
+			outcome != devops.PipelineRunSucceeded && (count != 2 || n.ID != a.ID || e.Outcome != outcome || e.Run != i.Steps[a.ID].Run) {
+			t.Fatal("interruption order or skipped descendant counted", n.ID, e, count)
 		}
 		different := start
 		different.Trigger.Change.HeadCommit = strings.Repeat("c", 40)

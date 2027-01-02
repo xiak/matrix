@@ -3,18 +3,19 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, ChevronDown, ChevronRight, GitMerge, GitPullRequest, Network } from "lucide-react";
 import { RefreshButton, Alert, Badge, Button, Dialog, FormField, Input, Skeleton, Table, UserReference } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
+import { projectActions, type ProjectAction } from "../repositories/provisioning";
 import { validText } from "../domain/requirement";
 import { admissionActions, type AdmissionAction, type IntegrationNode, type IntegrationReview, type Requirement, type requirementsClient } from "../repositories/requirements";
 import { useProjectRead } from "./useProjectRead";
 import styles from "./ProjectRequirements.module.css";
 
 type Props = {
-  item: Requirement; client: ReturnType<typeof requirementsClient>; subjectId?: string; salesClosed: boolean;
+  grants?: ReadonlySet<ProjectAction>; item: Requirement; client: ReturnType<typeof requirementsClient>; subjectId?: string; salesClosed: boolean;
   run(row: IntegrationReview["items"][number], ordinal: number): ReactNode;
   onExpired(): void; onDenied(): void; onClose(stale: boolean): void; onReload(): void;
 };
 
-export function IntegrationReviewDialog({ item, client, run, subjectId, salesClosed, onExpired, onDenied, onClose, onReload }: Props) {
+export function IntegrationReviewDialog({ grants, item, client, run, subjectId, salesClosed, onExpired, onDenied, onClose, onReload }: Props) {
   const t = useTranslations("Requirements.integration");
   const labels = useTranslations("Requirements");
   const panel = useRef<HTMLDetailsElement>(null);
@@ -50,7 +51,8 @@ export function IntegrationReviewDialog({ item, client, run, subjectId, salesClo
   const shownTime = active ? last?.expiresAt : last?.recordedAt;
   const awaitingReview = report?.status === "BLOCKED" && item.state === "REVIEWED" &&
     report.items.every(row => row.status === "CHECKED" || row.status === "REVIEW_REQUIRED");
-  const available = !salesClosed && subjectId && stage ? admissionActions(item, stage, subjectId) : [];
+  const available = !salesClosed && subjectId && stage ? admissionActions(item, stage, subjectId).filter(value =>
+    grants?.has(value === "SUBMIT" || value === "CANCEL" ? projectActions.RequirementEdit : projectActions.RequirementReview)) : [];
   async function submit(reason: string) {
     if (!stage || !subjectId || !action || !available.includes(action) || request.current) return;
     const intent = JSON.stringify([item.version, stage.last?.version, stage.basisDigest, stage.last?.provenanceDigest, action, reason]);
@@ -159,7 +161,7 @@ export function IntegrationReviewDialog({ item, client, run, subjectId, salesClo
               {!active && <span>{t("history")} · </span>}{t(`receipt.${last.action}`)} · {last.reason}
             </div>
           </div>}
-          {action && <AdmissionPrompt item={item} report={report} action={action} busy={busy} close={() => choose(undefined)}
+          {action && available.includes(action) && <AdmissionPrompt item={item} report={report} action={action} busy={busy} close={() => choose(undefined)}
             confirm={reason => void submit(reason)} />}
         </section>}
         <div>{report.items.map((row) => <IntegrationRow key={row.pipelineId} row={row} />)}</div>

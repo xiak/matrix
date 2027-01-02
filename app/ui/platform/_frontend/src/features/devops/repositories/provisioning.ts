@@ -20,14 +20,49 @@ export const projectNamePattern = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} ._-]{0,61}[\
 type ProjectRecord = { apiVersion: string; kind: string; metadata: Resource["metadata"] & { name: string } };
 export type WorkReview = { title?: string; version: number; digest: string; expiresAt: string };
 export type WorkChange = {
+  startedAt: string; latestRunId?: string;
   pipelineId: string; changeNumber: number; runId: string; checkState: "FAILED" | "SUCCEEDED"; updatedAt: string;
 };
 const releaseStates = ["WAITING_APPROVAL", "APPROVED", "BLOCKED", "RELEASING", "FAILED", "SUCCEEDED", "REJECTED", "CANCELLED", "EXPIRED"] as const;
 type WorkRelease = { title?: string; version: number; state: typeof releaseStates[number] };
-type PersonalWork = { projectId: string; review?: WorkReview; replays: WorkChange[]; release?: WorkRelease };
+const taskStates = ["TODO", "BRANCH_PENDING", "DEVELOPING", "MR_PENDING", "IN_REVIEW", "VERIFY", "AVAILABLE", "RETURNED"] as const;
+export type WorkTarget = {
+  id: string; state: typeof taskStates[number]; mergeRequest?: number; testVersion?: number;
+  workflowState?: "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED"; instanceId?: string; nodeId?: string;
+};
+export type WorkTask = WorkTarget & { title: string; updatedAt: string };
+
+export function validWorkTarget(item: WorkTarget) {
+  if (!item || typeof item.id !== "string" || !/^task-[a-f0-9]{32}$/.test(item.id) || !taskStates.includes(item.state)) return false;
+  const { state, mergeRequest, testVersion, workflowState: flow, instanceId: instance, nodeId: node } = item;
+  if (state === "IN_REVIEW") {
+    if (!valid(mergeRequest ?? 0) || testVersion !== undefined) return false;
+    if (flow === "PENDING") return instance === undefined && node === undefined;
+    if (typeof instance !== "string" || !/^instance-[a-f0-9]{64}$/.test(instance)) return false;
+    if (flow === "SUCCEEDED") return node === undefined;
+    return (flow === "RUNNING" || flow === "FAILED") && (node === undefined ? flow === "RUNNING" : id(node));
+  }
+  if (flow !== undefined || instance !== undefined || node !== undefined) return false;
+  if (state === "AVAILABLE") return valid(mergeRequest ?? 0) && testVersion === undefined;
+  if (state === "VERIFY" || state === "RETURNED") return valid(mergeRequest ?? 0) &&
+    testVersion !== undefined && valid(testVersion) && testVersion < 64 && (testVersion % 2 === 1) === (state === "VERIFY");
+  return mergeRequest === undefined && testVersion === undefined;
+}
+
+type PersonalWork = { projectId: string; tasks?: WorkTask[]; review?: WorkReview; replays: WorkChange[]; release?: WorkRelease };
 type WorkPage = {
   scope: { tenantId: string }; subjectId: string; observedAt: string; items: PersonalWork[]; nextAfter?: string;
 };
+
+// Preserve sub-millisecond precision and the ledger's run ID tie-breaker.
+function workInstant(value: string) {
+  if (!isUTCInstant(value) || value.length > 30) conflict();
+  return value.slice(0, 19) + value.slice(20, -1).padEnd(9, "0");
+}
+
+export function replayOrder(row: WorkChange) {
+  return workInstant(row.startedAt) + row.runId;
+}
 
 // Project names come from the authorized directory, personal items only from the
 // current session's index. Never expose a partial index if a later page fails.
@@ -51,11 +86,31 @@ export async function personalWork(routes: DeliveryRoutes, tenant: string, crede
           typeof review.digest !== "string" || !digest.test(review.digest) || !isUTCInstant(review.expiresAt))) conflict();
       if (release !== undefined && (!release || review || !title(release.title) || !valid(release.version) ||
           !releaseStates.includes(release.state))) conflict();
-      if (!release && !review && !summary.replays.length) conflict();
+      if (summary.tasks !== undefined) {
+        const ids = new Set<string>();
+        if (!Array.isArray(summary.tasks) || !summary.tasks.length || summary.tasks.length > 20) conflict();
+        for (const item of summary.tasks) {
+          if (!validWorkTarget(item) || ids.has(item.id) || !isUTCInstant(item.updatedAt) ||
+              typeof item.title !== "string" || !item.title || item.title !== item.title.trim() ||
+              /[\p{Cc}]/u.test(item.title) || [...item.title].length > 120) conflict();
+          ids.add(item.id);
+        }
+      }
+      if (!release && !review && !summary.replays.length && !summary.tasks) conflict();
+      const latest = new Map<string, WorkChange>();
+      let previous: string | undefined;
       for (const row of summary.replays) {
-        if (!row || !id(row.pipelineId) || !valid(row.changeNumber) || !isUTCInstant(row.updatedAt) ||
+        if (!row || !id(row.pipelineId) || !valid(row.changeNumber) || workInstant(row.updatedAt) < workInstant(row.startedAt) ||
             typeof row.runId !== "string" || !/^pipeline-run-[a-f0-9]{48}$/.test(row.runId) || runs.has(row.runId) ||
             row.checkState !== "FAILED" && row.checkState !== "SUCCEEDED") conflict();
+        const order = replayOrder(row);
+        if (previous && previous <= order) conflict();
+        previous = order;
+        if (row.latestRunId === undefined) latest.set(row.runId, row);
+        else {
+          const target = latest.get(row.latestRunId);
+          if (!target || target.pipelineId !== row.pipelineId || target.changeNumber !== row.changeNumber) conflict();
+        }
         runs.add(row.runId);
       }
       entries.push({ project, summary });

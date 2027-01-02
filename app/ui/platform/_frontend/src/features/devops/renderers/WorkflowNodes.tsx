@@ -9,10 +9,12 @@ import { ArrowLeftRight, ArrowRightFromLine, Blocks, Copy, GitBranch, GitMerge, 
   ChevronLeft, ChevronRight, Minus, Plus, ShieldCheck, ShieldQuestion, SlidersHorizontal, Trash2, UserRoundCheck, Workflow, type LucideIcon } from "lucide-react";
 import { Alert, Badge, Button, Dialog, FormField, Input, Select, type SelectOption, PageHeader, SearchInput, Spinner, Table,
   popoverSurface, usePopover, type ActionMenuItem } from "@ui/xiak";
-import { groups, nodeCodes, validName, type NodeKind, type WorkflowNode } from "../domain/workflowModel";
-import { workflowModels, type Option } from "../repositories/workflowModels";
+import { eventNode, type InvocationTarget, groups, nodeCodes, validName, type NodeKind, type WorkflowNode } from "../domain/workflowModel";
+import { workflowModels, type Invocation, type SharedInvocation, type Option } from "../repositories/workflowModels";
 import type { DeliveryRoutes } from "../repositories/delivery";
-import { useDirectorySearch } from "./DirectoryTable";
+import { runMarkers } from "./DeliveryWorkbench";
+import WorkflowInstances from "./WorkflowInstances";
+import { UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
 import market from "./TaskMarket.module.css";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -63,7 +65,27 @@ function NodeListing({ kind, withPorts = false }: { kind: NodeKind; withPorts?: 
         <span>{t("input")} · {t(`inputs.${kind}`)}</span>
         <span>{t("output")} · {t(`outputs.${kind}`)}</span>
       </span>}
-      <small className={styles.caption}><span data-code={nodeCodes[kind]}>{nodeCodes[kind]}</span> · v1 <span>{t("only")}</span></small>
+      <small className={styles.caption}><span data-code={nodeCodes[kind]}>{nodeCodes[kind]}</span> · v1 <span>{t(eventNode(kind) ? "conditional" : "only")}</span></small>
+    </span>
+  </>;
+}
+
+function findTargets(rows: InvocationTarget[], query: string) {
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  return rows.filter(({ name, pipelineId, pipelineRevision: version }) => {
+    const text = [name, pipelineId, "v" + version.revision, version.id, version.contentDigest].join(" ").toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+}
+
+function SharedListing({ target }: { target: InvocationTarget }) {
+  const t = useTranslations("WorkflowModels");
+  return <>
+    <NodeIcon kind="PIPELINE" />
+    <span className={styles.copy}>
+      <strong>{target.name}</strong>
+      <span className={styles.usage}>{target.pipelineId}</span>
+      <small className={styles.caption}>{t("fixedVersion", { version: target.pipelineRevision.revision })} · {target.pipelineRevision.contentDigest.slice(7, 19)}</small>
     </span>
   </>;
 }
@@ -129,8 +151,8 @@ export function NodeActions({ point, commands, close }: {
   </CanvasPopup>;
 }
 
-export function NodeLibrary({ destination, point, close, choose }: {
-  destination: string; point?: CanvasPoint; close(): void; choose(kind: NodeKind): void;
+export function NodeLibrary({ destination, targets, point, close, choose }: {
+  destination: string; point?: CanvasPoint; close(): void; targets: InvocationTarget[]; choose(kind: NodeKind, target?: InvocationTarget): void;
 }) {
   const t = useTranslations("WorkflowModels");
   const c = useTranslations("Collection");
@@ -138,7 +160,9 @@ export function NodeLibrary({ destination, point, close, choose }: {
   const listId = useId();
   const [query, search] = useState("");
   const [index, move] = useState(0);
-  const options = searchNodes(query, t);
+  const builtins = searchNodes(query, t);
+  const shared = findTargets(targets, query);
+  const options = [...builtins, ...shared.map(row => "pin-" + row.pipelineId)];
   const active = options[index];
   useEffect(() => { input.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
@@ -153,17 +177,22 @@ export function NodeLibrary({ destination, point, close, choose }: {
         input.current?.focus();
         move((index + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length);
       }
-      if (e.target === input.current && e.key === "Enter" && active) { e.preventDefault(); choose(active); }
+      if (e.target === input.current && e.key === "Enter" && active) {
+        e.preventDefault();
+        const target = shared[index - builtins.length];
+        if (target) choose("PIPELINE", target);
+        else if (builtins[index]) choose(builtins[index]);
+      }
     }}>
       <SearchInput ref={input} role="combobox" name="node-search" autoComplete="off" value={query}
         aria-label={t("findNode")} placeholder={t("findNode")} onChange={e => update(e.currentTarget.value)}
         aria-expanded aria-controls={listId} aria-activedescendant={active ? listId + active : undefined}
         clearAction={{ label: c("clearSearch"), onClear: () => update("") }}
         onKeyDown={e => { if (e.key === "Escape" && !e.nativeEvent.isComposing) e.preventDefault(); }} />
-      <div className={styles.destination}><span>{destination}</span><small>{t("only")}</small></div>
+      <div className={styles.destination}><span>{destination}</span><small>{t("design")}</small></div>
       <div className={styles.options} id={listId} role="listbox" aria-label={t("newNode")}>
         {groups.map(group => {
-          const matches = options.filter(kind => group.kinds.some(key => key === kind));
+          const matches = builtins.filter(kind => group.kinds.some(key => key === kind));
           if (!matches.length) return null;
           return <div key={group.name} role="group" aria-label={t(`group.${group.name}`)}>
             <small>{t(`group.${group.name}`)}</small>
@@ -173,6 +202,12 @@ export function NodeLibrary({ destination, point, close, choose }: {
               </Button>)}
           </div>;
         })}
+        {shared.length > 0 && <div role="group" aria-label={t("sharedPipelines")}>
+          <small>{t("sharedPipelines")}</small>
+          {shared.map(row => <Button variant="ghost" key={row.pipelineId} role="option" tabIndex={-1}
+            id={listId + "pin-" + row.pipelineId} data-shared-node={row.pipelineId} aria-selected={active === "pin-" + row.pipelineId}
+            onClick={() => choose("PIPELINE", row)}><SharedListing target={row} /></Button>)}
+        </div>}
       </div>
       {!active && <div role="status">{c("noMatchingItems")} <Button variant="ghost" onClick={() => {
         update(""); input.current?.focus();
@@ -182,29 +217,120 @@ export function NodeLibrary({ destination, point, close, choose }: {
     <Dialog open title={t("newNode")} closeLabel={t("close")} onClose={close}>{content}</Dialog>;
 }
 
-export function NodeMarket({ project, tenant, routes, credential, onExpired, onBack, onModel, backLabel }: {
-  backLabel?: string;
+function SharedPipeline({ target, api, onExpired, close, create, inspect, returnTo }: {
+  inspect(call: Invocation): void; returnTo?: string;
+  target: InvocationTarget; api: ReturnType<typeof workflowModels>; onExpired(): void; close(): void; create?: () => void;
+}) {
+  const t = useTranslations("WorkflowModels");
+  const calls = useMemo(() => (signal: AbortSignal) => api.invocations(target, signal), [api, target]);
+  const history = useProjectRead(calls, onExpired);
+  const origin = useRef<HTMLButtonElement>(null);
+  const markers = runMarkers(history?.data ?? [], row => row.mergeRequest);
+  useEffect(() => {
+    if (history?.data && origin.current) {
+      origin.current.focus({ preventScroll: true });
+      origin.current.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [history?.data]);
+  return <Dialog open title={t("sharedPipelines")} closeLabel={t("close")} onClose={close}
+      footer={create && <Button data-action="create-with-pipeline" disabled={!history?.data} onClick={create}>{t("usePipeline")}</Button>}>
+      <div className={styles.library} data-shared-detail={target.pipelineId}>
+        <div className={styles.hero}><SharedListing target={target} /></div>
+        <span>{t("sharedExplanation")}</span>
+        <details className={styles.receipt}>
+          <summary>{t("nodeSpec")}</summary>
+          <dl className={styles.params}>
+            <div><dt>{t("input")}</dt><dd>{t("inputs.PIPELINE")}</dd></div>
+            <div><dt>{t("output")}</dt><dd>{t("outputs.PIPELINE")}</dd></div>
+            <div><dt>{t("revisionId")}</dt><dd><Table.Identifier value={target.pipelineRevision.id} /></dd></div>
+            <div><dt>{t("contentHash")}</dt><dd><Table.Identifier value={target.pipelineRevision.contentDigest} /></dd></div>
+          </dl>
+        </details>
+        <strong>{t("recentInvocations")}</strong>
+        {!history ? <Spinner /> : history.error ? <Alert status="warning">{t("historyUnavailable")}</Alert> :
+          !history.data.length ? <span>{t("noInvocations")}</span> : history.data.map(row => {
+            const ref = row.playback;
+            const marker = markers.get(row.runId);
+            return <div key={row.runId} className={styles.example} data-invocation={row.runId}>
+              <div className={market.line}>
+                <strong>MR !{row.mergeRequest}</strong>
+                <Badge status={row.state === "SUCCEEDED" ? "success" : row.state === "FAILED" ? "danger" : "neutral"}>
+                  {t(`invocationState.${row.state}`)}
+                </Badge>
+                <small className={market.line}>
+                  <code>{row.headCommit.slice(0, 10)}</code>
+                  <UtcTimestamp value={row.startedAt} precision="minute" />
+                </small>
+              </div>
+              <div className={market.line}>
+                <strong>{ref ? ref.workflowName : t("workflowCall")} v{row.workflowVersion}</strong>
+                <small className={market.line}>
+                  {ref ? ref.nodeName : row.nodeId}
+                  {marker && <code>{marker}</code>}
+                </small>
+              </div>
+              <div className={styles.callTools}>
+                <details className={styles.receipt}>
+                  <summary>{t("callIds")}</summary>
+                  <dl className={styles.params}>
+                    <div><dt>{t("workflowCall")} v{row.workflowVersion} · {row.nodeId}</dt><dd><Table.Identifier value={row.workflowId} /></dd></div>
+                    <div><dt>{t("flowExecution")}</dt><dd><Table.Identifier value={row.instanceId} /></dd></div>
+                    <div><dt>{t("pipelineExecution")}</dt><dd><Table.Identifier value={row.runId} /></dd></div>
+                    <div><dt>{t("changeCommit")}</dt><dd><Table.Identifier value={row.headCommit} /></dd></div>
+                  </dl>
+                </details>
+                {ref && <Button ref={returnTo === row.runId ? origin : undefined} data-action="open-invocation" size="small" variant="ghost"
+                  aria-label={[t("openCall"), ref.workflowName, ref.nodeName, "MR !" + row.mergeRequest, marker].filter(Boolean).join(" · ")}
+                  onClick={() => inspect(row)}><Workflow aria-hidden />{t("openCall")}</Button>}
+              </div>
+            </div>;
+          })}
+      </div>
+    </Dialog>;
+}
+
+export function NodeMarket({ subjectId, salesClosed, canModel, project, tenant, routes, credential, onExpired, onBack, onModel, backLabel }: {
+  backLabel?: string; canModel: boolean; subjectId?: string; salesClosed?: boolean;
   project: ResourceChoice; tenant: string; routes: DeliveryRoutes; credential: string;
-  onExpired(): void; onBack(): void; onModel(): void;
+  onExpired(): void; onBack(): void; onModel(target?: InvocationTarget): void;
 }) {
   const t = useTranslations("WorkflowModels");
   const { search, empty } = useDirectorySearch("market-node-search", t("findNode"));
   const [revision, refresh] = useState(0);
   const [kind, inspect] = useState<NodeKind>();
-  const read = useMemo(() => workflowModels(tenant, project.id, credential, routes).catalog,
+  const [selected, openTarget] = useState<{ target: InvocationTarget; returnTo?: string }>();
+  const [caller, visit] = useState<SharedInvocation>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const api = useMemo(() => workflowModels(tenant, project.id, credential, routes),
     [tenant, project.id, credential, routes]);
-  const result = useProjectRead(read, onExpired, undefined, 0, revision);
+  const result = useProjectRead(api.catalog, onExpired, undefined, 0, revision);
   const visible = searchNodes(search.value, t);
-  const item = result?.data?.find(row => row.kind === kind);
+  const item = result?.data?.items.find(row => row.kind === kind);
+  const targets = findTargets(result?.data?.pipelines ?? [], search.value);
+  const target = targets.find(row => row === selected?.target);
+  if (target && caller?.target === target) return <WorkflowInstances {...{ subjectId, salesClosed, project, tenant, routes, credential, onExpired }}
+    fromInvocation={caller} backLabel={t("backCalls")} onBack={() => {
+      openTarget({ target, returnTo: caller.call.runId });
+      visit(undefined);
+    }} />;
   return <section className={market.workspace} data-node-market={project.id}>
     <PageHeader title={t("market")} context={project.name} search={{ ...search, disabled: !result }}
       back={{ label: backLabel ?? t("backMarket"), onClick: onBack }}
       refresh={{ action: "refresh-nodes", label: t("refresh"), refreshing: !result,
-        onClick: () => { inspect(undefined); refresh(n => n + 1); } }}
-      actions={<Button variant="secondary" data-action="go-modeling" onClick={onModel}>{t("go")}</Button>} />
+        onClick: () => { inspect(undefined); openTarget(undefined); refresh(n => n + 1); } }}
+      actions={<Button variant="secondary" data-action="go-modeling" onClick={() => onModel()}>{t("go")}</Button>} />
     {!result ? <Spinner /> : result.error ? <Alert status="warning">{t("catalogError")}</Alert> :
-      !visible.length ? <div role="status">{empty.title} {empty.action}</div> : <>
+      !visible.length && !targets.length ? <div role="status">{empty.title} {empty.action}</div> : <>
         <div className={market.line}><Badge status="info">{t("official")}</Badge>{t("catalogScope")}</div>
+        {targets.length > 0 && <section className={market.group}>
+          <div className={market.line}><h3>{t("sharedPipelines")}</h3></div>
+          <div className={styles.products}>{targets.map(row =>
+            <Button className={styles.product} variant="ghost" key={row.pipelineId} aria-haspopup="dialog"
+              data-shared-pipeline={row.pipelineId} ref={target === row ? trigger : undefined}
+              onClick={() => openTarget({ target: row })}>
+              <SharedListing target={row} />
+            </Button>)}</div>
+        </section>}
         {groups.map(group => {
           const matches = visible.filter(id => group.kinds.some(key => key === id));
           return matches.length > 0 && <section className={market.group} key={group.name}>
@@ -217,8 +343,15 @@ export function NodeMarket({ project, tenant, routes, credential, onExpired, onB
           </section>;
         })}
       </>}
+    {target && <SharedPipeline target={target} api={api} onExpired={onExpired}
+      inspect={call => visit({ target, call })} returnTo={selected?.returnTo}
+      close={() => {
+        const button = trigger.current;
+        openTarget(undefined);
+        requestAnimationFrame(() => button?.focus());
+      }} create={canModel ? () => onModel(target) : undefined} />}
     {item && kind && <Dialog open title={t("market")} closeLabel={t("close")} onClose={() => inspect(undefined)}
-      footer={<Button data-action="model-from-node" onClick={onModel}>{t("go")}</Button>}>
+      footer={<Button data-action="model-from-node" onClick={() => onModel()}>{t("go")}</Button>}>
       <div className={styles.library} data-node-detail={kind}>
         <div className={styles.hero}><NodeListing kind={kind} withPorts /></div>
         <small>{t("objects")}</small>
@@ -345,7 +478,24 @@ export function ParametersForm({ node, pipelines, disabled, change, t, inline }:
       change={item => set(item as T)} />;
   }
   switch (node.kind) {
-    case "PIPELINE": return <>
+    case "PIPELINE": if (node.pipelineRevision) {
+      const pin = node.pipelineRevision;
+      return inline ? <span className={styles.usage} title={pin.contentDigest} data-pinned={node.pipelineId}>
+        {t("fixedVersion", { version: pin.revision })} · {pin.contentDigest.slice(7, 19)}
+      </span> : <>
+        <strong>{t("fixedVersion", { version: pin.revision })}</strong>
+        <div className={styles.pipelineDetail}>{t("pipeline")}<Table.Identifier value={node.pipelineId!} /></div>
+        <div className={styles.pipelineDetail}>{t("revisionId")}<Table.Identifier value={pin.id} /></div>
+        <div className={styles.pipelineDetail}>{t("contentHash")}<Table.Identifier value={pin.contentDigest} /></div>
+        <small>{t("sharedExplanation")}</small>
+        <Button variant="secondary" disabled={disabled} data-action="unpin-pipeline" onClick={() => {
+          const copy = { ...node };
+          delete copy.pipelineRevision;
+          change(copy);
+        }}>{t("followActive")}</Button>
+      </>;
+    }
+    return <>
       {choice("node-mode", t(inline ? "shortMode" : "mode"), node.mode, ["OBSERVE", "INVOKE"], mode => change({ ...node, mode }))}
       <ModelChoice pipeline t={t} name={field("node-pipeline")} label={t(inline ? "pipelineLabel" : "pipeline")} inline={inline}
         options={options} value={node.pipelineId ?? ""} disabled={disabled} change={value => {

@@ -699,6 +699,20 @@ func TestRepositorySourcesNeedBothPermissionsAndNeverConsultGitOrCapacity(t *tes
 	if err != nil || page.ProjectID != q.ProjectID || page.Scope.TenantID != q.Directory.TenantID || len(page.Items) != 24 || page.NextAfter != "src-48" {
 		t.Fatalf("directory: items=%d next=%q err=%v", len(page.Items), page.NextAfter, err)
 	}
+	connections, e := u.ListRepositoryConnections(ctx, q)
+	if e != nil || len(connections.Items) != 24 || connections.NextAfter != page.NextAfter {
+		t.Fatal("connection directory page", e)
+	}
+	for i, conn := range connections.Items {
+		if conn.Repositories != 0 || conn.Source == nil || *conn.Source != page.Items[i] || conn.ID != page.Items[i].ID {
+			t.Fatal("unexpected unbound source", i)
+		}
+	}
+	more := q
+	more.After = connections.NextAfter
+	if tail, err := u.ListRepositoryConnections(ctx, more); err != nil || len(tail.Items) != 1 || tail.Items[0].ID != "src-50" || tail.NextAfter != "" {
+		t.Fatal("connection directory tail", err)
+	}
 	for i, v := range page.Items {
 		provider := "GIT"
 		if i == 0 {
@@ -767,6 +781,127 @@ func TestRepositorySourcesNeedBothPermissionsAndNeverConsultGitOrCapacity(t *tes
 	}
 }
 
+func TestGitLabBrowserUsesTheAuthorizedFrozenBindingAndPublishedSite(t *testing.T) {
+	u, repo := repositoryProject(t)
+	ctx := t.Context()
+	const project = "checkout"
+	spec := devopsv1.SourceConnectionSpec{AdapterID: devopsv1.GitLabAdapterID, EndpointOrigin: "https://git.example.com", FetchCredentialRef: "lab-key"}
+	if _, err := u.CreateSourceConnection(ctx, CreateSourceConnectionCommand{Authorization: authorization(iamv1.ActionDevOpsSourceConnectionCreate, iamv1.ResourceSourceConnection, "lab"),
+		Request: devopsv1.CreateSourceConnectionRequest{ID: "lab", Name: "lab", Spec: spec}, IdempotencyKey: "browser-source"}); err != nil {
+		t.Fatal(err)
+	}
+	c := repo.state.connections["lab"]
+	c.Status.Health, c.Status.Reason = devopsv1.SourceConnectionReady, devopsv1.SourceConnectionReasonObserved
+	repo.state.connections["lab"] = c
+	req := repositoryRequest("shop-app", project, "lab", "shop/web/app", "main")
+	req.Spec.ExternalRepositoryID = "123"
+	if _, err := u.CreateRepositoryBinding(ctx, CreateRepositoryBindingCommand{Authorization: authorization(iamv1.ActionDevOpsRepositoryBindingCreate, iamv1.ResourceRepositoryBinding, req.ID), Request: req, IdempotencyKey: "browser-binding"}); err != nil {
+		t.Fatal(err)
+	}
+	b := repo.state.bindings[req.ID]
+	b.Status.Health, b.Status.Reason = devopsv1.RepositoryBindingReady, devopsv1.RepositoryBindingReasonObserved
+	repo.state.bindings[req.ID] = b
+	read := authorization(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
+	denied := iamv1.Action("")
+	auth := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		if action == denied || kind == iamv1.ResourceSourceConnection && id != "lab" {
+			return port.Authorization{}, port.ErrPermissionDenied
+		}
+		if !repo.mu.TryLock() {
+			t.Fatal("IAM inside a transaction")
+		}
+		repo.mu.Unlock()
+		return authorization(action, kind, id), nil
+	}
+	q := DiscoverRepositoriesQuery{ProjectID: project, ProjectRead: read, Authorize: auth}
+	lookup := func() *devopsv1.GitLabWeb { return u.GitLabWeb(ctx, q, req.ID, b.ContentDigest) }
+	expected := devopsv1.GitLabWeb{BindingID: req.ID, BindingDigest: b.ContentDigest, RepositoryPath: req.Spec.RepositoryPath, Origin: spec.EndpointOrigin}
+	if w := lookup(); w == nil || *w != expected {
+		t.Fatalf("web destination: %+v", w)
+	}
+	if u.GitLabWeb(ctx, q, req.ID, "sha256:"+fmt.Sprintf("%064d", 0)) != nil {
+		t.Fatal("stale binding")
+	}
+	for _, denied = range []iamv1.Action{iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ActionDevOpsSourceConnectionRead} {
+		if lookup() != nil {
+			t.Fatal("disclosed without", denied)
+		}
+	}
+	directory := RepositoryDirectoryQuery{ProjectID: project, ProjectRead: read, Directory: authorization(iamv1.ActionDevOpsRepositoryBindingList, iamv1.ResourceDevOpsProject, project), Authorize: auth}
+	if page, err := u.ListRepositoryBindings(ctx, directory); err != nil || len(page.GitLab) != 0 || len(page.Items) != 1 {
+		t.Fatalf("binding should remain readable: %v", err)
+	}
+	for _, test := range []struct {
+		deny                    iamv1.Action
+		discover, recheck, link bool
+	}{
+		{"", true, true, true},
+		{iamv1.ActionDevOpsSourceConnectionRead, false, true, false},
+		{iamv1.ActionDevOpsSourceConnectionDiscover, false, true, true},
+		{iamv1.ActionDevOpsRepositoryBindingRecheck, true, false, true},
+		{iamv1.ActionDevOpsRepositoryBindingRead, true, false, false},
+	} {
+		denied = test.deny
+		usage, e := u.ListRepositoryConnections(ctx, directory)
+		expected := 1
+		if denied == iamv1.ActionDevOpsRepositoryBindingRead {
+			expected = 0
+		}
+		if e != nil || len(usage.Items) != 1 || usage.Items[0].ID != "lab" || usage.Items[0].Ready != expected || usage.Items[0].Repositories != expected || (usage.Items[0].Source != nil) != test.discover {
+			t.Fatalf("usage for %s: %+v %v", denied, usage.Items, e)
+		}
+		page, err := u.ListRepositoryBindings(ctx, directory)
+		if err != nil || page.Access == nil || page.Access.Discover != test.discover || page.Access.Address ||
+			(len(page.GitLab) == 1) != test.link || len(page.Access.Recheck) > len(page.Items) ||
+			(len(page.Access.Recheck) == 1 && page.Access.Recheck[0] == req.ID) != test.recheck {
+			t.Fatalf("denied %s: %+v %v", denied, page.Access, err)
+		}
+	}
+	denied = ""
+	personal := c
+	personal.Spec.GitLabAccess = devopsv1.GitLabPersonal
+	repo.state.connections["lab"] = personal
+	if page, err := u.ListRepositoryBindings(ctx, directory); err != nil || page.Access == nil || !page.Access.Address || !page.Access.Discover {
+		t.Fatalf("personal connection: %+v %v", page.Access, err)
+	}
+	repo.state.connections["lab"] = c
+	mismatch := directory
+	mismatch.Authorize = func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		d, err := auth(action, kind, id)
+		if action == iamv1.ActionDevOpsRepositoryBindingRecheck {
+			d.RequestID = "another-request"
+		}
+		return d, err
+	}
+	if page, err := u.ListRepositoryBindings(ctx, mismatch); err != nil || len(page.Items) != 1 || page.Access != nil {
+		t.Fatalf("unconfirmed permissions must not remove readable rows or expose actions: %+v %v", page.Access, err)
+	}
+	site := GitLabSite{Tenant: read.TenantID, Source: "lab", Endpoint: spec.EndpointOrigin, Web: "http://git.intranet", IntranetHTTP: true}
+	configured, err := NewUsecase(repo, Config{MaxTransactionAttempts: 2, GitLabSites: []GitLabSite{site}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected.Origin, expected.IntranetHTTP = site.Web, true
+	if page, err := configured.ListRepositoryBindings(ctx, directory); err != nil || len(page.GitLab) != 1 || page.GitLab[0] != expected {
+		t.Fatalf("published: %+v %v", page.GitLab, err)
+	}
+	if _, err := indexGitLabSites([]GitLabSite{site, site}); err == nil {
+		t.Fatal("duplicate mapping")
+	}
+	for _, web := range []string{"http://git.intranet", "javascript:alert(1)", "https://git.example.com/team", "https://user@git.example.com", "https://example.com?token=bad"} {
+		candidate := site
+		candidate.Web, candidate.IntranetHTTP = web, false
+		if _, err := indexGitLabSites([]GitLabSite{candidate}); err == nil {
+			t.Fatal("accepted invalid web origin", web)
+		}
+	}
+	c.Spec.EndpointOrigin = "https://192.0.2.1:8443"
+	repo.state.connections["lab"] = c
+	if lookup() != nil || configured.GitLabWeb(ctx, q, req.ID, b.ContentDigest) != nil {
+		t.Fatal("internal IP or stale mapping")
+	}
+}
+
 func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *testing.T) {
 	u, repo := repositoryProject(t)
 	ctx := t.Context()
@@ -803,6 +938,40 @@ func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *test
 			return authorization(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, id), nil
 		},
 	}
+	// More than one page of readable bindings behind a connection that
+	// cannot be used for discovery. A private source with no usage stays hidden.
+	hidden := repo.state.connections["git"]
+	hidden.Metadata.ID = "git-private"
+	repo.state.connections["git-private"] = hidden
+	lookup := q
+	fail := iamv1.ResourceKind("")
+	lookup.Authorize = func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		if kind == fail {
+			return port.Authorization{}, port.ErrAuthorizationUnavailable
+		}
+		if kind == iamv1.ResourceDevOpsProject {
+			return authorization(action, kind, id), nil
+		}
+		return q.Authorize(action, kind, id)
+	}
+	usage, err := u.ListRepositoryConnections(ctx, lookup)
+	if err != nil || len(usage.Items) != 1 || usage.Items[0] != (devopsv1.RepositoryConnection{ID: "git", Repositories: 25}) || usage.NextAfter != "" {
+		t.Fatalf("visible repositories across pages: %v %+v", err, usage)
+	}
+	if sources, err := u.ListRepositorySources(ctx, lookup); err != nil || len(sources.Items) != 0 {
+		t.Fatal("usage broadened discovery", err)
+	}
+	for _, fail = range []iamv1.ResourceKind{iamv1.ResourceRepositoryBinding, iamv1.ResourceSourceConnection, iamv1.ResourceDevOpsProject} {
+		if partial, err := u.ListRepositoryConnections(ctx, lookup); !errors.Is(err, port.ErrAuthorizationUnavailable) || len(partial.Items) != 0 {
+			t.Fatal("partial connection results on IAM failure", fail, err)
+		}
+	}
+	fail = ""
+	lookup.After = "git-private"
+	if p, err := u.ListRepositoryConnections(ctx, lookup); !errors.Is(err, ErrRepositoryCursor) || len(p.Items) != 0 {
+		t.Fatal("hidden source anchor", err)
+	}
+	lookup.After = ""
 	first, err := u.ListRepositoryBindings(ctx, q)
 	if err != nil || len(first.Items) != 24 || first.NextAfter != "link-046" {
 		t.Fatalf("first page count=%d cursor=%q err=%v", len(first.Items), first.NextAfter, err)
@@ -831,6 +1000,13 @@ func TestProjectBindingsFilterBeforePagingAndReauthorizeTheVisibleAnchor(t *test
 		t.Fatal("an inaccessible item created a next page", err)
 	}
 	visible = map[devopsv1.ResourceID]bool{}
+	if p, err := u.ListRepositoryConnections(ctx, lookup); err != nil || p.Items == nil || len(p.Items) != 0 {
+		t.Fatal("revoked bindings left a source", err)
+	}
+	lookup.After = "git"
+	if p, err := u.ListRepositoryConnections(ctx, lookup); !errors.Is(err, ErrRepositoryCursor) || len(p.Items) != 0 {
+		t.Fatal("revoked anchor", err)
+	}
 	page, err = u.ListRepositoryBindings(ctx, q)
 	if err != nil || page.Items == nil || len(page.Items) > 0 || page.NextAfter != "" {
 		t.Fatal("empty result was not empty", err)
@@ -981,10 +1157,10 @@ func (tx *memoryTransaction) LoadSourceLabels(_ context.Context, ids []devopsv1.
 	}
 	return labels, nil
 }
-func (tx *memoryTransaction) ProjectBindingIDs(_ context.Context, project, lower devopsv1.ResourceID, limit int) ([]devopsv1.ResourceID, error) {
+func (tx *memoryTransaction) ProjectBindingIDs(_ context.Context, project, lower devopsv1.ResourceID, limit int, sources []devopsv1.ResourceID) ([]devopsv1.ResourceID, error) {
 	var ids []devopsv1.ResourceID
 	for id, b := range tx.repository.state.bindings {
-		if id >= lower && b.ProjectID == project {
+		if id >= lower && b.ProjectID == project && (sources == nil || slices.Contains(sources, b.Spec.SourceConnectionID)) {
 			ids = append(ids, id)
 		}
 	}

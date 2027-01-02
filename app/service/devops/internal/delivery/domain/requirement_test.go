@@ -211,6 +211,20 @@ func TestTaskBranchAndReviewAreDistinctDurableSteps(t *testing.T) {
 		if record(c, d.Owner) != nil || v.Status() != "PENDING" {
 			t.Fatal("no request")
 		}
+		reviewer, ok := d.WorkFor("qa", &m, &v)
+		if !ok || reviewer.ID != d.ID || reviewer.State != "VERIFY" || reviewer.TestVersion != 1 || reviewer.MR != m.MR {
+			t.Fatal("missing independent work", reviewer)
+		}
+		for _, actor := range []string{d.Owner, "planner", "another"} {
+			if _, ok := d.WorkFor(actor, &m, &v); ok {
+				t.Fatal("test claimed by", actor)
+			}
+		}
+		stale := v
+		stale.Current = false
+		if _, ok := d.WorkFor("qa", &m, &stale); ok {
+			t.Fatal("stale test reminder")
+		}
 		rejected := v
 		bad := c
 		bad.Expected, bad.Action, bad.Severity = 1, "PASS", "BLOCKER"

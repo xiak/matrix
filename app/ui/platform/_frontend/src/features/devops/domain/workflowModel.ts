@@ -17,8 +17,20 @@ export const groups = [
   { name: "GATE", kinds: ["CODE_REVIEW", "SECURITY_CHECK", "EXECUTION_ORIGIN", "APPROVAL"] },
   { name: "CONTROL", kinds: ["JOIN"] }
 ] as const;
+export type PipelinePin = { id: string; revision: number; contentDigest: string };
+export type InvocationTarget = { pipelineId: string; name: string; pipelineRevision: PipelinePin };
+
+export function validPipelinePin(p: PipelinePin) {
+  return !!p && Object.keys(p).length === 3 && typeof p.id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(p.id) &&
+    Number.isSafeInteger(p.revision) && p.revision > 0 && typeof p.contentDigest === "string" && /^sha256:[0-9a-f]{64}$/.test(p.contentDigest);
+}
+export function samePipelinePin(a?: PipelinePin, b?: PipelinePin) {
+  return a?.id === b?.id && a?.revision === b?.revision && a?.contentDigest === b?.contentDigest;
+}
+export const eventNode = (kind: NodeKind) => ["JIRA_SYNC", "JIRA_TRANSITION", "PIPELINE", "JOIN"].includes(kind);
+
 export type Parameters =
-  | { kind: "PIPELINE"; mode: "OBSERVE" | "INVOKE"; pipelineId?: string }
+  | { kind: "PIPELINE"; mode: "OBSERVE" | "INVOKE"; pipelineId?: string; pipelineRevision?: PipelinePin }
   // Keep rejected edits verbatim in the draft. Only valid integers cross the API boundary.
   | { kind: "CODE_REVIEW"; minimumReviews: number | string }
   | { kind: "APPROVAL"; timeoutHours: number | string }
@@ -83,7 +95,9 @@ export function autoPosition<T extends WorkflowElement>(item: T): T {
 }
 
 function validParameters(node: WorkflowNode) {
-  const fields = Object.keys(node).length - Number(node.layout !== undefined);
+  const pinned = node.kind === "PIPELINE" && node.pipelineRevision !== undefined;
+  if (pinned && (node.mode !== "INVOKE" || !node.pipelineId || !validPipelinePin(node.pipelineRevision!))) return false;
+  const fields = Object.keys(node).length - Number(node.layout !== undefined) - Number(pinned);
   switch (node.kind) {
     case "PIPELINE":
       return (node.mode === "OBSERVE" || node.mode === "INVOKE") &&
@@ -114,12 +128,17 @@ export function draftIssue(graph: WorkflowGraph) {
     stages.set(stage.id, i);
     names.add(stage.name);
   }
+  const pinned = new Map<string, PipelinePin>();
   const positions = new Map<string, number>();
   let total = 0;
   for (const node of graph.nodes) {
     if (!node || !identifier(node.id) || positions.has(node.id) || node.kindVersion !== 1 || !stages.has(node.stageId)) return "invalid";
     if (!validName(node.name)) return "names";
     if (!validLayout(node.layout) || !validParameters(node)) return "parameters";
+    if (node.kind === "PIPELINE" && node.pipelineRevision && node.pipelineId) {
+      if (pinned.has(node.pipelineId) && !samePipelinePin(pinned.get(node.pipelineId), node.pipelineRevision)) return "parameters";
+      pinned.set(node.pipelineId, node.pipelineRevision);
+    }
     if (!Array.isArray(node.needs) || node.needs.length > 8 || new Set(node.needs).size !== node.needs.length) return "dependencies";
     positions.set(node.id, stages.get(node.stageId)!);
     total += node.needs.length;
@@ -154,8 +173,66 @@ export function sameDefinition(a: WorkflowGraph, b: WorkflowGraph) {
       const other = b.nodes[i]!;
       return Object.keys(node).length === Object.keys(other).length && Object.entries(node).every(([key, value]) =>
         key === "needs" ? node.needs.length === other.needs.length && node.needs.every((id, j) => id === other.needs[j])
+          : key === "pipelineRevision" ? node.kind === "PIPELINE" && other.kind === "PIPELINE" && samePipelinePin(node.pipelineRevision, other.pipelineRevision)
           : key === "layout" ? sameLayout(node.layout, other.layout) : value === other[key as keyof WorkflowNode]);
     });
+}
+
+// Compare stable graph IDs. A new stage at the beginning must not make
+// every following stage look moved. Explicit inputs alone define edges.
+export type WorkflowDifference = {
+  id: string; element: "stage" | "node"; change: "added" | "removed" | "edited";
+  fields: ("name" | "order" | "layout" | "stage" | "kind" | "needs" | "parameters")[];
+};
+
+function sameParameters(a: WorkflowNode, b: WorkflowNode) {
+  switch (a.kind) {
+    case "PIPELINE": return b.kind === a.kind && a.mode === b.mode && a.pipelineId === b.pipelineId &&
+      samePipelinePin(a.pipelineRevision, b.pipelineRevision);
+    case "JIRA_SYNC": return b.kind === a.kind && a.direction === b.direction;
+    case "JIRA_TRANSITION": return b.kind === a.kind && a.targetStatus === b.targetStatus;
+    case "SHADOW_BRANCH": return b.kind === a.kind && a.base === b.base;
+    case "CODE_REVIEW": return b.kind === a.kind && a.minimumReviews === b.minimumReviews;
+    case "SECURITY_CHECK": return b.kind === a.kind && a.reportType === b.reportType;
+    case "APPROVAL": return b.kind === a.kind && a.timeoutHours === b.timeoutHours;
+    default: return a.kind === b.kind;
+  }
+}
+
+export function workflowDifferences(before: WorkflowGraph, after: WorkflowGraph): WorkflowDifference[] {
+  const changes: WorkflowDifference[] = [];
+  function compare(element: WorkflowDifference["element"], left: WorkflowElement[], right: WorkflowElement[]) {
+    const old = new Map(left.map(item => [item.id, item]));
+    const next = new Map(right.map(item => [item.id, item]));
+    const order = left.filter(item => next.has(item.id));
+    let index = 0;
+    for (const b of right) {
+      const a = old.get(b.id);
+      if (!a) {
+        changes.push({ id: b.id, element, change: "added", fields: [] });
+        continue;
+      }
+      const fields: WorkflowDifference["fields"] = [];
+      if (a.name !== b.name) fields.push("name");
+      if (order[index++]?.id !== b.id) fields.push("order");
+      if (!sameLayout(a.layout, b.layout)) fields.push("layout");
+      if (element === "node") {
+        const from = a as WorkflowNode;
+        const to = b as WorkflowNode;
+        if (from.stageId !== to.stageId) fields.push("stage");
+        if (from.kind !== to.kind || from.kindVersion !== to.kindVersion) fields.push("kind");
+        if (!sameParameters(from, to)) fields.push("parameters");
+        if (from.needs.length !== to.needs.length || from.needs.some((id, i) => id !== to.needs[i])) fields.push("needs");
+      }
+      if (fields.length) changes.push({ id: b.id, element, change: "edited", fields });
+    }
+    for (const { id } of left) {
+      if (!next.has(id)) changes.push({ id, element, change: "removed", fields: [] });
+    }
+  }
+  compare("node", before.nodes, after.nodes);
+  compare("stage", before.stages, after.stages);
+  return changes;
 }
 
 export const presets = ["blank", "daily", "release", "hotfix"] as const;

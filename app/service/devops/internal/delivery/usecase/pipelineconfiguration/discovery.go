@@ -3,6 +3,8 @@ package pipelineconfiguration
 import (
 	"context"
 	"errors"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -68,6 +70,93 @@ func (authorize RepositoryAuthorization) source(owner port.Authorization, id dev
 		return port.Authorization{}, err
 	}
 	return authorize.check(owner, iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, id)
+}
+
+// Browser hosts may differ from service endpoints behind a private relay.
+// These mappings never participate in discovery, OAuth, fetch, or writes.
+type GitLabSite struct {
+	Tenant       devops.TenantID   `json:"tenantId"`
+	Source       devops.ResourceID `json:"sourceConnectionId"`
+	Endpoint     string            `json:"endpointOrigin"`
+	Web          string            `json:"webOrigin"`
+	IntranetHTTP bool              `json:"intranetHTTP,omitempty"`
+}
+type siteKey struct {
+	tenant devops.TenantID
+	source devops.ResourceID
+}
+
+func indexGitLabSites(entries []GitLabSite) (map[siteKey]GitLabSite, error) {
+	m := make(map[siteKey]GitLabSite)
+	for _, entry := range entries {
+		key := siteKey{entry.Tenant, entry.Source}
+		web := entry.Web
+		if entry.IntranetHTTP && strings.HasPrefix(web, "http://") {
+			web = "https://" + strings.TrimPrefix(web, "http://")
+		}
+		if entry.IntranetHTTP != strings.HasPrefix(entry.Web, "http://") || devops.ValidateResourceScope(devops.ResourceScope{TenantID: entry.Tenant}) != nil ||
+			devops.ValidateID("source", string(entry.Source)) != nil || devops.ValidateEndpointOrigin(entry.Endpoint) != nil || devops.ValidateEndpointOrigin(web) != nil || m[key].Source != "" {
+			return nil, errors.New("invalid or duplicate GitLab browser site")
+		}
+		m[key] = entry
+	}
+	return m, nil
+}
+
+// GitLabWeb is optional enrichment after a successful scoped read. A missing
+// permission or a replaced repository leaves the immutable evidence intact.
+func (u *Usecase) GitLabWeb(ctx context.Context, q DiscoverRepositoriesQuery, id devops.ResourceID, digest string) *devops.GitLabWeb {
+	if devops.ValidateID("binding", string(id)) != nil || devops.ValidateDigest("bindingDigest", digest) != nil {
+		return nil
+	}
+	a, err := q.permit(iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, id)
+	if err != nil {
+		return nil
+	}
+	b, err := u.GetRepositoryBinding(ctx, GetRepositoryBindingQuery{Authorization: a, RepositoryBindingID: id})
+	if err != nil || b.Metadata.ID != id || b.Metadata.Scope.TenantID != q.ProjectRead.TenantID || b.ProjectID != q.ProjectID || b.ContentDigest != digest || devops.ValidateRepositoryBinding(b) != nil {
+		return nil
+	}
+	return u.bindingWeb(ctx, q, b, make(map[devops.ResourceID]string))
+}
+
+func (u *Usecase) bindingWeb(ctx context.Context, q DiscoverRepositoriesQuery, b devops.RepositoryBinding, seen map[devops.ResourceID]string) *devops.GitLabWeb {
+	if b.Status.Health != devops.RepositoryBindingReady || !devops.RepositoryMatchesSource(devops.GitLabAdapterID, b.Spec) {
+		return nil
+	}
+	id := b.Spec.SourceConnectionID
+	origin, known := seen[id]
+	if !known {
+		seen[id] = ""
+		a, err := q.permit(iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, id)
+		if err != nil {
+			return nil
+		}
+		c, err := u.GetSourceConnection(ctx, GetSourceConnectionQuery{Authorization: a, SourceConnectionID: id})
+		if err != nil || c.Metadata.ID != id || c.Metadata.Scope != b.Metadata.Scope || c.Spec.AdapterID != devops.GitLabAdapterID || c.Status.Health != devops.SourceConnectionReady || devops.ValidateSourceConnection(c) != nil {
+			return nil
+		}
+		origin = c.Spec.EndpointOrigin
+		if site, ok := u.sites[siteKey{a.TenantID, id}]; ok {
+			if canonicalOrigin(site.Endpoint) != canonicalOrigin(origin) {
+				return nil
+			}
+			origin = site.Web
+		} else {
+			target, err := url.Parse(origin)
+			if err != nil {
+				return nil
+			}
+			if _, err := netip.ParseAddr(target.Hostname()); err == nil {
+				return nil
+			}
+		}
+		seen[id] = origin
+	}
+	if origin == "" {
+		return nil
+	}
+	return &devops.GitLabWeb{Origin: origin, IntranetHTTP: strings.HasPrefix(origin, "http://"), BindingID: b.Metadata.ID, BindingDigest: b.ContentDigest, RepositoryPath: b.Spec.RepositoryPath}
 }
 
 func canonicalOrigin(origin string) string { return strings.TrimSuffix(origin, ":443") }

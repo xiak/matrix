@@ -281,3 +281,13 @@ func DeliveryFingerprint(b []byte) (string, string) {
 	h[8] = h[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", h[:4], h[4:6], h[6:8], h[8:10], h[10:16]), digest
 }
+
+// DirectReplayOf is immediate lineage. A later rerun of a rerun can share
+// every input field with the original without being its direct child.
+func DirectReplayOf(source, run devopsv1.PipelineRun) bool {
+	return run.Replay != nil && run.Replay.SourceRunID == source.ID &&
+		source.Scope == run.Scope && source.ProjectID == run.ProjectID && source.PipelineID == run.PipelineID &&
+		source.InputDigest == run.InputDigest && source.Input == run.Input &&
+		terminalPipelineRunState(source.Status.State) && run.CreatedAt.After(source.UpdatedAt) &&
+		devopsv1.ValidatePipelineRun(source) == nil && devopsv1.ValidatePipelineRun(run) == nil
+}

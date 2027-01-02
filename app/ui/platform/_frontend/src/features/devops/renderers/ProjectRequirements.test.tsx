@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { planTime, validRequirementId, validText } from "../domain/requirement";
 import { installedRoutes } from "../repositories/delivery";
+import { projectActions, type ProjectAction } from "../repositories/provisioning";
 import { requirementsClient } from "../repositories/requirements";
 import DevOpsWorkspace from "./DevOpsWorkspace";
 import ProjectRequirements from "./ProjectRequirements";
@@ -45,7 +46,9 @@ function service(...items: (number | object)[]) {
   vi.stubGlobal("fetch", f);
   return f;
 }
-const entry = (subjectId = "reviewer", salesClosed = false) => <LocaleProvider><ProjectRequirements project={project}
+const allGrants = new Set(Object.values(projectActions));
+const entry = (subjectId = "reviewer", salesClosed = false, grants: ReadonlySet<ProjectAction> = allGrants) =>
+  <LocaleProvider><ProjectRequirements grants={grants} project={project}
   tenant="store" routes={installedRoutes} subjectId={subjectId} credential="session" onBack={() => {}} onExpired={expire}
   salesClosed={salesClosed} /></LocaleProvider>;
 const btn = (key: string) => document.querySelector<HTMLButtonElement>(`button[data-action="${key}"]`)!;
@@ -55,6 +58,36 @@ const state = (value: string) => waitFor(() => expect(document.querySelector("[d
 async function select() {
   fireEvent.click(await screen.findByRole("button", { name: row.title }));
 }
+it("keeps the visible requirement when edit and review access change independently", async () => {
+  const read = service(list, draft);
+  const view = (actions: ProjectAction[]) => entry("reviewer", false, new Set([projectActions.RequirementRead, ...actions]));
+  const ui = render(view([]));
+  await screen.findByText(row.title);
+  expect(btn("new-requirement")).toBeNull();
+  ui.rerender(view([projectActions.RequirementEdit]));
+  expect(btn("new-requirement")).toBeTruthy();
+  await select();
+  await state("DRAFT");
+  expect(btn("edit-requirement")).toBeTruthy();
+  expect(btn("DEFER")).toBeTruthy();
+  expect(btn("RETURN")).toBeNull();
+  expect(btn("APPROVE")).toBeNull();
+  ui.rerender(view([projectActions.RequirementReview]));
+  expect(btn("edit-requirement")).toBeNull();
+  expect(btn("DEFER")).toBeNull();
+  expect(btn("RETURN")).toBeTruthy();
+  click("APPROVE");
+  expect(document.querySelector("[data-confirm=APPROVE]")).toBeTruthy();
+  ui.rerender(view([]));
+  expect(document.querySelector("[data-confirm=APPROVE]")).toBeNull();
+  expect(btn("APPROVE")).toBeNull();
+  await state("DRAFT");
+  ui.rerender(view([projectActions.RequirementReview]));
+  expect(btn("APPROVE")).toBeTruthy();
+  expect(document.querySelector("[data-confirm=APPROVE]")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 function decide(action: string) {
   click(action);
   const confirm = document.querySelector<HTMLButtonElement>(`button[data-confirm="${action}"]`)!;
@@ -99,6 +132,18 @@ it("imports only the selected Jira issue, preserves plan fields and saves the re
   expect(JSON.parse(f.mock.calls[4]?.[1].body)).toMatchObject({ action: "SAVE", jira: revision, release: row.release, design: draft.design });
   expect(document.querySelector('[data-jira-source="TEST-41"]')).toBeTruthy();
 });
+
+it.each([[], [projectActions.RequirementEdit], [projectActions.ReleaseActivate]])(
+  "opens personal Jira without loading a team account with only partial permissions %j", async (...actions) => {
+    const f = service(list, { ...base, account: personal });
+    render(entry("reviewer", false, new Set<ProjectAction>([projectActions.RequirementRead, ...actions])));
+    await screen.findByText(row.title);
+    click("jira-access");
+    await screen.findByText(personal.display);
+    expect(btn("jira-team")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(f.mock.calls[1]?.[1].body)).toEqual({ team: false, action: "STATUS" });
+  });
 
 it("keeps team changes explicit and never reuses a personal preview after switching or losing access", async () => {
   const team = { ...personal, team: true, allowsTransition: true, version: 7, display: "Automation" };
@@ -175,8 +220,13 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     const cursor = row.id + "." + "e".repeat(64);
     const f = service({ scope, items: [{ id: "other", name: "Other" }, project] }, { scope, items: [] }, { scope, items: [] },
       { ...list, nextAfter: cursor }, list, list, draft, evidence, 403);
+    const permissions = vi.fn(async () => Response.json({ ...base, viewerId: "reviewer",
+      actions: [projectActions.RequirementRead, projectActions.RequirementReview] }));
+    vi.stubGlobal("fetch", (url: string, options: RequestInit) =>
+      url === routes.devops + "risk-subscriptions" ? Response.json({}, { status: 403 }) :
+        url === routes.devops + "projects/sales/workspace" ? permissions() : f(url, options));
     const view = (credential: string) => <LocaleProvider><DevOpsWorkspace routes={routes} tenant="store" credential={credential}
-      sessionId="session" version="1" git zot hosting canProvision salesClosed={false} /></LocaleProvider>;
+      subjectId="reviewer" sessionId="session" version="1" git zot hosting canProvision salesClosed={false} /></LocaleProvider>;
     const page = render(view("token"));
     await screen.findByRole("option", { name: /Sales/ });
     fill("project", "sales");
@@ -184,6 +234,8 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     click("requirements");
     await screen.findByText(row.title);
     expect(f).toHaveBeenCalledTimes(4);
+    expect(permissions).toHaveBeenCalledTimes(1);
+    expect(btn("new-requirement")).toBeNull();
     expect(f.mock.calls[3]?.[0]).toBe(routes.devops + root);
     expect(f.mock.calls[3]?.[1]).toMatchObject({ method: "GET", cache: "no-store", headers: { Authorization: "Bearer token" } });
     fireEvent.click(screen.getByRole("button", { name: /下一页|Next page/ }));
@@ -207,7 +259,7 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
 
 it("asks for linked requirements only on demand and returns to the same project change", async () => {
   const page = { ...catalog, items: [changeRow] };
-  const f = service({ scope, items: [project] }, { scope, items: [] }, { scope, items: [] }, page, evidence, list, page, evidence);
+  const f = service({ scope, items: [project] }, { scope, items: [] }, { scope, items: [] }, page, evidence, list, evidence, page, evidence);
   render(<LocaleProvider><DevOpsWorkspace tenant="store" credential="session" sessionId="session"
     version="1" git zot hosting canProvision salesClosed={false} /></LocaleProvider>);
   await screen.findByRole("option", { name: /Sales/ });
@@ -216,6 +268,7 @@ it("asks for linked requirements only on demand and returns to the same project 
   expect(f).toHaveBeenCalledTimes(5);
   click("related-requirements");
   await screen.findByText(row.title);
+  await waitFor(() => expect(f.mock.calls[6]?.[0]).toContain("/changes/" + change.runId));
   expect(btn("new-requirement")).toBeNull();
   expect(f.mock.calls[5]?.[0]).toBe(installedRoutes.devops + root + "?pipelineId=shipping&runId=" + change.runId);
   const toggle = screen.getByLabelText(change.runId);
@@ -229,6 +282,103 @@ it("asks for linked requirements only on demand and returns to the same project 
   click("back");
   await waitFor(() => expect(document.querySelector("[data-flow-id]")?.getAttribute("data-flow-id")).toBe(change.runId));
   expect(f.mock.calls.filter(([url]) => url.includes("/requirements"))).toHaveLength(1);
+  expect(document.activeElement).toBe(btn("related-requirements"));
+});
+
+const assignedTask = { id: "task-" + "1".repeat(32), instanceId: "instance-" + "b".repeat(64),
+  nodeId: "check", title: "Cover threshold", requirement: { id: row.id, version: 1, latestVersion: 2, title: row.title } };
+const withTask = { ...evidence, task: assignedTask, flow: { ...evidence.flow, completedAt: row.updatedAt } };
+const rerun = { ...evidence, flow: { ...evidence.flow, runId: "pipeline-run-" + "d".repeat(48), replayOfRunId: change.runId } };
+const linkedPage = (linked: typeof change & { replayId?: string }) =>
+  <LocaleProvider><ProjectRequirements linked={linked} project={project} routes={installedRoutes} tenant="store"
+    credential="session" onBack={() => {}} onExpired={expire} salesClosed={false} /></LocaleProvider>;
+
+it("opens the task's assigned revision read-only without counting it as a delivery change", async () => {
+  const empty = { ...list, items: [] };
+  const f = service(empty, withTask, { ...draft, changes: [] }, reviewed, empty, withTask, empty, 403);
+  render(linkedPage(change));
+  await waitFor(() => expect(btn("assigned-requirement")?.textContent).toContain("Free shipping · v1"));
+  expect(screen.getByText(/Cover threshold/)).toBeTruthy();
+  expect(document.querySelector("[data-included-requirements='0']")).toBeTruthy();
+  expect(btn("open-requirement")).toBeNull();
+  click("assigned-requirement");
+  await screen.findByText(draft.criteria);
+  expect(document.querySelector("[data-task-requirement]")?.getAttribute("data-requirement-version")).toBe("1");
+  expect(f.mock.calls[2]?.[0]).toMatch(/freight\?version=1$/);
+  expect(btn("APPROVE")).toBeNull();
+  expect(btn("edit-requirement")).toBeNull();
+  click("switch-requirement");
+  await waitFor(() => expect(document.querySelector("[data-task-requirement]")?.getAttribute("data-requirement-version")).toBe("2"));
+  click("back-task");
+  await waitFor(() => expect(btn("assigned-requirement")).toBeTruthy());
+  expect(document.activeElement).toBe(btn("assigned-requirement"));
+  click("refresh-requirements");
+  expect(screen.queryByText(/Cover threshold/)).toBeNull();
+  await screen.findByRole("alert");
+  expect(btn("assigned-requirement")).toBeNull();
+  expect(document.querySelector("[data-included-requirements='0']")).toBeTruthy();
+});
+
+it.each([true, false])("resolves task ownership only through the original check for a rerun, original view %s", async original => {
+  const ref = original ? { ...change, replayId: rerun.flow.runId } : { ...change, runId: rerun.flow.runId };
+  const f = service(list, rerun, withTask);
+  render(linkedPage(ref));
+  await waitFor(() => expect(btn("assigned-requirement")).toBeTruthy());
+  expect(document.querySelector("[data-assignment-run]")?.getAttribute("data-assignment-run")).toBe(change.runId);
+  expect(btn("open-requirement")?.textContent).toBe(row.title);
+  expect(f.mock.calls[0]?.[0]).toContain("?pipelineId=shipping&runId=" + ref.runId);
+  expect(f.mock.calls[2]?.[0]).toContain("/changes/" + rerun.flow.runId + "/original?pipelineId=shipping");
+  expect(f).toHaveBeenCalledTimes(3);
+});
+
+it.each([403, 404, { ...withTask, flow: { ...withTask.flow, headCommit: "d".repeat(40) } }])(
+  "keeps the authorized delivery list without inferring a task from the same MR when original access fails %#", async failure => {
+    service(list, { ...rerun, task: assignedTask }, failure);
+    render(linkedPage({ ...change, runId: rerun.flow.runId }));
+    await screen.findByRole("alert");
+    expect(btn("open-requirement")?.textContent).toBe(row.title);
+    expect(btn("assigned-requirement")).toBeNull();
+    expect(screen.queryByText(/Cover threshold/)).toBeNull();
+  });
+
+it("does not disclose a malformed assignment or request check details after losing requirement access", async () => {
+  const f = service(list, { ...withTask, task: { ...assignedTask, requirement: { ...assignedTask.requirement, latestVersion: 0 } } }, 403);
+  render(linkedPage(change));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(btn("open-requirement")?.textContent).toBe(row.title));
+  expect(btn("assigned-requirement")).toBeNull();
+  click("refresh-requirements");
+  await screen.findByRole("alert");
+  expect(f).toHaveBeenCalledTimes(3);
+  expect(btn("open-requirement")).toBeNull();
+});
+
+it("ignores late assignment responses after a change of run and rechecks access on focus", async () => {
+  const f = service(list);
+  let late!: (value: Response) => void;
+  f.mockImplementationOnce(() => new Promise<Response>(resolve => { late = resolve; }))
+    .mockResolvedValueOnce(Response.json(list))
+    .mockResolvedValueOnce(Response.json({ ...evidence, flow: { ...evidence.flow, runId: rerun.flow.runId } }))
+    .mockResolvedValueOnce(Response.json(list))
+    .mockResolvedValueOnce(Response.json({}, { status: 401 }));
+  const page = render(linkedPage(change));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+  page.rerender(linkedPage({ ...change, runId: rerun.flow.runId }));
+  await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+  late(Response.json(withTask));
+  expect(f.mock.calls[1]?.[1].signal.aborted).toBe(true);
+  fireEvent.focus(window);
+  await waitFor(() => expect(expire).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(/Cover threshold/)).toBeNull();
+  expect(btn("assigned-requirement")).toBeNull();
+});
+
+it("rejects a substituted original in the navigation hint without fetching its task", async () => {
+  const f = service(list, rerun);
+  render(linkedPage({ ...change, runId: "pipeline-run-" + "f".repeat(48), replayId: rerun.flow.runId }));
+  await screen.findByRole("alert");
+  expect(btn("assigned-requirement")).toBeNull();
+  expect(f).toHaveBeenCalledTimes(2);
 });
 
 it("keeps the same page across the calendar and detail and starts a new release query on page one", async () => {
@@ -1984,7 +2134,7 @@ const planProgress = { ...base, release: row.release, observedAt: row.updatedAt,
     digest: "sha256:" + "2".repeat(64), plan: { release: row.release, opensAt: row.plannedAt, closesAt: "2027-02-12T12:00:00Z",
       requirements: [{ id: row.id, version: 2 }] }
   } };
-const workspace = <LocaleProvider><ReleasePlans project={project} routes={installedRoutes} tenant="store"
+const workspace = <LocaleProvider><ReleasePlans grants={allGrants} project={project} routes={installedRoutes} tenant="store"
   credential="session" subjectId="reviewer" onExpired={expire} onBack={() => {}} salesClosed={false} /></LocaleProvider>;
 
 it("opens the original acceptance from a plan, rechecks on return and clears the whole snapshot after access loss", async () => {

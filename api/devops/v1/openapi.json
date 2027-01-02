@@ -1049,6 +1049,52 @@
         ],
         "type": "object"
       },
+      "CheckIssue": {
+        "additionalProperties": false,
+        "if": {
+          "required": [
+            "mergeConflict"
+          ]
+        },
+        "properties": {
+          "mergeConflict": {
+            "const": true
+          },
+          "reason": {
+            "enum": [
+              "SOURCE_UNAVAILABLE",
+              "COMMIT_MISMATCH",
+              "EXECUTOR_UNAVAILABLE",
+              "VERIFICATION_FAILED",
+              "DEADLINE_EXCEEDED",
+              "REPORT_UNAVAILABLE",
+              "REPORT_CONFLICT",
+              "CANCELLED",
+              "EXTERNAL_EFFECT_UNCERTAIN",
+              "RECONCILIATION_EXHAUSTED"
+            ],
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/PipelineRunStage"
+          }
+        },
+        "required": [
+          "reason",
+          "stage"
+        ],
+        "then": {
+          "properties": {
+            "reason": {
+              "const": "SOURCE_UNAVAILABLE"
+            },
+            "stage": {
+              "const": "FETCH"
+            }
+          }
+        },
+        "type": "object"
+      },
       "CheckMetrics": {
         "additionalProperties": false,
         "oneOf": [
@@ -5010,6 +5056,39 @@
         ],
         "type": "object"
       },
+      "GitLabWeb": {
+        "additionalProperties": false,
+        "properties": {
+          "bindingDigest": {
+            "type": "string"
+          },
+          "intranetHTTP": {
+            "type": "boolean"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "repositoryPath": {
+            "maxLength": 257,
+            "minLength": 3,
+            "not": {
+              "pattern": "\\.\\."
+            },
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?)+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingDigest",
+          "origin",
+          "repositoryBindingId",
+          "repositoryPath"
+        ],
+        "type": "object"
+      },
       "GoInventory": {
         "additionalProperties": false,
         "description": "Sorted unique linked module paths. Local replacement paths are omitted. Canonical inventory is limited to 64 KiB.",
@@ -5813,6 +5892,69 @@
         ],
         "type": "object"
       },
+      "InvocationHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NodeInvocation"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "target": {
+            "$ref": "#/components/schemas/WorkflowInvocationTarget"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope",
+          "target"
+        ],
+        "type": "object"
+      },
+      "InvocationPlayback": {
+        "additionalProperties": false,
+        "properties": {
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "nodeName": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "repositoryBindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "workflowName": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputDigest",
+          "nodeName",
+          "repositoryBindingDigest",
+          "repositoryBindingId",
+          "workflowName"
+        ],
+        "type": "object"
+      },
       "JiraAccount": {
         "additionalProperties": false,
         "properties": {
@@ -6470,6 +6612,68 @@
         },
         "type": "object"
       },
+      "NodeInvocation": {
+        "additionalProperties": false,
+        "properties": {
+          "headCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "mergeRequest": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "playback": {
+            "$ref": "#/components/schemas/InvocationPlayback"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "state": {
+            "enum": [
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED",
+              "RUNNING"
+            ],
+            "type": "string"
+          },
+          "workflowId": {
+            "pattern": "^flow-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "workflowVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "headCommit",
+          "instanceId",
+          "mergeRequest",
+          "nodeId",
+          "runId",
+          "startedAt",
+          "state",
+          "workflowId",
+          "workflowVersion"
+        ],
+        "type": "object"
+      },
       "NodeObservation": {
         "additionalProperties": false,
         "oneOf": [
@@ -6619,12 +6823,20 @@
             ],
             "type": "string"
           },
+          "latestRunId": {
+            "description": "Present only on an earlier result. Points to the latest visible terminal rerun requested by this user for the same source run and frozen input in this project.",
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
           },
           "runId": {
             "pattern": "^pipeline-run-[a-f0-9]{48}$",
             "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
           },
           "updatedAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -6635,6 +6847,70 @@
           "checkState",
           "pipelineId",
           "runId",
+          "startedAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "PersonalTask": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^task-[a-f0-9]{32}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "mergeRequest": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "nodeId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "state": {
+            "enum": [
+              "TODO",
+              "BRANCH_PENDING",
+              "DEVELOPING",
+              "MR_PENDING",
+              "IN_REVIEW",
+              "VERIFY",
+              "AVAILABLE",
+              "RETURNED"
+            ],
+            "type": "string"
+          },
+          "testVersion": {
+            "maximum": 63,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "workflowState": {
+            "enum": [
+              "PENDING",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "title",
           "updatedAt"
         ],
         "type": "object"
@@ -9267,9 +9543,15 @@
           "flow": {
             "$ref": "#/components/schemas/DeliveryFlow"
           },
+          "gitLab": {
+            "$ref": "#/components/schemas/GitLabWeb"
+          },
           "inputDigest": {
             "pattern": "^sha256:[a-f0-9]{64}$",
             "type": "string"
+          },
+          "issue": {
+            "$ref": "#/components/schemas/CheckIssue"
           },
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
@@ -9285,6 +9567,12 @@
           },
           "target": {
             "$ref": "#/components/schemas/DeliveryTarget"
+          },
+          "task": {
+            "$ref": "#/components/schemas/RunTask"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/RunWorkflow"
           }
         },
         "required": [
@@ -9300,6 +9588,15 @@
       "ProjectChangePage": {
         "additionalProperties": false,
         "properties": {
+          "bindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "changeNumber": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/ProjectChange"
@@ -9594,6 +9891,11 @@
         "anyOf": [
           {
             "required": [
+              "tasks"
+            ]
+          },
+          {
+            "required": [
               "review"
             ]
           },
@@ -9632,6 +9934,14 @@
           },
           "review": {
             "$ref": "#/components/schemas/PendingReview"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalTask"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [
@@ -11341,6 +11651,16 @@
       "RepositoryBindingPage": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/RepositoryDirectoryAccess"
+          },
+          "gitLab": {
+            "items": {
+              "$ref": "#/components/schemas/GitLabWeb"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/RepositoryBinding"
@@ -11356,6 +11676,9 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ResourceScope"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
           }
         },
         "required": [
@@ -11544,6 +11867,89 @@
           "scope",
           "sourceConnectionId",
           "sourceConnectionVersion"
+        ],
+        "type": "object"
+      },
+      "RepositoryConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "ready": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repositories": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/RepositorySource"
+          },
+          "unavailable": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "ready",
+          "repositories",
+          "unavailable"
+        ],
+        "type": "object"
+      },
+      "RepositoryConnectionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryConnection"
+            },
+            "maxItems": 24,
+            "type": "array"
+          },
+          "nextAfter": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "RepositoryDirectoryAccess": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "description": "At least one visible source supports repository URL entry. Requires discovery access.",
+            "type": "boolean"
+          },
+          "discover": {
+            "type": "boolean"
+          },
+          "recheck": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceID"
+            },
+            "maxItems": 24,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "address",
+          "discover",
+          "recheck"
         ],
         "type": "object"
       },
@@ -15277,6 +15683,96 @@
         ],
         "type": "object"
       },
+      "RunTask": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^task-[a-f0-9]{32}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "nodeId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "requirement": {
+            "$ref": "#/components/schemas/RunTaskRequirement"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "instanceId",
+          "nodeId",
+          "title"
+        ],
+        "type": "object"
+      },
+      "RunTaskRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RequirementID"
+          },
+          "latestVersion": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RequirementVersion"
+          }
+        },
+        "required": [
+          "id",
+          "latestVersion",
+          "title",
+          "version"
+        ],
+        "type": "object"
+      },
+      "RunWorkflow": {
+        "additionalProperties": false,
+        "properties": {
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "repositoryBindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputDigest",
+          "instanceId",
+          "nodeId",
+          "repositoryBindingDigest",
+          "runId"
+        ],
+        "type": "object"
+      },
       "SaveReleaseTemplate": {
         "oneOf": [
           {
@@ -16167,6 +16663,31 @@
           "health",
           "observedAt",
           "reason"
+        ],
+        "type": "object"
+      },
+      "SourceCreationAccess": {
+        "additionalProperties": false,
+        "properties": {
+          "canCreate": {
+            "const": true,
+            "type": "boolean"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "sourceConnectionId": {
+            "$ref": "#/components/schemas/ResourceID"
+          }
+        },
+        "required": [
+          "canCreate",
+          "projectId",
+          "scope",
+          "sourceConnectionId"
         ],
         "type": "object"
       },
@@ -17531,6 +18052,38 @@
           }
         ]
       },
+      "WorkflowComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/WorkflowDefinition"
+          },
+          "basis": {
+            "enum": [
+              "previous",
+              "active"
+            ],
+            "type": "string"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/WorkflowSummary"
+          }
+        },
+        "required": [
+          "baseline",
+          "basis",
+          "projectId",
+          "scope",
+          "selected"
+        ],
+        "type": "object"
+      },
       "WorkflowDefinition": {
         "additionalProperties": false,
         "properties": {
@@ -17632,6 +18185,156 @@
         ],
         "type": "object"
       },
+      "WorkflowExecutionReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "PIPELINE_INVOKED",
+              "PIPELINE_COMPLETED",
+              "INVOCATION_BLOCKED",
+              "ISSUE_SYNCED",
+              "TRANSITION_CLAIMED",
+              "ISSUE_TRANSITIONED",
+              "TRANSITION_UNCONFIRMED"
+            ],
+            "type": "string"
+          },
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "CHANGE_SUPERSEDED",
+              "WORKFLOW_CHANGED",
+              "REVISION_CHANGED",
+              "SALES_CLOSED",
+              "JIRA_MOVE_UNAVAILABLE"
+            ],
+            "type": "string"
+          },
+          "recordedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "sequence": {
+            "maximum": 67,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "nodeId",
+          "recordedAt",
+          "sequence"
+        ],
+        "type": "object"
+      },
+      "WorkflowExecutionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "eventCount": {
+            "maximum": 67,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "mergeRequest": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "MERGE_REQUEST",
+              "JIRA"
+            ],
+            "type": "string"
+          },
+          "repositoryBindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "state": {
+            "enum": [
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED"
+            ],
+            "type": "string"
+          },
+          "trustedBaseCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "workflowId": {
+            "pattern": "^flow-[0-9a-f]{32}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "eventCount",
+          "instanceId",
+          "name",
+          "origin",
+          "revision",
+          "startedAt",
+          "state",
+          "version",
+          "workflowId"
+        ],
+        "type": "object"
+      },
       "WorkflowGraph": {
         "additionalProperties": false,
         "description": "Explicit dependencies only, at most 128 edges from strictly earlier stages. Activation requires nonempty stages, a predecessor for every node outside the first stage, two or more inputs for each JOIN and one terminal node.",
@@ -17656,6 +18359,40 @@
         "required": [
           "nodes",
           "stages"
+        ],
+        "type": "object"
+      },
+      "WorkflowHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "gitLab": {
+            "$ref": "#/components/schemas/GitLabWeb"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowExecutionSummary"
+            },
+            "maxItems": 20,
+            "minItems": 0,
+            "type": "array"
+          },
+          "playback": {
+            "$ref": "#/components/schemas/WorkflowPlayback"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "task": {
+            "$ref": "#/components/schemas/WorkflowTask"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope"
         ],
         "type": "object"
       },
@@ -17695,6 +18432,27 @@
           "name",
           "required",
           "type"
+        ],
+        "type": "object"
+      },
+      "WorkflowInvocationTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "pipelineRevision": {
+            "$ref": "#/components/schemas/PipelineRevisionReference"
+          }
+        },
+        "required": [
+          "name",
+          "pipelineId",
+          "pipelineRevision"
         ],
         "type": "object"
       },
@@ -17871,6 +18629,14 @@
             "minItems": 11,
             "type": "array"
           },
+          "pipelines": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowInvocationTarget"
+            },
+            "maxItems": 128,
+            "minItems": 0,
+            "type": "array"
+          },
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
           },
@@ -17880,6 +18646,7 @@
         },
         "required": [
           "items",
+          "pipelines",
           "projectId",
           "scope"
         ],
@@ -17890,7 +18657,8 @@
         "properties": {
           "availability": {
             "enum": [
-              "MODELING"
+              "MODELING",
+              "CONDITIONAL"
             ],
             "type": "string"
           },
@@ -17965,6 +18733,11 @@
       },
       "WorkflowPipeline": {
         "additionalProperties": false,
+        "if": {
+          "required": [
+            "pipelineRevision"
+          ]
+        },
         "properties": {
           "id": {
             "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
@@ -18007,6 +18780,9 @@
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
           },
+          "pipelineRevision": {
+            "$ref": "#/components/schemas/PipelineRevisionReference"
+          },
           "stageId": {
             "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
             "type": "string"
@@ -18020,6 +18796,56 @@
           "name",
           "needs",
           "stageId"
+        ],
+        "then": {
+          "properties": {
+            "mode": {
+              "enum": [
+                "INVOKE"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "pipelineId"
+          ]
+        },
+        "type": "object"
+      },
+      "WorkflowPlayback": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowExecutionReceipt"
+            },
+            "maxItems": 67,
+            "minItems": 0,
+            "type": "array"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "instanceId": {
+            "pattern": "^instance-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "targets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PipelineRevisionReference"
+            },
+            "maxProperties": 32,
+            "propertyNames": {
+              "$ref": "#/components/schemas/ResourceID"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "events",
+          "graph",
+          "instanceId",
+          "targets"
         ],
         "type": "object"
       },
@@ -18050,6 +18876,9 @@
           },
           {
             "$ref": "#/components/schemas/WorkflowDefinition"
+          },
+          {
+            "$ref": "#/components/schemas/WorkflowComparison"
           }
         ]
       },
@@ -18347,6 +19176,33 @@
           "revision",
           "subject",
           "version"
+        ],
+        "type": "object"
+      },
+      "WorkflowTask": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^task-[a-f0-9]{32}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "requirement": {
+            "$ref": "#/components/schemas/RunTaskRequirement"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "instanceId",
+          "title"
         ],
         "type": "object"
       },
@@ -18748,7 +19604,7 @@
                 }
               }
             },
-            "description": "Up to eight visible projects with pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision."
+            "description": "Up to eight visible projects with personal tasks, pending reviews, participation in a started release or recent manual replays requested by the current user. Open the original project for a fresh decision."
           },
           "400": {
             "$ref": "#/components/responses/ProblemResponse"
@@ -20756,6 +21612,33 @@
             }
           },
           {
+            "description": "Restrict the search and its cursor to one repository binding.",
+            "in": "query",
+            "name": "repositoryBindingId",
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "description": "Exact positive MR number in decimal without leading zeros. Mutually exclusive with q.",
+            "in": "query",
+            "name": "changeNumber",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Resolve a GitLab MR only against its readable current binding and the same frozen binding in each run. Requires repositoryBindingId and changeNumber.",
+            "in": "query",
+            "name": "bindingDigest",
+            "schema": {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
             "description": "Use nextAfter from the same authorized search. Restart on 409.",
             "in": "query",
             "name": "after",
@@ -20885,7 +21768,76 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "Read the exact authorized run and its verified delivery receipts"
+        "summary": "Read the exact authorized run, verified receipts and optional independently authorized calling workflow"
+      }
+    },
+    "/v1/projects/{projectId}/changes/{runId}/original": {
+      "get": {
+        "operationId": "getOriginalProjectChange",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "pattern": "^pipeline-run-[0-9a-f]{48}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectChangeDetail"
+                }
+              }
+            },
+            "description": "The independently authorized original check. The path identifies the replay. This operation never traverses a chain of replays."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Read the original check of a direct replay after verifying both runs and their identical frozen inputs"
       }
     },
     "/v1/projects/{projectId}/changes/{runId}/sbom": {
@@ -22875,6 +23827,14 @@
             "schema": {
               "$ref": "#/components/schemas/ResourceID"
             }
+          },
+          {
+            "description": "Limit readable repositories to this source connection within the project.",
+            "in": "query",
+            "name": "sourceConnectionId",
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
           }
         ],
         "responses": {
@@ -22914,6 +23874,69 @@
           }
         },
         "summary": "List authorized repository bindings independently of pipelines and executors"
+      }
+    },
+    "/v1/projects/{projectId}/repository-connections": {
+      "get": {
+        "operationId": "listProjectRepositoryConnections",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last visible ID from this directory in the selected project. Restart on 409.",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "$ref": "#/components/schemas/ResourceID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryConnectionPage"
+                }
+              }
+            },
+            "description": "Resources visible to the caller in ascending ID order."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List discoverable connections and sources used by readable project repositories. Counts exclude unreadable repositories. Source labels require read and discovery access."
       }
     },
     "/v1/projects/{projectId}/requirements": {
@@ -24064,6 +25087,72 @@
         "summary": "List connections authorized for repository discovery without contacting the remote or requiring an executor"
       }
     },
+    "/v1/projects/{projectId}/source-connections/{sourceConnectionId}/creation-access": {
+      "get": {
+        "operationId": "checkSourceCreationAccess",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sourceConnectionId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceCreationAccess"
+                }
+              }
+            },
+            "description": "IAM permits creating this source ID. The ID may be occupied. Creation checks permission again."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "Check creation access without reading a connection or contacting the provider"
+      }
+    },
     "/v1/projects/{projectId}/source-connections/{sourceConnectionId}/gitlab-account": {
       "post": {
         "operationId": "gitLabAccount",
@@ -24590,6 +25679,92 @@
         "summary": "Compile versioned checks and their dependencies without starting any tasks"
       }
     },
+    "/v1/projects/{projectId}/workflow-instances": {
+      "get": {
+        "operationId": "readWorkflowInstances",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Read a single instance including receipts. Mutually exclusive with workflowId and revision.",
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "pattern": "^instance-[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Requires the activation record revision.",
+            "in": "query",
+            "name": "workflowId",
+            "schema": {
+              "pattern": "^flow-[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact workflow activation record, with workflowId.",
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowHistory"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List visible executions in the latest 20 starts for the project or an activation, or replay one exact instance without external issue data"
+      }
+    },
     "/v1/projects/{projectId}/workflow-models": {
       "get": {
         "description": "Omit both parameters for visible project summaries. Supply both id and revision for one immutable graph. Project read and read on all named pipelines are required for the selected revision.",
@@ -24621,6 +25796,18 @@
               "maximum": 9007199254740991,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "Requires id and revision. Compare with the preceding saved version, skipping a duplicate activation, or with the earlier version active at that save. Both graphs must be readable.",
+            "in": "query",
+            "name": "compare",
+            "schema": {
+              "enum": [
+                "previous",
+                "active"
+              ],
+              "type": "string"
             }
           }
         ],
@@ -24663,7 +25850,7 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "List visible workflow models or read one revision"
+        "summary": "List visible workflow models, read a revision or compare its graph against an authorized earlier version"
       },
       "post": {
         "description": "Idempotency-Key is scoped to project and user. SAVE requires release edit and appends a draft. ACTIVATE requires release activate, the latest saved revision and its digest. Both require project read and read on all previous and proposed pipelines. Activation selects a definition only. It never sends work to an external system.",
@@ -24738,7 +25925,7 @@
     },
     "/v1/projects/{projectId}/workflow-node-types": {
       "get": {
-        "description": "Requires project read. Codes identify built-in modules in the store. Graphs bind kind and kindVersion. MODELING only describes definitions and confers no execution authority.",
+        "description": "Requires project read. Project pipelines require individual pipeline read and an active version with a ready GitLab binding. CONDITIONAL nodes require a supported event and configuration. MODELING nodes carry no execution authority.",
         "operationId": "getWorkflowNodeTypes",
         "parameters": [
           {
@@ -24795,7 +25982,79 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "List built-in workflow node types and configuration limits"
+        "summary": "List workflow node types and readable active project pipelines"
+      }
+    },
+    "/v1/projects/{projectId}/workflow-node-types/pipelines/{pipelineId}": {
+      "get": {
+        "operationId": "getPipelineInvocations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationHistory"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List up to six authorized calls of a pinned pipeline in the latest 64 project runs"
       }
     },
     "/v1/projects/{projectId}/workspace": {

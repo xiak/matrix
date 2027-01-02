@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,15 +21,21 @@ const changePageSize = 20
 var cursorPattern = regexp.MustCompile("^(pipeline-run-[a-f0-9]{48})[.][a-f0-9]{64}$")
 
 type ChangeFilter struct {
-	OwnReplays bool
-	Pipeline   devops.ResourceID
-	Query      string
-	Status     devops.PipelineRunState
-	After      string
+	OwnReplays    bool
+	Binding       devops.ResourceID
+	Pipeline      devops.ResourceID
+	Query         string
+	Number        uint64
+	BindingDigest string
+	Status        devops.PipelineRunState
+	After         string
 }
 
 func (q ChangeFilter) Valid() bool {
-	if q.Pipeline != "" && devops.ValidateID("pipelineId", string(q.Pipeline)) != nil ||
+	if q.Number > devops.MaximumContractInteger || q.Number != 0 && (q.Query != "" || q.OwnReplays) ||
+		q.BindingDigest != "" && (q.Binding == "" || q.Number == 0 || devops.ValidateDigest("bindingDigest", q.BindingDigest) != nil) ||
+		q.Binding != "" && devops.ValidateID("repositoryBindingId", string(q.Binding)) != nil ||
+		q.Pipeline != "" && devops.ValidateID("pipelineId", string(q.Pipeline)) != nil ||
 		q.Status != "" && !slices.Contains(devops.PipelineRunStates(), q.Status) ||
 		q.After != "" && !cursorPattern.MatchString(q.After) ||
 		len(q.Query) > 96 || strings.TrimSpace(q.Query) != q.Query {
@@ -45,35 +52,47 @@ func (q ChangeFilter) Valid() bool {
 // Only immutable source identifiers and the current check are listed.
 // A successful check alone is never a deployment receipt.
 type ProjectChange struct {
-	PipelineID  devops.ResourceID       `json:"pipelineId"`
-	BindingID   devops.ResourceID       `json:"repositoryBindingId"`
-	InputDigest string                  `json:"inputDigest"`
-	RunID       devops.ResourceID       `json:"runId"`
-	Number      uint64                  `json:"changeNumber"`
-	Head        string                  `json:"headCommit"`
-	Revision    string                  `json:"revisionDigest"`
-	CheckState  devops.PipelineRunState `json:"checkState"`
-	StartedAt   time.Time               `json:"startedAt"`
-	UpdatedAt   time.Time               `json:"updatedAt"`
-	ReplayOf    devops.ResourceID       `json:"replayOfRunId,omitempty"`
+	BindingDigest string                  `json:"-"`
+	PipelineID    devops.ResourceID       `json:"pipelineId"`
+	BindingID     devops.ResourceID       `json:"repositoryBindingId"`
+	InputDigest   string                  `json:"inputDigest"`
+	RunID         devops.ResourceID       `json:"runId"`
+	Number        uint64                  `json:"changeNumber"`
+	Head          string                  `json:"headCommit"`
+	Revision      string                  `json:"revisionDigest"`
+	CheckState    devops.PipelineRunState `json:"checkState"`
+	StartedAt     time.Time               `json:"startedAt"`
+	UpdatedAt     time.Time               `json:"updatedAt"`
+	ReplayOf      devops.ResourceID       `json:"replayOfRunId,omitempty"`
+}
+
+func (q ChangeFilter) matches(row ProjectChange) bool {
+	return (q.Binding == "" || row.BindingID == q.Binding) &&
+		(q.Number == 0 || row.Number == q.Number) &&
+		(q.BindingDigest == "" || row.BindingDigest == q.BindingDigest)
 }
 
 type ChangePage struct {
-	Scope     devops.ResourceScope `json:"scope"`
-	ProjectID devops.ResourceID    `json:"projectId"`
-	Items     []ProjectChange      `json:"items"`
-	NextAfter string               `json:"nextAfter,omitempty"`
+	Number        uint64               `json:"changeNumber,omitempty"`
+	BindingDigest string               `json:"bindingDigest,omitempty"`
+	Scope         devops.ResourceScope `json:"scope"`
+	ProjectID     devops.ResourceID    `json:"projectId"`
+	Items         []ProjectChange      `json:"items"`
+	NextAfter     string               `json:"nextAfter,omitempty"`
 }
 
 type ChangeDetail struct {
-	Scope       devops.ResourceScope   `json:"scope"`
-	ProjectID   devops.ResourceID      `json:"projectId"`
-	PipelineID  devops.ResourceID      `json:"pipelineId"`
-	BindingID   devops.ResourceID      `json:"repositoryBindingId"`
-	InputDigest string                 `json:"inputDigest"`
-	Flow        ChangeFlow             `json:"flow"`
-	Delivery    *domain.Delivery       `json:"delivery,omitempty"`
-	Target      *domain.DeliveryTarget `json:"target,omitempty"`
+	Issue         *domain.CheckIssue     `json:"issue,omitempty"`
+	BindingDigest string                 `json:"-"`
+	GitLab        *devops.GitLabWeb      `json:"gitLab,omitempty"`
+	Scope         devops.ResourceScope   `json:"scope"`
+	ProjectID     devops.ResourceID      `json:"projectId"`
+	PipelineID    devops.ResourceID      `json:"pipelineId"`
+	BindingID     devops.ResourceID      `json:"repositoryBindingId"`
+	InputDigest   string                 `json:"inputDigest"`
+	Flow          ChangeFlow             `json:"flow"`
+	Delivery      *domain.Delivery       `json:"delivery,omitempty"`
+	Target        *domain.DeliveryTarget `json:"target,omitempty"`
 }
 
 // SupplyChain exposes only the attested input and inventory of one
@@ -106,8 +125,11 @@ func sameReader(a, b port.Authorization) bool {
 // anchor and re-authorize its pipeline even for a well-formed cursor.
 func (q ChangeFilter) cursor(a port.Authorization, row ProjectChange) string {
 	binding := strings.Join([]string{"devops-changes-v1", string(a.TenantID), string(a.Subject.Kind), a.Subject.ID,
-		a.Resource.ID, string(q.Pipeline), q.Query, string(q.Status), string(row.PipelineID), string(row.RunID),
+		a.Resource.ID, string(q.Binding), string(q.Pipeline), q.Query, string(q.Status), string(row.PipelineID), string(row.RunID),
 		row.StartedAt.UTC().Format(time.RFC3339Nano), row.InputDigest}, "\x00")
+	if q.Number != 0 {
+		binding += "\x00" + strconv.FormatUint(q.Number, 10) + "\x00" + q.BindingDigest
+	}
 	return string(row.RunID) + "." + strings.TrimPrefix(domain.ContentDigest([]byte(binding)), "sha256:")
 }
 
@@ -122,7 +144,7 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 	if !canListChanges(project, a, collection) || !q.Valid() || authorize == nil {
 		return ChangePage{}, domain.ErrPublicationDenied
 	}
-	page := ChangePage{Scope: devops.ResourceScope{TenantID: a.TenantID}, ProjectID: project, Items: []ProjectChange{}}
+	page := ChangePage{Number: q.Number, BindingDigest: q.BindingDigest, Scope: devops.ResourceScope{TenantID: a.TenantID}, ProjectID: project, Items: []ProjectChange{}}
 	permissions := make(map[devops.ResourceID]bool)
 	visible := func(id devops.ResourceID) (bool, error) {
 		if allow, ok := permissions[id]; ok {
@@ -161,7 +183,7 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 			return ChangePage{}, err
 		}
 		if anchor != "" {
-			if len(rows) != 1 || rows[0].RunID != anchor || q.cursor(a, rows[0]) != q.After {
+			if len(rows) != 1 || rows[0].RunID != anchor || !q.matches(rows[0]) || q.cursor(a, rows[0]) != q.After {
 				return ChangePage{}, ErrStale
 			}
 			ok, e := visible(rows[0].PipelineID)
@@ -175,7 +197,8 @@ func (l Ledger) Changes(ctx context.Context, project devops.ResourceID, a, colle
 			continue
 		}
 		for _, row := range rows {
-			if after.RunID != "" && (row.StartedAt.After(after.StartedAt) || row.StartedAt.Equal(after.StartedAt) && row.RunID >= after.RunID) {
+			if !q.matches(row) ||
+				after.RunID != "" && (row.StartedAt.After(after.StartedAt) || row.StartedAt.Equal(after.StartedAt) && row.RunID >= after.RunID) {
 				return ChangePage{}, errEvidence
 			}
 			after = row
@@ -230,19 +253,52 @@ func (l Ledger) ChangeTiming(ctx context.Context, project, pipeline, id devops.R
 // Change reads exactly one run. A revision switch or a newer deployment
 // cannot substitute a different enrollment or the latest rollback target.
 func (l Ledger) Change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization) (ChangeDetail, error) {
-	return l.change(ctx, project, pipeline, id, a, read, run, nil)
+	return l.change(ctx, project, pipeline, id, a, read, run, nil, nil)
+}
+
+// OriginalChange follows only a verified replay's direct source. Neither a
+// change number nor a client-selected run establishes the relationship.
+func (l Ledger) OriginalChange(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization, authorize ProjectAuthorization) (ChangeDetail, error) {
+	if !canReadChange(project, pipeline, id, a, read, run) || authorize == nil {
+		return ChangeDetail{}, domain.ErrPublicationDenied
+	}
+	var replay devops.PipelineRun
+	err := l.Store.WithinMainline(ctx, read, func(tx Transaction, _ time.Time) error {
+		rows, e := tx.FlowEvidence(ctx, []devops.ResourceID{id}, nil)
+		if e != nil {
+			return e
+		}
+		if len(rows) != 1 {
+			return domain.ErrPublicationDenied
+		}
+		replay = rows[0].Run
+		if replay.Scope.TenantID != a.TenantID || replay.ProjectID != project || replay.PipelineID != pipeline || replay.ID != id ||
+			replay.Replay == nil || devops.ValidatePipelineRun(replay) != nil {
+			return domain.ErrPublicationDenied
+		}
+		return nil
+	})
+	if err != nil {
+		return ChangeDetail{}, err
+	}
+	source := replay.Replay.SourceRunID
+	grant, err := authorize.require(a, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, source)
+	if err != nil {
+		return ChangeDetail{}, err
+	}
+	return l.change(ctx, project, pipeline, source, a, read, grant, nil, &replay)
 }
 
 func (l Ledger) SupplyChain(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization) (SupplyChain, error) {
 	var result SupplyChain
-	_, err := l.change(ctx, project, pipeline, id, a, read, run, &result)
+	_, err := l.change(ctx, project, pipeline, id, a, read, run, &result, nil)
 	if err != nil {
 		return SupplyChain{}, err
 	}
 	return result, nil
 }
 
-func (l Ledger) change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization, report *SupplyChain) (ChangeDetail, error) {
+func (l Ledger) change(ctx context.Context, project, pipeline, id devops.ResourceID, a, read, run port.Authorization, report *SupplyChain, replayedBy *devops.PipelineRun) (ChangeDetail, error) {
 	if !canReadChange(project, pipeline, id, a, read, run) {
 		return ChangeDetail{}, domain.ErrPublicationDenied
 	}
@@ -260,6 +316,9 @@ func (l Ledger) change(ctx context.Context, project, pipeline, id devops.Resourc
 		e := evidence[0]
 		r := e.Run
 		if r.Scope.TenantID != a.TenantID || r.ProjectID != project || r.PipelineID != pipeline || r.ID != id {
+			return domain.ErrPublicationDenied
+		}
+		if replayedBy != nil && (r.Replay != nil || !domain.DirectReplayOf(r, *replayedBy)) {
 			return domain.ErrPublicationDenied
 		}
 		state = Timeline{ProjectID: project, PipelineID: pipeline, Revision: r.Input.PipelineRevisionDigest}
@@ -313,7 +372,11 @@ func (l Ledger) change(ctx context.Context, project, pipeline, id devops.Resourc
 		return ChangeDetail{}, err
 	}
 	r := evidence[0].Run
-	detail := ChangeDetail{Scope: r.Scope, ProjectID: project, PipelineID: pipeline, BindingID: r.Input.RepositoryBindingID, InputDigest: r.InputDigest, Flow: verified.Flows[0]}
+	issue, err := domain.InspectCheck(r)
+	if err != nil {
+		return ChangeDetail{}, errEvidence
+	}
+	detail := ChangeDetail{Issue: issue, BindingDigest: r.Input.RepositoryBindingDigest, Scope: r.Scope, ProjectID: project, PipelineID: pipeline, BindingID: r.Input.RepositoryBindingID, InputDigest: r.InputDigest, Flow: verified.Flows[0]}
 	if len(state.Deliveries) == 1 {
 		detail.Delivery = &state.Deliveries[0]
 		if state.Enrollment.Target != (domain.DeliveryTarget{}) {

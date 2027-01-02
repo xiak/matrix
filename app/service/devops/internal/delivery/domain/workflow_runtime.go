@@ -85,6 +85,7 @@ type WorkflowStep struct {
 }
 
 type WorkflowInstance struct {
+	Name        string                  `json:"-"`
 	Version     uint64                  `json:"version"`
 	ActivatedBy string                  `json:"activatedBy"`
 	Start       WorkflowStart           `json:"start"`
@@ -116,10 +117,21 @@ func (c WorkflowTrigger) executable(d WorkflowDefinition, targets map[devops.Res
 func (d WorkflowDefinition) SupportsChange(targets map[devops.ResourceID]devops.PipelineRevisionReference) bool {
 	return d.Subject == "CHANGE" && d.Action == "ACTIVATE" && d.executableNodes(false, targets)
 }
+
+// Conditional means the event runtime has an implementation. It does not
+// confer a grant or make a particular graph or subscription executable.
+func eventNode(kind string) bool {
+	switch kind {
+	case "JIRA_SYNC", "JIRA_TRANSITION", "PIPELINE", "JOIN":
+		return true
+	}
+	return false
+}
+
 func (d WorkflowDefinition) executableNodes(jira bool, targets map[devops.ResourceID]devops.PipelineRevisionReference) bool {
 	pulls, invocations := 0, 0
 	for _, n := range d.Graph.Nodes {
-		if n.KindVersion != 1 || jira && len(n.Needs) == 0 && n.Kind != "JIRA_SYNC" {
+		if n.KindVersion != 1 || !eventNode(n.Kind) || jira && len(n.Needs) == 0 && n.Kind != "JIRA_SYNC" {
 			return false
 		}
 		switch n.Kind {
@@ -133,7 +145,7 @@ func (d WorkflowDefinition) executableNodes(jira bool, targets map[devops.Resour
 				return false
 			}
 		case "PIPELINE":
-			if n.Mode != "INVOKE" || n.Pipeline == "" || devops.ValidatePipelineRevisionReference(targets[n.Pipeline]) != nil {
+			if n.Mode != "INVOKE" || n.Pipeline == "" || devops.ValidatePipelineRevisionReference(targets[n.Pipeline]) != nil || n.Revision != nil && *n.Revision != targets[n.Pipeline] {
 				return false
 			}
 			invocations++
@@ -158,7 +170,7 @@ func RestoreWorkflow(d WorkflowDefinition, start WorkflowStart, events []Workflo
 		return zero, ErrInvalidFlow
 	}
 	start.Targets = maps.Clone(start.Targets)
-	i := WorkflowInstance{Version: d.Version, ActivatedBy: d.Actor, Start: start, graph: d.Graph.clone(), Steps: map[string]WorkflowStep{}, Events: []WorkflowEvent{}}
+	i := WorkflowInstance{Name: d.Name, Version: d.Version, ActivatedBy: d.Actor, Start: start, graph: d.Graph.clone(), Steps: map[string]WorkflowStep{}, Events: []WorkflowEvent{}}
 	i.advance()
 	for _, e := range events {
 		if err := i.Apply(e); err != nil {
@@ -210,6 +222,52 @@ func (i *WorkflowInstance) advance() {
 	} else if failed {
 		i.State = "FAILED"
 	}
+}
+
+// ExecutionGraph returns the definition restored from this instance's
+// activation, including joins that never issued a pipeline invocation.
+func (i WorkflowInstance) ExecutionGraph() WorkflowGraph { return i.graph.clone() }
+
+// FirstInterruption follows the durable event order. Parallel branches may
+// still be running. Skipped descendants have no independent interruption.
+func (i WorkflowInstance) FirstInterruption() (WorkflowNode, WorkflowEvent, int) {
+	var first WorkflowEvent
+	count := 0
+	for _, e := range i.Events {
+		if e.Kind != WorkflowBlocked && !(e.Kind == WorkflowCompleted && (e.Outcome == devops.PipelineRunFailed || e.Outcome == devops.PipelineRunCancelled)) {
+			continue
+		}
+		if count == 0 {
+			first = e
+		}
+		count++
+	}
+	if count > 0 {
+		for _, node := range i.graph.Nodes {
+			if node.ID == first.Node {
+				return node, first, count
+			}
+		}
+	}
+	return WorkflowNode{}, first, count
+}
+
+// PipelineInvocation ties an actual invocation to its frozen node. A replay,
+// a second call to the same pipeline or a later definition cannot stand in.
+func (i WorkflowInstance) PipelineInvocation(node string, pipeline, run devops.ResourceID) (WorkflowNode, WorkflowEvent, bool) {
+	if run != "" && i.Steps[node].Run == run {
+		for _, n := range i.ExecutionGraph().Nodes {
+			if n.ID != node || n.Kind != "PIPELINE" || n.Mode != "INVOKE" || n.Pipeline != pipeline {
+				continue
+			}
+			for _, e := range i.Events {
+				if e.Kind == WorkflowInvoked && e.Node == node && e.Run == run && e.Input != "" {
+					return n, e, true
+				}
+			}
+		}
+	}
+	return WorkflowNode{}, WorkflowEvent{}, false
 }
 
 func (i WorkflowInstance) Ready() []WorkflowNode {

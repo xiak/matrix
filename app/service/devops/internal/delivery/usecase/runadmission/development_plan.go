@@ -116,12 +116,13 @@ func (s *Development) Plan(ctx context.Context, p devops.ResourceID, a port.Auth
 // Only a finished check for the admitted SHA can consume an external merge.
 // Revalidate authority and the exact workflow after the remote read.
 func (s *Development) reconcileMerge(ctx context.Context, d domain.DevelopmentTask, c devops.SourceConnection) error {
-	m, err := s.git.Merged(ctx, c, d)
-	if err != nil || m == nil {
+	review, err := s.git.Review(ctx, c, d)
+	if err != nil {
 		return err
 	}
-	if !d.ConfirmedBy(*m) {
-		return domain.ErrFlowConflict
+	m, err := review.ConfirmedMerge(d)
+	if err != nil || m == nil {
+		return err
 	}
 	return s.admission.workflowTx(ctx, d.Tenant, func(tx WorkflowTransaction, _ time.Time) error {
 		t, ok := tx.(developmentTransaction)

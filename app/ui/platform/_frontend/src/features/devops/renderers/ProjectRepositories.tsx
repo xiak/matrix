@@ -1,5 +1,7 @@
 "use client";
 
+import { GitLabLink } from "./GitLabLink";
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { BookMarked } from "lucide-react";
@@ -15,12 +17,12 @@ import styles from "./ProjectRepositories.module.css";
 
 type Props = {
   routes: DeliveryRoutes; tenant: string; credential: string; project: ResourceChoice; matrixLogin?: string;
-  salesClosed: boolean; backLabel: string; onBack(): void; onExpired(): void;
+  sourceId?: string; onChanges?(binding: string): void; onConnections(): void; salesClosed: boolean; backLabel: string; onBack(): void; onExpired(): void;
 };
 type Block = "denied" | "changed";
 const colors = { READY: "success", PENDING: "info", UNAVAILABLE: "warning" } as const;
 
-export default function ProjectRepositories({ routes, tenant, credential, project, matrixLogin, backLabel, onBack, onExpired, salesClosed }: Props) {
+export default function ProjectRepositories({ routes, tenant, credential, project, matrixLogin, backLabel, onBack, onExpired, salesClosed, onChanges, onConnections, sourceId }: Props) {
   const t = useTranslations("ProjectRepositories");
   const client = useMemo(() => repositoryBindingsClient(routes, tenant, project.id, credential), [routes, tenant, project.id, credential]);
   const [cursors, browse] = useState<string[]>([]);
@@ -35,7 +37,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   const browseButton = useRef<HTMLButtonElement>(null);
   const restoreAdd = useRef<"address" | "browse">(undefined);
   const after = cursors.at(-1);
-  const read = useCallback((signal: AbortSignal) => client.list(after, signal), [client, after]);
+  const read = useCallback((signal: AbortSignal) => client.list(after, signal, sourceId), [client, after, sourceId]);
   const result = useProjectRead(read, onExpired, ({ error }) => {
     markAccepted(new Set());
     if (error && error !== "unavailable") attempts.current.clear();
@@ -97,8 +99,9 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   }
 
   const error = problem && <Alert status="warning"><span role="alert">{t(problem === "missing" ? "denied" : problem)}</span></Alert>;
+  const access = !salesClosed ? page?.access : undefined;
   const Editor = adding === "browse" ? RepositoryBrowser : RepositoryPicker;
-  if (adding && page && !salesClosed) return <section className={styles.workspace} data-project-repositories={project.id}>
+  if (adding && (adding === "browse" ? access?.discover : access?.address)) return <section className={styles.workspace} data-project-repositories={project.id}>
     <Editor client={client} project={project} matrixLogin={matrixLogin}
       onExpired={onExpired} onDenied={() => { setAdding(undefined); stop("denied"); }}
       onClose={(submitted, addedPath) => {
@@ -109,20 +112,21 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
   </section>;
   return <section className={styles.workspace} ref={top} tabIndex={-1} aria-label={t("title")} data-project-repositories={project.id}>
     <PageHeader title={t("title")} scrollKey="project-repositories" focus
-      back={{ label: backLabel, onClick: onBack }} context={project.name}
+      back={{ label: backLabel, onClick: onBack }} context={sourceId ? project.name + " · " + t("connection") + " " + sourceId : project.name}
       refresh={{ action: "refresh-repositories", label: t(reset ? "restart" : "refresh"), refreshing: !result, onClick: refresh }}
-      actions={!salesClosed && (page || !result) && <>
-        <Button variant="ghost" ref={browseButton} data-action="browse-repositories" disabled={!page}
+      actions={!sourceId && access && (access.discover ? <>
+        <Button variant={access.address ? "ghost" : "primary"} ref={browseButton} data-action="browse-repositories"
           onClick={() => { setConnected(undefined); setAdding("browse"); }}>{t("browse")}</Button>
-        <CreateButton ref={addButton} data-action="add-repository" label={t("add")}
-          disabled={!page} onClick={() => { setConnected(undefined); setAdding("address"); }} />
-      </>} />
+        {access.address && <CreateButton ref={addButton} data-action="add-repository" label={t("add")}
+          onClick={() => { setConnected(undefined); setAdding("address"); }} />}
+      </> : <Button variant="ghost" data-action="view-connections" onClick={onConnections}>{t("viewConnections")}</Button>)} />
+    {!salesClosed && page && !access && <Alert status="warning">{t("accessUnknown")}</Alert>}
     {connected && page && <Alert status="success"><span role="status">{t("connected", { path: connected })}</span></Alert>}
     {salesClosed && <Alert status="warning">{t("closed")}</Alert>}
     {reset ? error :
       <DirectoryTable aria-label={t("title")} columns={columns} className={styles.table} page={visible} loading={!result}
         error={error}
-        empty={{ icon: <BookMarked />, title: t("empty"), description: t("emptyHint") }}>
+        empty={{ icon: <BookMarked />, title: t("empty"), description: t(sourceId ? "emptySource" : access && !access.discover ? "emptyConnections" : "emptyHint") }}>
         {item => {
           const { metadata, spec, status } = item;
           const label = spec.sourceConnectionId + " · " + spec.repositoryPath;
@@ -130,8 +134,12 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
           return <Table.Row key={metadata.id} data-repository-binding={metadata.id} data-health={status.health}
             detailLabel={t("details") + " · " + label}>
             <td {...columns.cell("path")}>
-              <strong>{spec.repositoryPath.slice(0, nameStart)}<wbr />{spec.repositoryPath.slice(nameStart)}</strong>
+              <GitLabLink site={page?.gitLab?.find(s => s.repositoryBindingId === metadata.id)} binding={metadata.id} target={{ kind: "repository" }}>
+                <strong>{spec.repositoryPath.slice(0, nameStart)}<wbr />{spec.repositoryPath.slice(nameStart)}</strong>
+              </GitLabLink>
               <small>{t("connection")} · {spec.sourceConnectionId}</small>
+              {onChanges && <Table.PrimaryAction data-action="repository-changes"
+                aria-label={t("viewChanges") + " · " + label} onClick={() => onChanges(metadata.id)}>{t("viewChanges")}</Table.PrimaryAction>}
             </td>
             <td {...columns.cell("binding")}>
               {metadata.name !== metadata.id && <div>{metadata.name}</div>}
@@ -144,7 +152,7 @@ export default function ProjectRepositories({ routes, tenant, credential, projec
               {status.reason !== "OBSERVED" && <small>{t(status.reason)}</small>}
             </td>
             <td {...columns.cell("observed")}><UtcTimestamp value={status.observedAt} /></td>
-            <td {...columns.cell("actions")}>{salesClosed ? t("readOnly") :
+            <td {...columns.cell("actions")}>{!access?.recheck.includes(metadata.id) ? t("readOnly") :
               <Recheck label={label} accepted={accepted.has(metadata.id)} submit={signal => recheck(item, signal)} stop={stop} onExpired={onExpired} />}
             </td>
           </Table.Row>;

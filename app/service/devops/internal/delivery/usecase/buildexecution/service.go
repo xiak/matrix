@@ -114,7 +114,7 @@ func (service *Service) runClaim(ctx context.Context, command Command) (Result, 
 				Reason:  devopsv1.PipelineRunReasonCancelled,
 			})
 		}
-		return service.settleCancellation(ctx, result, command, request)
+		return service.settleStop(ctx, result, command, request)
 	}
 	if !command.DeadlineAt.After(time.Now().UTC()) {
 		if command.Lease.Mode == runlifecycle.ClaimExecute {
@@ -126,7 +126,7 @@ func (service *Service) runClaim(ctx context.Context, command Command) (Result, 
 				nil,
 			)
 		}
-		return service.settleDeadline(ctx, result, command, request)
+		return service.settleStop(ctx, result, command, request)
 	}
 
 	var operation buildOperation
@@ -361,7 +361,7 @@ func (service *Service) runNode(ctx context.Context, command Command, q devopsbu
 	return NodeExecution{Request: q, Observation: &o}, nil
 }
 
-func (service *Service) settleCancellation(
+func (service *Service) settleStop(
 	ctx context.Context,
 	result Result,
 	command Command,
@@ -371,109 +371,38 @@ func (service *Service) settleCancellation(
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
+	if operationErr == port.ErrBuildDeadlineFenced {
+		// A lost runner cannot confirm a user cancellation. Record timeout,
+		// never a successful cancellation or a fabricated runner receipt.
+		if retained || receipt != (devopsbuildv1.Receipt{}) || request.RunnerSet != "" ||
+			request.Node != (devopsbuildv1.Node{}) || time.Now().Before(command.DeadlineAt) {
+			return result, ErrExecutionUncertain
+		}
+		return service.fail(ctx, result, command, devopsv1.PipelineRunReasonDeadlineExceeded, nil)
+	}
 	if uncertainBuildError(operationErr) {
 		return result, operationErr
 	}
-	if operationErr != nil && retained {
-		return service.fail(
-			ctx,
-			result,
-			command,
-			devopsv1.PipelineRunReasonExecutorUnavailable,
-			nil,
-		)
-	}
-	if errors.Is(operationErr, port.ErrBuildConflict) {
-		return service.fail(
-			ctx,
-			result,
-			command,
-			devopsv1.PipelineRunReasonExecutorUnavailable,
-			nil,
-		)
+	if errors.Is(operationErr, port.ErrBuildConflict) ||
+		(retained && (operationErr != nil || validateGatewayReceipt(request, receipt) != nil)) {
+		return service.fail(ctx, result, command, devopsv1.PipelineRunReasonExecutorUnavailable, nil)
 	}
 	if operationErr != nil && !errors.Is(operationErr, port.ErrBuildUnavailable) {
 		return result, ErrExecutionUncertain
 	}
-	if retained && validateGatewayReceipt(request, receipt) != nil {
-		return service.fail(
-			ctx,
-			result,
-			command,
-			devopsv1.PipelineRunReasonExecutorUnavailable,
-			nil,
-		)
+	if command.Lease.Run.Status.CancellationRequestedAt != nil {
+		return service.complete(ctx, result, Completion{
+			Command: command,
+			State:   devopsv1.PipelineRunCancelled,
+			Reason:  devopsv1.PipelineRunReasonCancelled,
+			Receipt: optionalReceipt(receipt, retained),
+		})
 	}
-	var stored *devopsbuildv1.Receipt
-	if retained {
-		stored = &receipt
+	if retained && (receipt.Conclusion == devopsbuildv1.ConclusionPassed ||
+		receipt.Conclusion == devopsbuildv1.ConclusionFailed) {
+		return service.completeReceipt(ctx, result, command, receipt)
 	}
-	return service.complete(ctx, result, Completion{
-		Command: command,
-		State:   devopsv1.PipelineRunCancelled,
-		Reason:  devopsv1.PipelineRunReasonCancelled,
-		Receipt: stored,
-	})
-}
-
-func (service *Service) settleDeadline(
-	ctx context.Context,
-	result Result,
-	command Command,
-	request devopsbuildv1.Request,
-) (Result, error) {
-	receipt, retained, operationErr := service.cancelWithRenewal(ctx, command, request)
-	if ctx.Err() != nil {
-		return result, ctx.Err()
-	}
-	if uncertainBuildError(operationErr) {
-		return result, operationErr
-	}
-	if operationErr != nil && retained {
-		return service.fail(
-			ctx,
-			result,
-			command,
-			devopsv1.PipelineRunReasonExecutorUnavailable,
-			nil,
-		)
-	}
-	if errors.Is(operationErr, port.ErrBuildConflict) {
-		return service.fail(
-			ctx,
-			result,
-			command,
-			devopsv1.PipelineRunReasonExecutorUnavailable,
-			nil,
-		)
-	}
-	if operationErr != nil &&
-		!errors.Is(operationErr, port.ErrBuildUnavailable) &&
-		!errors.Is(operationErr, port.ErrBuildConflict) {
-		return result, ErrExecutionUncertain
-	}
-	if retained {
-		if err := validateGatewayReceipt(request, receipt); err != nil {
-			return service.fail(
-				ctx,
-				result,
-				command,
-				devopsv1.PipelineRunReasonExecutorUnavailable,
-				nil,
-			)
-		}
-		if receipt.Conclusion == devopsbuildv1.ConclusionPassed ||
-			receipt.Conclusion == devopsbuildv1.ConclusionFailed {
-			return service.completeReceipt(ctx, result, command, receipt)
-		}
-	}
-	return service.fail(
-		ctx,
-		result,
-		command,
-		devopsv1.PipelineRunReasonDeadlineExceeded,
-		optionalReceipt(receipt, retained),
-	)
+	return service.fail(ctx, result, command, devopsv1.PipelineRunReasonDeadlineExceeded, optionalReceipt(receipt, retained))
 }
 
 func (service *Service) cancelWithRenewal(
@@ -514,7 +443,7 @@ func (service *Service) drainAfterOperation(
 		}
 		return receipt, retained, ErrExecutionUncertain
 	}
-	if uncertainBuildError(operationErr) {
+	if operationErr != port.ErrBuildDeadlineFenced && uncertainBuildError(operationErr) {
 		return receipt, retained, ErrExecutionUncertain
 	}
 	return receipt, retained, operationErr

@@ -228,6 +228,40 @@ func TestHandlerSchedulesSourceRechecksWithoutAcceptingObservationState(t *testi
 	}
 }
 
+func TestSourceCreationAccessIsScopedToTheProposedID(t *testing.T) {
+	const path = "/v1/projects/project-one/source-connections/gitlab-candidate/creation-access"
+	for _, tc := range []struct {
+		query  string
+		deny   int
+		status int
+	}{
+		{"", 0, 200}, {"", 1, 403}, {"", 2, 403}, {"", 3, 403}, {"?source=other", 0, 400},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		f := newFakeWorkflow(t)
+		req := httptest.NewRequest(http.MethodGet, path+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, f).ServeHTTP(res, req)
+		if res.Code != tc.status || strings.Contains(res.Body.String(), "secret-") || strings.Contains(res.Body.String(), "connection-one") {
+			t.Fatalf("status %d expected %d: %s", res.Code, tc.status, res.Body.String())
+		}
+		if tc.status != 200 {
+			if strings.Contains(res.Body.String(), "canCreate") {
+				t.Fatal("unconfirmed creation access")
+			}
+			continue
+		}
+		var result devopsv1.SourceCreationAccess
+		if json.Unmarshal(res.Body.Bytes(), &result) != nil || !result.CanCreate || result.Scope != f.project.Metadata.Scope ||
+			result.ProjectID != "project-one" || result.SourceConnectionID != "gitlab-candidate" ||
+			a.request.Action != iamv1.ActionDevOpsSourceConnectionCreate || a.request.Resource.ID != string(result.SourceConnectionID) ||
+			a.request.List || !strings.Contains(res.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("wrong permission or target: %+v", result)
+		}
+	}
+}
+
 func TestProjectBindingDirectoryRequiresProjectAndIndividualAccess(t *testing.T) {
 	const path = "/v1/projects/project-one/repository-bindings"
 	for _, tc := range []struct {
@@ -265,6 +299,36 @@ func TestProjectBindingDirectoryRequiresProjectAndIndividualAccess(t *testing.T)
 			page.Items == nil || (tc.query == "" && (len(page.Items) != 1 || page.Items[0].ContentDigest != f.binding.ContentDigest)) ||
 			(tc.query != "" && len(page.Items) != 0) {
 			t.Fatal("incorrect project, authorization or page")
+		}
+	}
+}
+
+func TestRepositoryConnectionReadAndBindingScope(t *testing.T) {
+	for _, tc := range []struct {
+		path         string
+		deny, status int
+	}{
+		{"repository-connections", 0, 200}, {"repository-connections", 1, 403}, {"repository-connections", 2, 403},
+		{"repository-connections?after=source-a", 0, 200}, {"repository-connections?after=one&after=two", 0, 400},
+		{"repository-connections?origin=https://git.example.com", 0, 400}, {"repository-connections?sourceConnectionId=source-a", 0, 400},
+		{"source-connections?sourceConnectionId=source-a", 0, 400},
+		{"repository-bindings?sourceConnectionId=one&sourceConnectionId=two", 0, 400},
+		{"repository-bindings?sourceConnectionId=", 0, 400}, {"repository-bindings?sourceConnectionId=a%2Fb", 0, 400},
+		{"repository-bindings?sourceConnectionId=connection-one", 0, 200},
+	} {
+		a := &fakeAuthorizer{denyAt: tc.deny}
+		req := httptest.NewRequest(http.MethodGet, "/v1/projects/project-one/"+tc.path, nil)
+		req.Header.Set("Authorization", "Bearer caller-credential")
+		res := httptest.NewRecorder()
+		mustHandler(t, a, newFakeWorkflow(t)).ServeHTTP(res, req)
+		if res.Code != tc.status || tc.status == 400 && a.calls != 0 || strings.Contains(res.Body.String(), "secret-") {
+			t.Fatalf("%s status %d", tc.path, res.Code)
+		}
+		if res.Code == 200 && strings.HasPrefix(tc.path, "repository-bindings") {
+			var page devopsv1.RepositoryBindingPage
+			if json.Unmarshal(res.Body.Bytes(), &page) != nil || page.SourceConnectionID != "connection-one" || len(page.Items) != 1 {
+				t.Fatal("missing binding scope")
+			}
 		}
 	}
 }
@@ -1242,6 +1306,10 @@ func (workflow *fakeWorkflow) GetProject(_ context.Context, query pipelineconfig
 	workflow.getProjectCalls++
 	return workflow.project, workflow.err
 }
+func (workflow *fakeWorkflow) GitLabWeb(context.Context, pipelineconfiguration.DiscoverRepositoriesQuery, devopsv1.ResourceID, string) *devopsv1.GitLabWeb {
+	return nil
+}
+
 func (workflow *fakeWorkflow) GetSourceConnection(context.Context, pipelineconfiguration.GetSourceConnectionQuery) (devopsv1.SourceConnection, error) {
 	return workflow.connection, workflow.err
 }
@@ -1257,6 +1325,9 @@ func (workflow *fakeWorkflow) DiscoverRepositories(_ context.Context, q pipeline
 	return devopsv1.RepositoryCandidates{Scope: workflow.binding.Metadata.Scope, ProjectID: q.ProjectID, SourceConnectionID: q.SourceID, SourceConnectionVersion: 1, ObservedAt: workflow.binding.Metadata.CreatedAt, Page: q.Page, Items: []devopsv1.RepositoryBindingSpec{workflow.binding.Spec}}, workflow.err
 }
 
+func (workflow *fakeWorkflow) ListRepositoryConnections(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositoryConnectionPage, error) {
+	return devopsv1.RepositoryConnectionPage{Scope: workflow.binding.Metadata.Scope, ProjectID: q.ProjectID, Items: []devopsv1.RepositoryConnection{}}, workflow.err
+}
 func (workflow *fakeWorkflow) ListRepositorySources(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositorySourcePage, error) {
 	c := workflow.connection.Metadata
 	out := devopsv1.RepositorySourcePage{Scope: c.Scope, ProjectID: q.ProjectID, Items: []devopsv1.RepositorySource{}}
@@ -1275,7 +1346,7 @@ func (workflow *fakeWorkflow) ListRepositorySources(_ context.Context, q pipelin
 }
 func (workflow *fakeWorkflow) ListRepositoryBindings(_ context.Context, q pipelineconfiguration.RepositoryDirectoryQuery) (devopsv1.RepositoryBindingPage, error) {
 	b := workflow.binding
-	page := devopsv1.RepositoryBindingPage{ProjectID: q.ProjectID, Scope: b.Metadata.Scope, Items: []devopsv1.RepositoryBinding{}}
+	page := devopsv1.RepositoryBindingPage{SourceConnectionID: q.SourceID, ProjectID: q.ProjectID, Scope: b.Metadata.Scope, Items: []devopsv1.RepositoryBinding{}}
 	if q.Directory.Action != iamv1.ActionDevOpsRepositoryBindingList || q.ProjectRead.Action != iamv1.ActionDevOpsProjectRead ||
 		q.ProjectID != b.ProjectID || q.Directory.Resource.ID != string(q.ProjectID) || q.ProjectRead.Resource.ID != string(q.ProjectID) {
 		return page, port.ErrAuthorizationUnavailable
@@ -1283,7 +1354,7 @@ func (workflow *fakeWorkflow) ListRepositoryBindings(_ context.Context, q pipeli
 	if _, err := q.Authorize(iamv1.ActionDevOpsRepositoryBindingRead, iamv1.ResourceRepositoryBinding, b.Metadata.ID); err != nil {
 		return page, err
 	}
-	if q.After == "" {
+	if q.After == "" && (q.SourceID == "" || q.SourceID == b.Spec.SourceConnectionID) {
 		page.Items = append(page.Items, b)
 	}
 	return page, workflow.err
@@ -1454,6 +1525,7 @@ func (d *checkDirectory) PublicationIndex(_ context.Context, anchor string, afte
 
 type personalDirectory struct {
 	workspaceRows
+	replays []mainline.ProjectChange
 	project devopsv1.ResourceID
 }
 
@@ -1473,6 +1545,14 @@ func (p *personalDirectory) WorkCandidates(_ context.Context, after devopsv1.Res
 func (p *personalDirectory) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anchor devopsv1.ResourceID, after mainline.ProjectChange, n int) ([]mainline.ProjectChange, error) {
 	if p.project == "hidden" || !q.OwnReplays {
 		return nil, domain.ErrPublicationDenied
+	}
+	if p.replays != nil {
+		for i, row := range p.replays {
+			if after.RunID == "" || row.StartedAt.Before(after.StartedAt) {
+				return p.replays[i:min(i+n, len(p.replays))], nil
+			}
+		}
+		return nil, nil
 	}
 	rows, err := p.workspaceRows.ChangeRows(ctx, q, anchor, after, n)
 	for i := range rows {
@@ -1507,6 +1587,82 @@ func (a *personalReader) Authorize(ctx context.Context, r port.AuthorizationRequ
 	}
 	return a.workspaceIAM.Authorize(ctx, r)
 }
+func TestPersonalReplaysOnlyLinkToTheNewestVisibleAttemptOfTheSameInput(t *testing.T) {
+	id := func(i int) devopsv1.ResourceID { return devopsv1.ResourceID(fmt.Sprintf("pipeline-run-%048x", i)) }
+	now := time.Unix(1000, 0).UTC()
+	source := mainline.ProjectChange{PipelineID: "shipping", BindingID: "repo", Number: 3800, ReplayOf: id(60),
+		Head: strings.Repeat("1", 40), Revision: domain.ContentDigest([]byte("revision")), InputDigest: domain.ContentDigest([]byte("input")),
+		UpdatedAt: now, CheckState: devopsv1.PipelineRunFailed}
+	store := &personalDirectory{}
+	// A late completion must not replace a newer request. Skipped rows require a second read.
+	for i := 1; i <= 26; i++ {
+		r := source
+		r.StartedAt, r.RunID = now.Add(-time.Duration(i)*time.Second), id(i)
+		switch i {
+		case 1:
+			r.CheckState, r.UpdatedAt = devopsv1.PipelineRunSucceeded, r.StartedAt
+		case 2:
+			r.ReplayOf = id(61)
+		case 3:
+			r.PipelineID = "tax"
+		case 4:
+			r.BindingID = "other"
+		case 5:
+			r.Number++
+		case 6:
+			r.Head = strings.Repeat("2", 40)
+		case 7:
+			r.Revision = domain.ContentDigest([]byte("changed"))
+		case 8:
+			r.InputDigest = domain.ContentDigest([]byte("changed"))
+		case 9, 25, 26:
+		default:
+			r.PipelineID = "hidden"
+		}
+		store.replays = append(store.replays, r)
+	}
+	a := &personalReader{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: store},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, denied := range []bool{false, true} {
+		a.revoked, a.first = denied, string(id(1))
+		req := httptest.NewRequest("GET", "/v1/my-work?after=i", nil)
+		req.Header.Set("Authorization", "Bearer browser")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var page mainline.PersonalWorkPage
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 1 ||
+			strings.Contains(w.Body.String(), string(source.ReplayOf)) || denied && strings.Contains(w.Body.String(), string(id(1))) {
+			t.Fatalf("unexpected personal index: %d %s", w.Code, w.Body)
+		}
+		want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 25, 26}
+		latest := 1
+		if denied {
+			want = want[1:]
+			latest = 9
+		}
+		rows := page.Items[0].Replays
+		if len(rows) != len(want) {
+			t.Fatal("wrong visible count", rows)
+		}
+		for i, n := range want {
+			var link devopsv1.ResourceID
+			if n >= 9 && n != latest {
+				link = id(latest)
+			}
+			r := rows[i]
+			if r.Run != id(n) || r.LatestRun != link || !r.StartedAt.Equal(store.replays[n-1].StartedAt) || r.State != store.replays[n-1].CheckState {
+				t.Fatalf("denied=%v attempt=%d got %+v", denied, n, r)
+			}
+		}
+	}
+}
+
 func TestPersonalWorkIsScopedBeforePaginationAndRecheckedBeforeReturn(t *testing.T) {
 	a := &personalReader{}
 	h, err := NewHandler(a, newFakeWorkflow(t), Config{
@@ -1782,7 +1938,10 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	run := "/pipeline-run-" + strings.Repeat("a", 48)
-	for _, query := range []string{"?tenantId=a", "?q=", "?q=x&q=y", "?q=x&&status=QUEUED", "?status=DEPLOYED", "?q=%00", "?q=%20x", "?pipelineId=", "?after=other", "?q=" + strings.Repeat("s", 97), run, run + "?pipelineId=a&status=FAILED", "/other?pipelineId=a"} {
+	digest := domain.ContentDigest([]byte("source"))
+	for _, query := range []string{"?changeNumber=0", "?changeNumber=01", "?changeNumber=%2b1", "?changeNumber=1.0", "?changeNumber=9007199254740992", "?changeNumber=1&changeNumber=1", "?changeNumber=1&q=42",
+		"?bindingDigest=" + digest + "&changeNumber=1", "?bindingDigest=" + digest + "&repositoryBindingId=source", "?bindingDigest=bad&repositoryBindingId=source&changeNumber=1", run + "?pipelineId=a&changeNumber=42",
+		"?tenantId=a", "?q=", "?q=x&q=y", "?q=x&&status=QUEUED", "?repositoryBindingId=bad/path", "?repositoryBindingId=a&repositoryBindingId=b", run + "?pipelineId=a&repositoryBindingId=b", "?status=DEPLOYED", "?q=%00", "?q=%20x", "?pipelineId=", "?after=other", "?q=" + strings.Repeat("s", 97), run, run + "?pipelineId=a&status=FAILED", "/other?pipelineId=a"} {
 		get(query, 400)
 	}
 	if a.calls != 0 {
@@ -1792,6 +1951,12 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 	if err := json.Unmarshal(get("?q=MR+%2342&status=SUCCEEDED", 200), &page); err != nil || page.ProjectID != "shop" || page.Scope.TenantID != "tenant-authorized" || len(page.Items) != 2 || a.calls != 4 {
 		t.Fatalf("unexpected change page or duplicate IAM call: %v (%d) %+v", err, a.calls, page)
 	}
+	if err := json.Unmarshal(get("?changeNumber=42", 200), &page); err != nil || page.Number != 42 || len(page.Items) != 2 || page.BindingDigest != "" {
+		t.Fatalf("exact MR filter: %v %+v", err, page)
+	}
+	// The fake store always returns MR 42. A mismatched row must fail closed.
+	get("?changeNumber=4", 503)
+	get("?repositoryBindingId=source&changeNumber=42&bindingDigest="+digest, 403)
 	get("?after="+run[1:]+"."+strings.Repeat("0", 64), 409)
 	get(run+"?pipelineId=visible", 403)
 	if a.request.Action != iamv1.ActionDevOpsRunRead || a.request.Resource.ID != run[1:] || a.request.List {
@@ -1801,7 +1966,7 @@ func TestProjectChangeHTTPBindsFiltersAndRuntimeAuthority(t *testing.T) {
 	if a.request.Action != iamv1.ActionDevOpsPipelineRead {
 		t.Fatal("continued past pipeline refusal")
 	}
-	for _, suffix := range []string{"/supply-chain", "/sbom", "/timing"} {
+	for _, suffix := range []string{"/supply-chain", "/sbom", "/timing", "/original"} {
 		get(run+suffix, 400)
 		get(run+suffix+"?pipelineId=visible&tenantId=foreign", 400)
 		get(run+suffix+"?pipelineId=hidden", 403)
@@ -2280,9 +2445,19 @@ func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) 
 
 type planPolicies struct {
 	workspaceRows
-	head mainline.PlanPolicyRevision
+	head    mainline.PlanPolicyRevision
+	targets []mainline.InvocationTarget
 }
 
+func (p *planPolicies) WorkflowInstances(context.Context, mainline.WorkflowSelection) ([]domain.WorkflowInstance, error) {
+	return nil, nil
+}
+func (p *planPolicies) RecentInvocations(context.Context, mainline.InvocationTarget) ([]mainline.RecordedInvocation, error) {
+	return nil, nil
+}
+func (p *planPolicies) InvocationTargets(context.Context) ([]mainline.InvocationTarget, error) {
+	return p.targets, nil
+}
 func (p *planPolicies) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
 	return fn(p, time.Date(2027, 1, 10, 1, 0, 0, 0, time.UTC))
 }
@@ -2355,9 +2530,30 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	request("task-catalog?source=all", "", 400)
 	request("workflow-node-types?project=elsewhere", "", 400)
 	request("workflow-node-types", body, 405)
+	instance := "instance-" + strings.Repeat("a", 64)
+	flowID := "flow-" + strings.Repeat("b", 32)
+	for _, q := range []string{"?id=", "?id=no", "?id=" + instance + "&id=" + instance, "?workflowId=" + flowID, "?workflowId=" + flowID + "&revision=01", "?workflowId=" + flowID + "&revision=0", "?id=" + instance + "&revision=2", "?project=elsewhere"} {
+		request("workflow-instances"+q, "", 400)
+	}
+	request("workflow-instances", body, 405)
 	request("workflow-models?id=all", "", 400)
+	comparison := "workflow-models?id=flow-" + strings.Repeat("a", 32) + "&revision=3&compare="
+	for _, invalid := range []string{"", "current", "active&compare=previous", "previous&version=2", "active&revision=2"} {
+		request(comparison+invalid, "", 400)
+	}
+	request("workflow-models?compare=previous", "", 400)
 	request("development-tasks?id=all", "", 400)
+	const inspectMR = "review=task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	request("development-tasks?review=17", "", 400)
+	request("development-tasks?"+inspectMR+"&"+inspectMR, "", 400)
+	request("development-tasks?"+inspectMR+"&iid=17", "", 400)
+	request("test-requests?"+inspectMR, "", 400)
 	request("development-tasks?owner=other", "", 400)
+	request("development-tasks?view=overview&owner=other", "", 400)
+	request("development-tasks?view=overview&view=overview", "", 400)
+	request("development-tasks?view=overview&checks=x", "", 400)
+	request("development-tasks?view=other", "", 400)
+	request("test-requests?view=overview", "", 400)
 	request("test-requests?reviewerId=other", "", 400)
 	request("test-requests?id=all", "", 400)
 	testRequest := `{"action":"REQUEST","id":"task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","requirementId":"req","requirementVersion":1,"mergeCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewerId":"qa","note":"verify","expectedVersion":0}`
@@ -2447,6 +2643,45 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	if err := json.Unmarshal(request("workflow-node-types", "", 200), &library); err != nil || library.Project != catalog.Project || library.Scope != catalog.Scope || !reflect.DeepEqual(library.Items, domain.WorkflowNodeTypes()) {
 		t.Fatal("workflow node catalog", err)
 	}
+	request("workflow-instances", "", 200)
+	request("workflow-instances?workflowId="+flowID+"&revision=2", "", 200)
+	request("workflow-instances?id="+instance, "", 403)
+	t.Run("project node directory filters denied versions and rejects untrustworthy decisions", func(t *testing.T) {
+		prior := viewer.check
+		defer func() { viewer.check = prior; store.targets = nil }()
+		item := mainline.InvocationTarget{Pipeline: "visible", Name: "checkout", Revision: devopsv1.PipelineRevisionReference{ID: "pipeline-revision-" + devopsv1.ResourceID(strings.Repeat("e", 48)), Revision: 3, ContentDigest: domain.ContentDigest([]byte("content"))}}
+		secret := item
+		secret.Pipeline = "hidden"
+		secret.Name = "private"
+		store.targets = []mainline.InvocationTarget{item, secret}
+		drift := false
+		viewer.check = func(r port.AuthorizationRequest, a *port.Authorization) error {
+			if r.Action != iamv1.ActionDevOpsPipelineRead {
+				return nil
+			}
+			if r.Resource.Kind != iamv1.ResourcePipeline || r.List {
+				t.Fatal("requires individual resource decisions")
+			}
+			a.DecisionID = "decision-" + r.Resource.ID
+			if r.Resource.ID == string(secret.Pipeline) {
+				return port.ErrActionDenied
+			}
+			if drift {
+				a.Subject.ID = "other"
+			}
+			return nil
+		}
+		var partial mainline.WorkflowNodeCatalog
+		if err := json.Unmarshal(request("workflow-node-types", "", 200), &partial); err != nil || !slices.Equal(partial.Pipelines, []mainline.InvocationTarget{item}) {
+			t.Fatal("unexpected targets", err, partial.Pipelines)
+		}
+		request("workflow-node-types/pipelines/hidden", "", 403)
+		request("workflow-node-types/pipelines/visible", "", 200)
+		request("workflow-node-types/pipelines/visible?project=other", "", 400)
+		drift = true
+		request("workflow-node-types", "", 503)
+		request("workflow-node-types/pipelines/visible", "", 503)
+	})
 	request("workflow-models", draft, 403, "model-save")
 	request("test-requests", testRequest, 403, "test")
 	request("test-requests", "", 403)

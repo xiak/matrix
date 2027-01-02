@@ -270,12 +270,22 @@ func (store *Store) publish(
 	return store.workspace(root, key, value)
 }
 
+// SampleSourceRoot projects the exact mount path length before a runner
+// accepts work. All execution keys have the same length and alphabet.
+func SampleSourceRoot(workspaceRoot string) string {
+	return sourcePath(workspaceRoot, strings.Repeat("0", sha256.Size*2))
+}
+
+func sourcePath(workspaceRoot, key string) string {
+	return filepath.Join(workspaceRoot, key, sourceDirectoryName)
+}
+
 func (store *Store) workspace(
 	root *os.Root,
 	key string,
 	value manifest,
 ) (port.RunnerWorkspace, error) {
-	sourceRoot := filepath.Join(store.rootPath, key, sourceDirectoryName)
+	sourceRoot := sourcePath(store.rootPath, key)
 	info, err := root.Lstat(key + "/" + sourceDirectoryName)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() ||
 		!privateMode(info.Mode(), 0o555) {
