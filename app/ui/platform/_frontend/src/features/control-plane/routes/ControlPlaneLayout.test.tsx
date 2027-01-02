@@ -2672,6 +2672,8 @@ describe("live console authority and navigation", () => {
     await screen.findByRole("button", { name: "进入项目 Sales" });
     expect(reads()).toEqual(["sales/requirements", "sales/workspace"]);
     expect(read.mock.calls.filter(([url]) => url.endsWith("/projects"))).toHaveLength(2);
+    expect(read.mock.calls.some(([url]) => url.endsWith("/pipelines") || url.endsWith("/source-connections"))).toBe(false);
+    expect(document.querySelector("[data-project-list] [data-shape=number]")).toBeNull();
   });
 
   it("keeps a visible project navigable when the optional pipeline directory is denied", async () => {

@@ -332,7 +332,7 @@
 }
 @container xiak-table (width > 35rem) {
   .projectTable th:first-child { width: 42%; }
-  .projectTable th:last-child { width: 25%; }
+  .projectTable th:nth-child(3) { width: 25%; }
 }
 .projectTable tr:has([data-enter-project]:enabled) { cursor: pointer; }
 .projectTable td:nth-child(2) { color: var(--xiak-color-text-muted); }

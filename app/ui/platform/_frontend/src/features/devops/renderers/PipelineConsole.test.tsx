@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ContentPage, TableHistoryProvider } from "@ui/xiak";
+import { ContentPage, Sider, TableHistoryProvider } from "@ui/xiak";
 import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { deliveryClient, installedRoutes, readNodeLog } from "../repositories/delivery";
 import { moduleUsage } from "../repositories/moduleUsage";
@@ -3924,6 +3924,38 @@ it("never infers a Git provider or artifact registry binding from a visible sour
   expect(screen.getByText("按流水线配置")).toBeTruthy();
   expect(screen.queryByText("Zot")).toBeNull();
   expect(screen.queryByText("Gitea")).toBeNull();
+});
+
+it("reads delivery directories only after a requirement deep link returns to the pipeline list", async () => {
+  const paths: string[] = [];
+  const delivery = () => paths.filter(path => path === "source-connections" || path === "pipelines");
+  vi.stubGlobal("fetch", async (url: string) => {
+    const path = url.slice(installedRoutes.devops.length);
+    paths.push(path);
+    if (path === "projects") return page([{ id: "sales", name: "Sales" }]);
+    if (path === "projects/sales/workspace") return Response.json({ scope: { tenantId: "tenant" },
+      projectId: "sales", viewerId: "user", actions: ["devops.requirement.read"] });
+    if (path === "projects/sales/requirements") return page([], { projectId: "sales" });
+    if (path === "pipelines") return orders();
+    if (path === "source-connections") return page([]);
+    return refused();
+  });
+  const address = window.location.href;
+  window.history.replaceState(null, "", "/console/devops/pipelines/?tab=requirements");
+  try {
+    render(<LocaleProvider><Sider.MenuContext.Provider value={vi.fn()}>
+      <DevOpsWorkspace view="pipelines" subjectId="user" tenant="tenant" credential="browser" matrixLogin="member"
+        git zot hosting canProvision salesClosed={false} version="1.0" />
+    </Sider.MenuContext.Provider></LocaleProvider>);
+    await waitFor(() => expect(paths).toContain("projects/sales/requirements"));
+    expect(paths).toContain("projects/sales/workspace");
+    expect(delivery()).toEqual([]);
+    fireEvent.click(projectAction("back"));
+    await waitFor(() => expect(delivery().sort()).toEqual(["pipelines", "source-connections"]));
+    await waitFor(() => expect(document.querySelector("[data-directory=pipelines][data-state=ready]")).toBeTruthy());
+  } finally {
+    window.history.replaceState(null, "", address);
+  }
 });
 
 it("keeps a focused plan draft while both optional reads settle, then retries only the denied connection", async () => {

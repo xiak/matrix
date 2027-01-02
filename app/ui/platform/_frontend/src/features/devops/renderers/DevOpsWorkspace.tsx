@@ -296,9 +296,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           items.some(p => p.id === previous) ? previous : "");
         setDirectory({ projects: items, connections: [], pipelines: [] });
         setRefreshing(false);
-        if (publishMenu && (view === "overview" || desk || managing || position.fromDesk) && !location) {
-          setStatus({ "source-connections": "idle", pipelines: "idle" });
-        } else for (const key of optional) read(key);
+        setStatus({ "source-connections": "idle", pipelines: "idle" });
       } else {
         const key = kind === "pipelines" ? "pipelines" : "connections";
         if (key === "pipelines") setPreview(undefined);
@@ -321,16 +319,19 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setStatus(previous => ({ ...previous, [kind]: "loading" }));
     read(kind);
   }
-  // The personal landing page has no dependency on Git or pipeline setup.
-  const showDelivery = !!verified && !direct && !desk && !managing && (projectHome || !position.fromDesk && view !== "overview");
-  const needPipelines = !!verified && !direct && (showDelivery || !!location || !!evidence || managing ||
-    !!destination || !!distribution || !!releasePage || tab === "deployment-watch" || tab === "software-releases" || tab === "release-plans" || tab === "task-market");
+  // A deep link can open a planning page under the pipelines URL. Read the
+  // directories used by the visible page, even if the project read started elsewhere.
+  const deliveryPage = tab === "projects" ? projectHome : !tab && (!publishMenu || view !== "overview" || location?.mode === "pipeline");
+  const showDelivery = !!verified && !direct && deliveryPage;
+  const usesPipelines = managing || destination === "project-review" || !!location || !!evidence || !!distribution ||
+    !!releasePage || tab === "deployment-watch" || tab === "software-releases" || tab === "release-plans" || tab === "task-market";
+  const needPipelines = !!verified && !direct && (showDelivery || usesPipelines);
   const loadOptional = useEffectEvent((kind: OptionalDirectory) => {
     if (!pending.current.has(kind)) retry(kind);
   });
   useEffect(() => {
-    if (needPipelines && status.pipelines === "idle") loadOptional("pipelines");
     if (showDelivery && status["source-connections"] === "idle") loadOptional("source-connections");
+    if (needPipelines && status.pipelines === "idle") loadOptional("pipelines");
   }, [needPipelines, showDelivery, status]);
   function readById(id: string) {
     if (!direct || direct === "loading" || !pipelineID.test(id)) return;
@@ -355,7 +356,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     read("projects");
   }
   const pipelinesReady = status.pipelines === "ready";
-  const countedPipelines = pipelinesReady && (managing || destination) ? verified?.pipelines : undefined;
+  const showCounts = managing || !!destination && usesPipelines;
+  const countedPipelines = pipelinesReady && showCounts ? verified?.pipelines : undefined;
   const pipelineCounts = useMemo(() => {
     if (!countedPipelines) return;
     const counts = new Map<string, number>();
@@ -365,8 +367,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     return counts;
   }, [countedPipelines]);
   const readingPipelines = needPipelines && (status.pipelines === "idle" || status.pipelines === "loading");
-  const showProjectFilter = refreshing || readingPipelines ? keepProjectFilter : pipelineCounts && verified && (projectList.pipelines ||
-    (pipelineCounts.size && pipelineCounts.size < verified.projects.length + (managing ? examples.length : 0)));
+  const showProjectFilter = showCounts && (refreshing || readingPipelines ? keepProjectFilter : pipelineCounts && verified && (projectList.pipelines ||
+    (pipelineCounts.size && pipelineCounts.size < verified.projects.length + (managing ? examples.length : 0))));
   const projectFilters = showProjectFilter ?
     <ExpandableFilters label={projectSearch.labels.filters} filter={{
       id: "project-pipelines", label: t("views.pipelines"), value: projectList.pipelines, defaultValue: "", disabled: !pipelinesReady,
@@ -751,7 +753,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
         <PageHeader title={t("chooseFor", { label })} search={projectSearch} filters={projectFilters}
           refresh={{ label: reloadLabel, refreshing: readingResources, onClick: refresh }}
           back={{ label: chooseReview ? t("backToWork") : backLabel, onClick: () => chooseReview ? setChooseReview(false) : backToParent() }} />
-        {verified ? <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project="" counts={pipelineCounts} pipelineAccessDenied={status.pipelines === "denied"}
+        {verified ? <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project=""
+          pipelines={showCounts ? { counts: pipelineCounts, denied: status.pipelines === "denied" } : undefined}
           disabled={locked || (destination === "software-releases" || destination === "deployment-watch") && !canLoadPipelines}
           enter={id => openPage(destination, id)} /> : <Card.Loading label={t("loadingWorkspace")} />}
       </> : <MyWork projects={verified?.projects ?? []} refreshing={refreshing} subjectId={direct ? undefined : subjectId} closed={salesClosed} reviewRef={reviewTrigger}
@@ -899,7 +902,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       {!managing && verified && active && connectionsReady && !connected && <Typography.Text tone="muted">{t("noProjectConnection")}</Typography.Text>}
       {removed && <Alert status="warning">{t("missing")}</Alert>}
       {managing && verified && active && <ProjectDirectory list={projectList} update={setProjectList} resetSearch={resetProjectSearch} directory={verified} project={project}
-        counts={pipelineCounts} pipelineAccessDenied={status.pipelines === "denied"} disabled={locked} examples={examples} enter={enter} />}
+        pipelines={{ counts: pipelineCounts, denied: status.pipelines === "denied" }} disabled={locked} examples={examples} enter={enter} />}
       {!managing && (active || checkingEnvironment) && project && <PipelineConsole restoring={!verified} pipelinesPending={!pipelinesReady}
         view={pageView} commandSlot={commandSlot} sample={sample}
         routes={routes} key={JSON.stringify([view, project, location?.selection?.runId])} tenant={tenant} credential={credential} project={project}
@@ -915,15 +918,16 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   </div>;
 }
 
-function ProjectDirectory({ list, update, resetSearch, directory, project, counts, pipelineAccessDenied, disabled, enter, examples = [] }: {
-  pipelineAccessDenied: boolean;
-  directory: Directory; project: string; counts?: ReadonlyMap<string, number>; disabled: boolean; enter(id: string): void;
+function ProjectDirectory({ list, update, resetSearch, directory, project, pipelines, disabled, enter, examples = [] }: {
+  pipelines?: { counts?: ReadonlyMap<string, number>; denied: boolean };
+  directory: Directory; project: string; disabled: boolean; enter(id: string): void;
   list: typeof initialProjectList; update(list: typeof initialProjectList): void; resetSearch(): void;
   examples?: ResourceChoice[];
 }) {
   const t = useTranslations("PipelineConsole");
   const collection = useTranslations("Collection");
   const { query, index, size } = list;
+  const counts = pipelines?.counts;
   const [example, inspect] = useState<ResourceChoice>();
   const term = query.trim().toLowerCase();
   const matches = [...examples, ...directory.projects].filter(item =>
@@ -931,11 +935,12 @@ function ProjectDirectory({ list, update, resetSearch, directory, project, count
     (!term || item.name.toLowerCase().includes(term) || item.id.toLowerCase().includes(term)));
   const pages = Math.max(1, Math.ceil(matches.length / size));
   const page = Math.min(index, pages);
-  const columns = Table.columns({
+  const identity = {
     name: { label: t("projectName"), shape: "text", compact: "main" },
-    id: { label: t("projectId"), shape: "text", compact: "summary" },
-    pipelines: { label: t("views.pipelines"), shape: "number", compact: "value" }
-  });
+    id: { label: t("projectId"), shape: "text", compact: "summary" }
+  } as const;
+  const delivery = Table.columns({ ...identity, pipelines: { label: t("views.pipelines"), shape: "number", compact: "value" } });
+  const columns = pipelines ? delivery : Table.columns(identity);
   return <>
     <DirectoryTable data-project-list className={styles.projectTable} aria-label={t("manageProjects")} columns={columns}
       empty={{ icon: <FolderKanban />, title: collection("noMatchingItems"), action: (term || list.pipelines) && <Button size="small" variant="secondary"
@@ -960,10 +965,10 @@ function ProjectDirectory({ list, update, resetSearch, directory, project, count
             {item.id === project && <Badge status="info">{t("currentProject")}</Badge>}
           </div></td>
           <td {...columns.cell("id")}><bdi>{item.id}</bdi></td>
-          <td {...columns.cell("pipelines")}>
+          {pipelines && <td {...delivery.cell("pipelines")}>
             {local || counts ? t("pipelineCount", { count: local ? 0 : counts?.get(item.id) ?? 0 }) :
-              t(pipelineAccessDenied ? "noPipelineRead" : "unconfirmed")}
-          </td>
+              t(pipelines.denied ? "noPipelineRead" : "unconfirmed")}
+          </td>}
         </Table.Row>;
       }}
     </DirectoryTable>
