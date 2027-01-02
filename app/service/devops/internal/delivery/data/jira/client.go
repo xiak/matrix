@@ -24,7 +24,7 @@ import (
 )
 
 // Application is installed by the operator. A service token is optional.
-// Without one, a team owner must grant a separate team authorization.
+// A service-only installation omits all three OAuth fields and denies personal access.
 type Application struct {
 	Tenant           devops.TenantID   `json:"tenantId"`
 	Project          devops.ResourceID `json:"projectId"`
@@ -70,22 +70,29 @@ func New(store port.JiraVault, document []byte) (*Client, error) {
 	for _, a := range cfg.Applications {
 		u, err := url.Parse(a.Base)
 		p := port.JiraPrincipal{Tenant: a.Tenant, Project: a.Project}
+		serviceOnly := a.ServiceToken != "" && a.ClientID == "" && a.ClientSecret == "" && a.Redirect == ""
+		if !serviceOnly && (!clientName.MatchString(a.ClientID) || !validOpaque(a.ClientSecret) ||
+			!strings.HasSuffix(a.Redirect, callback) || devops.ValidateEndpointOrigin(strings.TrimSuffix(a.Redirect, callback)) != nil) {
+			return nil, domain.ErrInvalidRequirement
+		}
 		if err != nil || !pathPattern.MatchString(u.Path) || devops.ValidateEndpointOrigin(u.Scheme+"://"+u.Host) != nil || a.Base != u.Scheme+"://"+u.Host+u.Path ||
-			!strings.HasSuffix(a.Redirect, callback) || devops.ValidateEndpointOrigin(strings.TrimSuffix(a.Redirect, callback)) != nil ||
 			devops.ValidateResourceScope(devops.ResourceScope{TenantID: p.Tenant}) != nil || devops.ValidateID("project", string(p.Project)) != nil ||
 			!domain.ValidJiraID(a.JiraProject) || !domain.ValidJiraProject(a.ProjectKey) || a.OnlyIssue != "" && (!domain.ValidJiraKey(a.OnlyIssue) || !strings.HasPrefix(a.OnlyIssue, a.ProjectKey+"-")) ||
-			!clientName.MatchString(a.ClientID) || !validOpaque(a.ClientSecret) || a.ServiceToken != "" && !validOpaque(a.ServiceToken) ||
+			a.ServiceToken != "" && !validOpaque(a.ServiceToken) ||
 			len(a.Key) != 32 || bytes.Equal(a.Key, make([]byte, 32)) || c.routes[p] != nil {
 			return nil, domain.ErrInvalidRequirement
 		}
 		// One authorization per tenant, user and installed application. Project
 		// routing and policy are still resolved for every request.
-		scope, _ := json.Marshal([]any{"jira-personal-v1", p.Tenant, a.Base, a.ClientID, a.Redirect})
-		personal := domain.ContentDigest(scope)
-		if prev, ok := personalKeys[personal]; ok && (!bytes.Equal(a.Key, prev.Key) || prev.ClientSecret != a.ClientSecret) {
-			return nil, domain.ErrInvalidRequirement
+		var personal string
+		if !serviceOnly {
+			scope, _ := json.Marshal([]any{"jira-personal-v1", p.Tenant, a.Base, a.ClientID, a.Redirect})
+			personal = domain.ContentDigest(scope)
+			if prev, ok := personalKeys[personal]; ok && (!bytes.Equal(a.Key, prev.Key) || prev.ClientSecret != a.ClientSecret) {
+				return nil, domain.ErrInvalidRequirement
+			}
+			personalKeys[personal] = a
 		}
-		personalKeys[personal] = a
 		block, err := aes.NewCipher(a.Key)
 		if err != nil {
 			return nil, err
