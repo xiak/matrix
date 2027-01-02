@@ -2280,9 +2280,16 @@ func TestRequirementRejectsAmbiguousCommandsAndUnrelatedDecisions(t *testing.T) 
 
 type planPolicies struct {
 	workspaceRows
-	head mainline.PlanPolicyRevision
+	head    mainline.PlanPolicyRevision
+	targets []mainline.InvocationTarget
 }
 
+func (p *planPolicies) RecentInvocations(context.Context, mainline.InvocationTarget) ([]mainline.RecordedInvocation, error) {
+	return nil, nil
+}
+func (p *planPolicies) InvocationTargets(context.Context) ([]mainline.InvocationTarget, error) {
+	return p.targets, nil
+}
 func (p *planPolicies) WithinMainline(_ context.Context, _ port.Authorization, fn func(mainline.Transaction, time.Time) error) error {
 	return fn(p, time.Date(2027, 1, 10, 1, 0, 0, 0, time.UTC))
 }
@@ -2447,6 +2454,42 @@ func TestTaskCatalogAndPlanCheckHaveSeparateReadAuthority(t *testing.T) {
 	if err := json.Unmarshal(request("workflow-node-types", "", 200), &library); err != nil || library.Project != catalog.Project || library.Scope != catalog.Scope || !reflect.DeepEqual(library.Items, domain.WorkflowNodeTypes()) {
 		t.Fatal("workflow node catalog", err)
 	}
+	t.Run("project node directory filters denied versions and rejects untrustworthy decisions", func(t *testing.T) {
+		prior := viewer.check
+		defer func() { viewer.check = prior; store.targets = nil }()
+		item := mainline.InvocationTarget{Pipeline: "visible", Name: "checkout", Revision: devopsv1.PipelineRevisionReference{ID: "pipeline-revision-" + devopsv1.ResourceID(strings.Repeat("e", 48)), Revision: 3, ContentDigest: domain.ContentDigest([]byte("content"))}}
+		secret := item
+		secret.Pipeline = "hidden"
+		secret.Name = "private"
+		store.targets = []mainline.InvocationTarget{item, secret}
+		drift := false
+		viewer.check = func(r port.AuthorizationRequest, a *port.Authorization) error {
+			if r.Action != iamv1.ActionDevOpsPipelineRead {
+				return nil
+			}
+			if r.Resource.Kind != iamv1.ResourcePipeline || r.List {
+				t.Fatal("requires individual resource decisions")
+			}
+			a.DecisionID = "decision-" + r.Resource.ID
+			if r.Resource.ID == string(secret.Pipeline) {
+				return port.ErrActionDenied
+			}
+			if drift {
+				a.Subject.ID = "other"
+			}
+			return nil
+		}
+		var partial mainline.WorkflowNodeCatalog
+		if err := json.Unmarshal(request("workflow-node-types", "", 200), &partial); err != nil || !slices.Equal(partial.Pipelines, []mainline.InvocationTarget{item}) {
+			t.Fatal("unexpected targets", err, partial.Pipelines)
+		}
+		request("workflow-node-types/pipelines/hidden", "", 403)
+		request("workflow-node-types/pipelines/visible", "", 200)
+		request("workflow-node-types/pipelines/visible?project=other", "", 400)
+		drift = true
+		request("workflow-node-types", "", 503)
+		request("workflow-node-types/pipelines/visible", "", 503)
+	})
 	request("workflow-models", draft, 403, "model-save")
 	request("test-requests", testRequest, 403, "test")
 	request("test-requests", "", 403)

@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, Copy, FastForward, FilePlus2, GitBranch, Layers, Workflow } from "lucide-react";
 import { Alert, Badge, Button, CreateButton, Dialog, FormField, Input, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
-import { activationIssue, draftIssue, example, presets, sameDefinition, subjects, validName, type Definition, type Preset } from "../domain/workflowModel";
+import { activationIssue, draftIssue, samePipelinePin, type InvocationTarget, example, presets, sameDefinition, subjects, validName, type Definition, type Preset } from "../domain/workflowModel";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { workflowModels, type ModelIntent, type ModelSummary, type WorkflowModel } from "../repositories/workflowModels";
@@ -17,6 +17,7 @@ import styles from "./WorkflowModels.module.css";
 
 type Props = {
   project: ResourceChoice; credential: string; tenant: string; routes: DeliveryRoutes; salesClosed: boolean;
+  canModel: boolean; mayActivate: boolean; starter?: InvocationTarget; onStarted?(): void;
   pipelines: ResourceChoice[]; backLabel: string; onBack(): void; onJoint(): void; onExpired(): void;
 };
 type Selection = { latest: ModelSummary; revision: number };
@@ -24,14 +25,21 @@ type Prompt = "new" | "discard" | "activate" | "fromTemplate";
 type Failure = "invalid" | "changed" | "denied" | "uncertain";
 const icons = { blank: FilePlus2, daily: GitBranch, release: Layers, hotfix: FastForward };
 
-export default function WorkflowModels({ project, tenant, routes, credential, pipelines, salesClosed, onExpired, backLabel, onBack, onJoint }: Props) {
+export default function WorkflowModels({ canModel, mayActivate, starter, onStarted, project, tenant, routes, credential, pipelines, salesClosed, onExpired, backLabel, onBack, onJoint }: Props) {
   const t = useTranslations("WorkflowModels");
   const c = useTranslations("Collection");
   const api = useMemo(() => workflowModels(tenant, project.id, credential, routes), [tenant, project.id, credential, routes]);
   const { paginate, reset } = useCursorPagination({ index: 0, first() {} });
   const { search, matches, empty } = useDirectorySearch("model-search", t("search"), reset);
   const [selected, select] = useState<Selection>();
-  const [draft, edit] = useState<Definition>();
+  const [draft, edit] = useState<Definition | undefined>(() => starter && canModel && !salesClosed ? {
+    name: starter.name, subject: "CHANGE", graph: {
+      stages: [{ id: "s1", name: t("kind.PIPELINE") }],
+      nodes: [{ id: "n1", stageId: "s1", name: starter.name, kind: "PIPELINE", kindVersion: 1, needs: [],
+        mode: "INVOKE", pipelineId: starter.pipelineId, pipelineRevision: starter.pipelineRevision }]
+    }
+  } : undefined);
+  useEffect(() => { if (starter) onStarted?.(); }, [starter, onStarted]);
   const [receipt, accept] = useState<WorkflowModel>();
   const [prompt, ask] = useState<Prompt>();
   const [replacement, replace] = useState<Preset>();
@@ -56,17 +64,20 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
   const current = receipt ?? result?.data;
   const value = draft ?? current;
   const historical = !!selected && selected.revision !== selected.latest.revision;
-  const editable = !historical && !salesClosed && !busy && !!catalog?.data;
+  const ready = !historical && !salesClosed && !busy && !!catalog?.data;
+  const editable = canModel && ready;
   const dirty = !!draft && (!current || !sameDefinition(draft.graph, current.graph));
   const invalid = value && (draftIssue(value.graph) ?? (!validName(value.name) ? "names" : undefined));
   const incomplete = !invalid && value ? activationIssue(value.graph) : undefined;
   const problem = failure ?? list?.error ?? result?.error;
   const waiting = !problem && (directory ? !list : !value);
   const full = list?.data?.length === 16;
-  const creatable = !salesClosed && !!list?.data && !full;
+  const creatable = canModel && !salesClosed && !!list?.data && !full;
   const tools = directory && waiting ? previousTools : { search: !!search.value || (list?.data?.length ?? 0) > 1, create: creatable };
-  const canSave = editable && dirty && !invalid && failure !== "changed";
-  const canActivate = editable && !dirty && !!current && current.active?.version !== current.version && !incomplete &&
+  const obsolete = catalog?.data && value?.graph.nodes.some(node => node.kind === "PIPELINE" && node.pipelineRevision &&
+    !catalog.data!.pipelines.some(row => row.pipelineId === node.pipelineId && samePipelinePin(node.pipelineRevision, row.pipelineRevision)));
+  const canSave = editable && !obsolete && dirty && !invalid && failure !== "changed";
+  const canActivate = mayActivate && ready && !obsolete && !dirty && !!current && current.active?.version !== current.version && !incomplete &&
     (!problem || problem === "uncertain");
   const locating = directory && waiting;
   useEffect(() => {
@@ -155,14 +166,14 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
       search={directory && tools.search ? { ...search, disabled: waiting } : undefined}
       actions={directory ? <>
         <Button variant="secondary" data-action="joint-release" onClick={onJoint}>{t("joint")}</Button>
-        {tools.create && <CreateButton data-action="new-model" label={t("new")} disabled={!creatable}
+        {canModel && tools.create && <CreateButton data-action="new-model" label={t("new")} disabled={!creatable}
           aria-haspopup="dialog" onClick={() => ask("new")} />}
       </> : value && !salesClosed && <>
-        {current && <Button variant="secondary" disabled={busy} data-action="copy-model" onClick={() => create()}>
+        {canModel && current && <Button variant="secondary" disabled={busy} data-action="copy-model" onClick={() => create()}>
           <Copy aria-hidden />{t("copy")}</Button>}
-        {!historical && <Button data-action="save-model" disabled={!canSave}
+        {canModel && !historical && <Button data-action="save-model" disabled={!canSave}
           onClick={() => void submit({ action: "SAVE", current, definition: value })}>{t("save")}</Button>}
-        {current && !historical && <Button data-action="activate-model" variant={canActivate ? "primary" : "secondary"}
+        {mayActivate && current && !historical && <Button data-action="activate-model" variant={canActivate ? "primary" : "secondary"}
           disabled={!canActivate} onClick={() => ask("activate")}>{t("activate")}</Button>}
       </>} />
     {directory ? <DirectoryTable aria-label={t("library")} columns={columns} page={paginate(list?.data?.filter(item =>
@@ -181,6 +192,8 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
       </Table.Row>}
     </DirectoryTable> : <>
       {error}
+      {obsolete && !historical && <Alert status="warning">{t("pinUnavailable")} <Button size="small" variant="secondary"
+        onClick={() => reloadCatalog(n => n + 1)}>{t("refresh")}</Button></Alert>}
       {catalog?.error && <Alert status="warning">{t("catalogError")} <Button size="small" variant="secondary"
         data-action="retry-node-types" onClick={() => reloadCatalog(i => i + 1)}>{t("refresh")}</Button></Alert>}
       {waiting && <Spinner />}
@@ -214,8 +227,8 @@ export default function WorkflowModels({ project, tenant, routes, credential, pi
               change={subject => edit({ ...value, subject: subject as Definition["subject"] })} />
           </FormField.Group>
         </div>}
-        <WorkflowEditor key={reload} graph={value.graph} editable={editable} busy={busy} leave={leave}
-          templates={salesClosed ? undefined : () => ask("fromTemplate")}
+        <WorkflowEditor targets={catalog?.data?.pipelines} key={reload} graph={value.graph} editable={editable} busy={busy} leave={leave}
+          templates={!canModel || salesClosed ? undefined : () => ask("fromTemplate")}
           pipelines={pipelines} onChange={graph => edit({ name: value.name, subject: value.subject, graph })} />
         <div className={styles.notes} role="status">
           {dirty && <Badge status="warning">{t("unsaved")}</Badge>}

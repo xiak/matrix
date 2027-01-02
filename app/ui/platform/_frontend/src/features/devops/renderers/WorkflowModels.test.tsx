@@ -34,15 +34,15 @@ const project = { id: "shop", name: "Shop" };
 const scope = { scope: { tenantId: "tenant" }, projectId: project.id };
 const onExpired = vi.fn();
 const props = { tenant: "tenant", project, credential: "reader", routes: installedRoutes, salesClosed: false,
-  onExpired, pipelines: [], onBack: vi.fn(), backLabel: "Projects", onJoint: vi.fn() };
+  canModel: true, mayActivate: true, onExpired, pipelines: [], onBack: vi.fn(), backLabel: "Projects", onJoint: vi.fn() };
 const root = installedRoutes.devops + "projects/shop/";
 const number = (name: string, maximum: number) => ({ name, type: "INTEGER", required: true, minimum: 1, maximum });
 const choices = (name: string, ...options: string[]) => ({ name, type: "ENUM", required: true, options });
 function descriptor(code: string, category: string, kind: string, ...parameters: object[]) {
-  return { code, category, kind, kindVersion: 1, availability: "MODELING", parameters };
+  return { code, category, kind, kindVersion: 1, availability: ["JIRA_SYNC", "JIRA_TRANSITION", "PIPELINE", "JOIN"].includes(kind) ? "CONDITIONAL" : "MODELING", parameters };
 }
 // The wire order, including the pipeline parameters and options, is not a rendering contract.
-const catalog = { ...scope, items: [
+const catalog = { ...scope, pipelines: [], items: [
   descriptor("WF-011", "CONTROL", "JOIN"),
   descriptor("WF-010", "GATE", "APPROVAL", number("timeoutHours", 168)),
   descriptor("WF-009", "GATE", "EXECUTION_ORIGIN"),
@@ -81,6 +81,92 @@ function service(models: object[] = [], types: object | number = catalog, replie
 }
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+const shared = { pipelineId: "checkout-ci", name: "checkout", pipelineRevision: {
+  id: "pipeline-revision-" + "a".repeat(48), revision: 3, contentDigest: "sha256:" + "e".repeat(64)
+} };
+
+it("keeps shared invocations readable without offering readers a draft or a write", async () => {
+  const api = service([], { ...catalog, pipelines: [shared] }, [{ ...scope, target: shared, items: [] }]);
+  const market = render(<LocaleProvider><TaskMarket {...props} canModel={false} onModel={vi.fn()} nodesOnly /></LocaleProvider>);
+  await waitFor(() => expect(query("[data-shared-pipeline=checkout-ci]")).toBeTruthy());
+  fireEvent.click(query("[data-shared-pipeline=checkout-ci]"));
+  await waitFor(() => expect(api).toHaveBeenCalledTimes(2));
+  expect(query("[data-shared-detail]")).toBeTruthy();
+  expect(action("create-with-pipeline")).toBeNull();
+  market.unmount();
+  render(<LocaleProvider><WorkflowModels {...props} canModel={false} mayActivate={false} starter={shared} /></LocaleProvider>);
+  await ready("joint-release");
+  expect(action("new-model")).toBeNull();
+  expect(action("save-model")).toBeNull();
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("uses the exact project revision from a market detail, without starting a run or silently following updates", async () => {
+  const api = service([], { ...catalog, pipelines: [shared] }, [{ ...scope, target: shared, items: [] }]);
+  const onModel = vi.fn();
+  const market = render(<LocaleProvider><TaskMarket {...props} onModel={onModel} nodesOnly /></LocaleProvider>);
+  await waitFor(() => expect(query("[data-shared-pipeline=checkout-ci]")).toBeTruthy());
+  fireEvent.click(query("[data-shared-pipeline=checkout-ci]"));
+  expect(query("[data-shared-detail=checkout-ci]").textContent).toContain("v3");
+  await waitFor(() => expect(action("create-with-pipeline").disabled).toBe(false));
+  click("create-with-pipeline");
+  expect(onModel).toHaveBeenCalledWith(shared);
+  market.unmount();
+  render(<LocaleProvider><WorkflowModels {...props} starter={shared} /></LocaleProvider>);
+  await ready();
+  await waitFor(() => expect(action("save-model").disabled).toBe(false));
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+  click("save-model");
+  await waitFor(() => expect(api.mock.calls.some(([, init]) => init.method === "POST")).toBe(true));
+  const body = JSON.parse(String(api.mock.calls.find(([, init]) => init.method === "POST")![1].body));
+  expect(body.graph.nodes[0]).toMatchObject({ ...shared, mode: "INVOKE", kind: "PIPELINE" });
+});
+
+it("binds visible invocation history to the selected revision and discards other results", async () => {
+  const row = { instanceId: "instance-" + "a".repeat(64), workflowId: id, workflowVersion: 1, nodeId: "n1",
+    runId: "pipeline-run-" + "b".repeat(48), state: "SUCCEEDED", mergeRequest: 48,
+    headCommit: "a".repeat(40), startedAt: "2027-01-02T02:06:18.40398Z" };
+  const history = { ...scope, target: shared, items: [row] };
+  const api = service([], { ...catalog, pipelines: [shared] }, [history, { ...history, target: {
+    ...shared, pipelineRevision: { ...shared.pipelineRevision, revision: 4 }
+  } }]);
+  const read = workflowModels(props.tenant, props.project.id, props.credential, props.routes);
+  const signal = new AbortController().signal;
+  expect(await read.invocations(shared, signal)).toEqual([row]);
+  await expect(read.invocations(shared, signal)).rejects.toMatchObject({ status: 409 });
+  expect(api.mock.calls.map(([url]) => url)).toEqual(Array(2).fill(root + "workflow-node-types/pipelines/checkout-ci"));
+});
+
+it("searches shared versions by ID and revision, and adds a pinned node by keyboard", async () => {
+  const api = service([], { ...catalog, pipelines: [shared] });
+  render(view());
+  await ready("new-model");
+  click("new-model");
+  fireEvent.click(query("[data-model-preset=blank]"));
+  await ready();
+  fill("model-name", "Checkout");
+  click("new-node");
+  fill("node-search", "checkout-ci v3");
+  expect(query("[data-shared-node=checkout-ci]").getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(field("node-search"), { key: "Enter" });
+  await ready("unpin-pipeline");
+  click("unpin-pipeline");
+  expect(action("unpin-pipeline")).toBeNull();
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("blocks a draft when the selected revision has disappeared, and rejects a malformed or duplicate offer", async () => {
+  service();
+  render(<LocaleProvider><WorkflowModels {...props} starter={shared} /></LocaleProvider>);
+  await ready();
+  await waitFor(() => expect(action("save-model").disabled).toBe(true));
+  const api = workflowModels(props.tenant, props.project.id, props.credential, props.routes);
+  for (const pipelines of [[shared, shared], [{ ...shared, pipelineRevision: { ...shared.pipelineRevision, contentDigest: "invalid" } }]]) {
+    service([], { ...catalog, pipelines });
+    await expect(api.catalog(new AbortController().signal)).rejects.toMatchObject({ status: 409 });
+  }
+});
 
 it("starts without any pipelines, searches the official library and wires successors without dispatching", async () => {
   const api = service();

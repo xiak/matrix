@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, ChevronDown, ChevronRight, LayoutTemplate, Library, List, Network, Plus, Trash2, X } from "lucide-react";
 import { ActionMenu, Button, Checkbox, ChoiceGroup, CreateButton, Dialog, FormField, Input, Spinner, type ActionMenuItem } from "@ui/xiak";
 import { autoPosition, canReorder, connectionIssue, defaultParameters, maxExtent, maxOffset, nextId, nodeCodes, nodeKinds, relocateNode, validName, withLayout, type NodeKind, type WorkflowGraph, type WorkflowLayout, type WorkflowNode } from "../domain/workflowModel";
+import type { InvocationTarget } from "../domain/workflowModel";
 import type { Point, Size } from "./jobLayout";
 import type { Camera, TextWidth } from "./PipelineJobGraph";
 import type { ResourceChoice } from "../repositories/provisioning";
@@ -167,8 +168,8 @@ function move<T>(list: T[], from: number, to: number) {
   return next;
 }
 
-export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, leave, templates }: {
-  graph: WorkflowGraph; editable: boolean; onChange(graph: WorkflowGraph): void; pipelines: ResourceChoice[];
+export function WorkflowEditor({ graph, editable, onChange, pipelines, targets = [], busy, leave, templates }: {
+  targets?: InvocationTarget[]; graph: WorkflowGraph; editable: boolean; onChange(graph: WorkflowGraph): void; pipelines: ResourceChoice[];
   busy: boolean; leave(): void; templates?: () => void;
 }) {
   const t = useTranslations("WorkflowModels");
@@ -287,13 +288,14 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     onChange({ stages: [...stages, added], nodes });
     focusName({ stage: added.id });
   }
-  function add(kind: NodeKind) {
+  function add(kind: NodeKind, shared?: InvocationTarget) {
     if (!pending || !editable || full) return;
     cancelLink();
     const { after, stage } = pending;
     const target = stages.find(s => s.id === stage) ?? stageAfter();
     const added: WorkflowNode = { id: nextId("n", nodes), name: t(`kind.${kind}`), stageId: target.id, kindVersion: 1,
-      needs: after ? [after.id] : [], ...defaultParameters(kind) };
+      needs: after ? [after.id] : [], ...(shared ? { kind: "PIPELINE", name: shared.name, mode: "INVOKE",
+        pipelineId: shared.pipelineId, pipelineRevision: shared.pipelineRevision } : defaultParameters(kind)) };
     onChange({ stages: stage ? stages : [...stages, target], nodes: [...nodes, added] });
     showLibrary(undefined);
     focusName({ stage: target.id, node: added.id });
@@ -503,7 +505,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
         <div className={styles.collapsed}>
           <ActionMenu iconOnly label={t("tools")} disabled={busy} size="small" actions={tools} />
         </div>
-        <strong>{t("canvas")}</strong><small>{t("only")}</small>
+        <strong>{t("canvas")}</strong><small>{t("design")}</small>
       </div>
       {!compact && <Button variant="ghost" size="small" data-action="toggle-layout" onClick={() => toggle(!list)}>
         {list ? <Network /> : <List />}{t(list ? "canvas" : "list")}</Button>}
@@ -624,7 +626,7 @@ export function WorkflowEditor({ graph, editable, onChange, pipelines, busy, lea
     </div>
     {menu && menuNode && editable && <NodeActions point={menu.point} close={() => showMenu(undefined)}
       commands={commands(menuNode, stages.findIndex(s => s.id === menuNode.stageId), menu.point)} />}
-    {pending && editable && <NodeLibrary point={pending.point} destination={[pending.after?.name, destination].filter(Boolean).join(" → ")}
+    {pending && editable && <NodeLibrary targets={targets} point={pending.point} destination={[pending.after?.name, destination].filter(Boolean).join(" → ")}
       close={() => showLibrary(undefined)} choose={add} />}
     {removal && editable && <Dialog open title={t("deleteNode")} closeLabel={t("close")} onClose={() => remove(undefined)}
       footer={<><Button variant="secondary" onClick={() => remove(undefined)}>{t("cancel")}</Button>

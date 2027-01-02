@@ -69,14 +69,16 @@ type WorkflowNode struct {
 	Needs       []string        `json:"needs"`
 	Layout      *WorkflowLayout `json:"layout,omitempty"`
 	// Only settings declared by the selected node type may be bound.
-	Direction      string            `json:"direction,omitempty"`
-	TargetStatus   string            `json:"targetStatus,omitempty"`
-	Base           string            `json:"base,omitempty"`
-	Mode           string            `json:"mode,omitempty"`
-	Pipeline       devops.ResourceID `json:"pipelineId,omitempty"`
-	MinimumReviews int               `json:"minimumReviews,omitempty"`
-	TimeoutHours   int               `json:"timeoutHours,omitempty"`
-	ReportType     string            `json:"reportType,omitempty"`
+	Direction    string            `json:"direction,omitempty"`
+	TargetStatus string            `json:"targetStatus,omitempty"`
+	Base         string            `json:"base,omitempty"`
+	Mode         string            `json:"mode,omitempty"`
+	Pipeline     devops.ResourceID `json:"pipelineId,omitempty"`
+	// A shared invocation binds an immutable revision. An ordinary INVOKE may follow the active head.
+	Revision       *devops.PipelineRevisionReference `json:"pipelineRevision,omitempty"`
+	MinimumReviews int                               `json:"minimumReviews,omitempty"`
+	TimeoutHours   int                               `json:"timeoutHours,omitempty"`
+	ReportType     string                            `json:"reportType,omitempty"`
 }
 
 // Codes are permanent discovery identifiers. A saved graph binds the kind
@@ -104,7 +106,11 @@ type WorkflowParameter struct {
 // No URLs, credentials, implementation code or execution grants are distributed.
 func WorkflowNodeTypes() []WorkflowNodeType {
 	kind := func(code, name, group string, fields ...WorkflowParameter) WorkflowNodeType {
-		return WorkflowNodeType{Code: code, Kind: name, KindVersion: 1, Category: group, Availability: "MODELING", Parameters: append([]WorkflowParameter{}, fields...)}
+		availability := "MODELING"
+		if eventNode(name) {
+			availability = "CONDITIONAL"
+		}
+		return WorkflowNodeType{Code: code, Kind: name, KindVersion: 1, Category: group, Availability: availability, Parameters: append([]WorkflowParameter{}, fields...)}
 	}
 	choice := func(name string, values ...string) WorkflowParameter {
 		return WorkflowParameter{Name: name, Type: "ENUM", Required: true, Options: values}
@@ -133,6 +139,9 @@ func (n WorkflowNode) valid(types []WorkflowNodeType) bool {
 	}
 	k := slices.IndexFunc(types, func(t WorkflowNodeType) bool { return n.Kind == t.Kind && n.KindVersion == t.KindVersion })
 	if k < 0 {
+		return false
+	}
+	if n.Revision != nil && (n.Kind != "PIPELINE" || n.Mode != "INVOKE" || n.Pipeline == "" || devops.ValidatePipelineRevisionReference(*n.Revision) != nil) {
 		return false
 	}
 	// Consume only the declared fields on this local copy.
@@ -197,6 +206,10 @@ func (g WorkflowGraph) clone() WorkflowGraph {
 	}
 	g.Nodes = slices.Clone(g.Nodes)
 	for i := range g.Nodes {
+		if g.Nodes[i].Revision != nil {
+			pin := *g.Nodes[i].Revision
+			g.Nodes[i].Revision = &pin
+		}
 		g.Nodes[i].Needs = slices.Clone(g.Nodes[i].Needs)
 		g.Nodes[i].Layout = g.Nodes[i].Layout.clone()
 	}
@@ -231,7 +244,14 @@ func (g WorkflowGraph) Valid(activate bool) bool {
 	rank, used, parents := map[string]int{}, map[string]bool{}, map[string]bool{}
 	types := WorkflowNodeTypes()
 	edges := 0
+	pins := map[devops.ResourceID]devops.PipelineRevisionReference{}
 	for _, n := range g.Nodes {
+		if n.Revision != nil {
+			if pin, exists := pins[n.Pipeline]; exists && pin != *n.Revision {
+				return false
+			}
+			pins[n.Pipeline] = *n.Revision
+		}
 		if !n.valid(types) || stages[n.Stage] == 0 || rank[n.ID] != 0 {
 			return false
 		}

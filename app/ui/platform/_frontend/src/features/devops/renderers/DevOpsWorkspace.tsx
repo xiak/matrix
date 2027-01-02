@@ -1,5 +1,6 @@
 "use client";
 
+import type { InvocationTarget } from "../domain/workflowModel";
 import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMessages, useTranslations } from "next-intl";
 import { ArrowLeftRight, Boxes, ClipboardCheck, FolderKanban, FolderPlus, GitBranch, Server, X } from "lucide-react";
@@ -9,7 +10,8 @@ import { DirectoryTable } from "./DirectoryTable";
 import { useTableToolbarLabels } from "@/i18n/useTableToolbarLabels";
 import { useExpireEffectiveCredential } from "@/features/auth/application/RoleSessionProvider";
 import { HttpProblem } from "@/infrastructure/http/jsonRequest";
-import { setupClient, type Directory, type ResourceChoice } from "../repositories/provisioning";
+import { useProjectRead } from "./useProjectRead";
+import { projectActions, projectWorkspace, setupClient, type Directory, type ResourceChoice } from "../repositories/provisioning";
 import { type ChangeReference, type DeliveryRoutes, installedRoutes, pipelineID } from "../repositories/delivery";
 import type { ReviewLink } from "../repositories/releaseFlow";
 import type { ReleaseSource } from "../repositories/softwareReleases";
@@ -155,6 +157,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setProjectList(current => ({ ...initialProjectList, size: current.size }));
     projectSearchRef.current?.focus({ preventScroll: true });
   };
+  const [starter, setStarter] = useState<{ project: string; target: InvocationTarget }>();
+  const consumeStarter = useCallback(() => setStarter(undefined), []);
   const [adding, setAdding] = useState(false);
   const projectHome = !!position.home && (refreshing || !!verified?.projects.some(p => p.id === project));
   const managing = position.tab === "projects" && !projectHome;
@@ -178,6 +182,14 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   const evidence = changePage(tab);
   const insight = tab === "alerts" || tab === "risk-register" || tab === "delivery-insights";
   const needsProject = verified ? !position.project && verified.projects.length > 1 || !verified.projects.some(p => p.id === project) : refreshing;
+  const authoring = !!verified && !needsProject && !salesClosed &&
+    (tab === "compose" || tab === "node-market" || tab === "task-market");
+  const readGrants = useMemo(() => authoring && subjectId && project
+    ? (signal: AbortSignal) => projectWorkspace(routes, tenant, credential, subjectId, project, signal) : undefined,
+  [authoring, routes, tenant, credential, subjectId, project]);
+  const grants = useProjectRead(readGrants, () => { invalidate("denied"); expire(credential); });
+  const canModel = !!grants?.data?.has(projectActions.ReleaseEdit);
+  const mayActivate = !!grants?.data?.has(projectActions.ReleaseActivate);
   const destination = chooseReview ? "project-review" : tab && tab !== "projects" && needsProject ? tab : undefined;
   const [recent, setRecent] = useState<VisitRecord[]>(visits.position ?? []);
   const [workView, setWorkView] = useState<WorkView>({});
@@ -204,6 +216,7 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     focusAfterBack.current = undefined;
   }
   function invalidate(error?: Failure) {
+    setStarter(undefined);
     setExamples([]);
     setProjectList(initialProjectList);
     stop(pending.current);
@@ -496,8 +509,12 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     }
     if ((tab === "task-market" || tab === "node-market") && selected) {
       return <Suspense fallback={<Card.Loading label={tasks("loading")} />}>
-        <TaskMarket nodesOnly={tab === "node-market"} key={project + "/" + tab} subjectId={subjectId} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
-          onModel={() => openPage("compose", selected.id)}
+        <TaskMarket canModel={canModel} nodesOnly={tab === "node-market"} key={project + "/" + tab} subjectId={subjectId} backLabel={backLabel} project={selected} routes={routes} tenant={tenant} credential={credential}
+          onModel={target => {
+            if (target && !canModel) return;
+            setStarter(target ? { project: selected.id, target } : undefined);
+            openPage("compose", selected.id);
+          }}
           pipelines={verified && pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []} salesClosed={salesClosed}
           onExpired={() => { invalidate("denied"); expire(credential); }}
           onBack={() => { focusAfterBack.current = "market"; backToParent(); }} />
@@ -577,7 +594,8 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
       }
       const models = messages.WorkflowModels;
       if (releasePage === "compose") return <Suspense fallback={<Card.Loading label={t("loadingWorkspace")} />}>
-        <WorkflowModels key={project} project={selected} tenant={tenant} credential={credential} routes={routes}
+        <WorkflowModels canModel={canModel} mayActivate={mayActivate} starter={starter?.project === selected.id && canModel ? starter.target : undefined}
+          onStarted={consumeStarter} key={project} project={selected} tenant={tenant} credential={credential} routes={routes}
           pipelines={pipelinesReady ? verified.pipelines.filter(p => p.projectId === project) : []}
           salesClosed={salesClosed} onExpired={() => { invalidate("denied"); expire(credential); }}
           onJoint={() => setReleasePage("joint")} onBack={backToParent} backLabel={backLabel} />
