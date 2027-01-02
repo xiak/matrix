@@ -3926,13 +3926,14 @@ it("never infers a Git provider or artifact registry binding from a visible sour
   expect(screen.queryByText("Gitea")).toBeNull();
 });
 
-it("reads delivery directories only after a requirement deep link returns to the pipeline list", async () => {
+it.each(["direct", "history"])("reads delivery directories only when returning from requirements to pipelines (%s)", async entry => {
+  const projects = delayedDirectory();
   const paths: string[] = [];
   const delivery = () => paths.filter(path => path === "source-connections" || path === "pipelines");
   vi.stubGlobal("fetch", async (url: string) => {
     const path = url.slice(installedRoutes.devops.length);
     paths.push(path);
-    if (path === "projects") return page([{ id: "sales", name: "Sales" }]);
+    if (path === "projects") return projects.promise;
     if (path === "projects/sales/workspace") return Response.json({ scope: { tenantId: "tenant" },
       projectId: "sales", viewerId: "user", actions: ["devops.requirement.read"] });
     if (path === "projects/sales/requirements") return page([], { projectId: "sales" });
@@ -3941,12 +3942,20 @@ it("reads delivery directories only after a requirement deep link returns to the
     return refused();
   });
   const address = window.location.href;
-  window.history.replaceState(null, "", "/console/devops/pipelines/?tab=requirements");
+  const base = "/console/devops/pipelines/";
+  const requirements = base + "?tab=requirements";
+  window.history.replaceState(null, "", entry === "direct" ? requirements : base);
   try {
     render(<LocaleProvider><Sider.MenuContext.Provider value={vi.fn()}>
       <DevOpsWorkspace view="pipelines" subjectId="user" tenant="tenant" credential="browser" matrixLogin="member"
         git zot hosting canProvision salesClosed={false} version="1.0" />
     </Sider.MenuContext.Provider></LocaleProvider>);
+    await waitFor(() => expect(paths).toContain("projects"));
+    if (entry === "history") {
+      window.history.replaceState(null, "", requirements);
+      fireEvent(window, new PopStateEvent("popstate"));
+    }
+    await act(async () => projects.resolve(page([{ id: "sales", name: "Sales" }])));
     await waitFor(() => expect(paths).toContain("projects/sales/requirements"));
     expect(paths).toContain("projects/sales/workspace");
     expect(delivery()).toEqual([]);

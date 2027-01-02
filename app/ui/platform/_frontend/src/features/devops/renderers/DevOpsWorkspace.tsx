@@ -212,6 +212,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
   }, [direct, recent, verified, visits]);
   const [opening, setOpening] = useState(false);
   const pending = useRef(new Map<Collection, AbortController>());
+  // A planning deep link can share the pipelines URL. History may change the
+  // visible page while the project read is pending.
+  const deliveryPage = tab === "projects" ? projectHome : !tab && (view !== "overview" || location?.mode === "pipeline");
+  const deliveryVisible = useRef(deliveryPage);
+  useLayoutEffect(() => { deliveryVisible.current = deliveryPage; }, [deliveryPage]);
 
   const [reminder, targetRisk] = useState<RiskTarget>();
   const inbox = useRiskInbox(routes, tenant, direct ? undefined : subjectId, credential, verified?.projects,
@@ -296,7 +301,11 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
           items.some(p => p.id === previous) ? previous : "");
         setDirectory({ projects: items, connections: [], pipelines: [] });
         setRefreshing(false);
-        setStatus({ "source-connections": "idle", pipelines: "idle" });
+        // Keep cached rows disabled until the live directory replaces them.
+        // An intermediate idle render would discard the rows during refresh.
+        if (!publishMenu || deliveryVisible.current) {
+          for (const key of optional) read(key);
+        } else setStatus({ "source-connections": "idle", pipelines: "idle" });
       } else {
         const key = kind === "pipelines" ? "pipelines" : "connections";
         if (key === "pipelines") setPreview(undefined);
@@ -319,9 +328,6 @@ function Workspace({ view = "overview", changeView, routes = installedRoutes, te
     setStatus(previous => ({ ...previous, [kind]: "loading" }));
     read(kind);
   }
-  // A deep link can open a planning page under the pipelines URL. Read the
-  // directories used by the visible page, even if the project read started elsewhere.
-  const deliveryPage = tab === "projects" ? projectHome : !tab && (!publishMenu || view !== "overview" || location?.mode === "pipeline");
   const showDelivery = !!verified && !direct && deliveryPage;
   const usesPipelines = managing || destination === "project-review" || !!location || !!evidence || !!distribution ||
     !!releasePage || tab === "deployment-watch" || tab === "software-releases" || tab === "release-plans" || tab === "task-market";

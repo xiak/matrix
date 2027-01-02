@@ -2593,8 +2593,14 @@ describe("live console authority and navigation", () => {
     fireEvent.click(repositories);
     expect(repositories.getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("heading", { name: /选择项目 · 项目仓库/ })).toBeTruthy();
+    expect(read.mock.calls.some(([path]) => path.endsWith("/pipelines") || path.endsWith("/source-connections"))).toBe(false);
     expand("研发流程");
     expect(compose().disabled).toBe(false);
+    fireEvent.click(compose());
+    await waitFor(() => expect(resolvePipelines).toBeTypeOf("function"));
+    expect(compose().getAttribute("aria-current")).toBe("page");
+    expect(compose().disabled).toBe(false);
+    expect(repositories.disabled).toBe(false);
     await act(async () => resolvePipelines(Response.json({ scope, items: [] })));
     expect(compose().disabled).toBe(false);
     expand("流水线");
