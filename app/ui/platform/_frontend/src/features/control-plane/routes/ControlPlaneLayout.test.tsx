@@ -2291,7 +2291,7 @@ describe("live console authority and navigation", () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     const review = { title: "Orders 1.2", version: 2, digest: "sha256:" + "a".repeat(64), expiresAt: "2099-01-01T00:00:00Z" };
-    const change = { updatedAt: "2026-01-01T00:00:00Z", pipelineId: "freight", changeNumber: 9, runId: "pipeline-run-" + "b".repeat(48), checkState: "FAILED" };
+    const change = { startedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", pipelineId: "freight", changeNumber: 9, runId: "pipeline-run-" + "b".repeat(48), checkState: "FAILED" };
     const read = vi.fn(async (path: string) => {
       const scope = { tenantId: "company" };
       if (path.endsWith("/projects")) return Response.json({ scope, items: [
@@ -2321,6 +2321,57 @@ describe("live console authority and navigation", () => {
     expect(document.querySelector("[data-action=APPROVE]")).toBeNull();
   });
 
+  it("keeps prior reruns in history but only queues the latest visible failure per frozen input", async () => {
+    vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
+    vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
+    const scope = { tenantId: "company" };
+    const updatedAt = "2027-01-02T14:00:00Z";
+    const attempt = (n: number) => ({ pipelineId: "freight", changeNumber: 3800, checkState: "FAILED",
+      startedAt: "2027-01-02T13:30:00.00000" + n + "Z", updatedAt, runId: "pipeline-run-" + n + "f".repeat(47) });
+    const pass = { ...attempt(4), checkState: "SUCCEEDED", updatedAt: "2027-01-02T13:31:00Z" };
+    const failed = attempt(3);
+    const superseded = { ...attempt(2), latestRunId: pass.runId };
+    const earlier = { ...attempt(1), latestRunId: failed.runId };
+    const task = { id: "task-" + "5".repeat(32), state: "IN_REVIEW", workflowState: "FAILED", updatedAt,
+      instanceId: "instance-" + "3".repeat(64), mergeRequest: 3800, nodeId: "lint", title: "Shipping rates" };
+    const other = { projectId: "a", replays: [attempt(5)] };
+    const project = { projectId: "b", tasks: [task], replays: [pass, failed, superseded, earlier] };
+    let projects: unknown[] = [project];
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path.endsWith("/projects")) return Response.json({ scope, items: [{ id: "a", name: "Tax" }, { id: "b", name: "Orders" }] });
+      if (path.endsWith("/risk-subscriptions")) return Response.json({ scope, viewerId: route.user, revision: 0, items: [] });
+      if (path.endsWith("/my-work")) return Response.json({ scope, subjectId: route.user, observedAt: updatedAt, items: projects });
+      throw new Error(path);
+    }));
+    window.history.replaceState(null, "", "/console/?service=devops");
+    render(app());
+    const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector);
+    const rows = () => [...document.querySelectorAll<HTMLButtonElement>("[data-work-change]")];
+    await screen.findByText(task.title);
+    expect(rows().map(x => x.dataset.workChange)).toEqual([failed.runId]);
+    const marker = rows()[0]!.querySelector("code")!.textContent!;
+    fireEvent.keyDown(find("[data-work-tab=changes]")!, { key: "Enter" });
+    expect(rows().map(x => x.dataset.workChange)).toEqual(project.replays.map(x => x.runId));
+    expect(new Set(rows().map(x => x.querySelector("code")?.textContent)).size).toBe(4);
+    expect(rows()[0]!.textContent).toContain("最近重跑");
+    expect(rows()[2]!.textContent).not.toContain("最近重跑");
+    fireEvent.click(find("[data-action=filter-work]")!);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: marker } });
+    expect(rows().map(x => x.dataset.workChange)).toEqual([failed.runId]);
+    expect(rows()[0]!.textContent).toContain(marker);
+
+    for (const invalid of [
+      { latestRunId: other.replays[0]!.runId }, { latestRunId: earlier.runId }, { latestRunId: superseded.runId },
+      { latestRunId: "unknown" }, { latestRunId: null }, { pipelineId: "tax" }, { changeNumber: 3801 },
+      { startedAt: pass.startedAt }, { startedAt: "invalid" }, { updatedAt: "2027-01-02T13:30:00Z" }
+    ]) {
+      projects = [other, { ...project, replays: [pass, failed, superseded, { ...earlier, ...invalid }] }];
+      fireEvent.click(find("[data-action=refresh-my-work]")!);
+      await waitFor(() => expect(find("[data-my-work][data-inbox=changed]")).toBeTruthy());
+      expect(find("[data-work-kind]")).toBeNull();
+    }
+  });
+
   it("distinguishes assigned work from manual reruns and returns to the filtered task after access is lost", async () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
@@ -2330,7 +2381,7 @@ describe("live console authority and navigation", () => {
       instanceId: "instance-" + "3".repeat(64), mergeRequest: 19, nodeId: "lint", title: "Shipping rates" };
     const ready = { ...failed, id: "task-" + "2".repeat(32), mergeRequest: 20, title: "Tax calculation",
       workflowState: "SUCCEEDED", instanceId: "instance-" + "4".repeat(64), nodeId: undefined };
-    const replay = { updatedAt, pipelineId: "shipping", changeNumber: 19, runId: "pipeline-run-" + "b".repeat(48), checkState: "FAILED" };
+    const replay = { startedAt: updatedAt, updatedAt, pipelineId: "shipping", changeNumber: 19, runId: "pipeline-run-" + "b".repeat(48), checkState: "FAILED" };
     let tasks: unknown[] = [ready, failed];
     const read = vi.fn(async (path: string) => {
       if (path.endsWith("/projects")) return Response.json({ scope, items: [{ id: "a", name: "Tax" }, { id: "b", name: "Orders" }] });
@@ -2415,6 +2466,7 @@ describe("live console authority and navigation", () => {
     vi.spyOn(httpAccountRepository, "currentIdentity").mockResolvedValue(identity("USER", []));
     vi.mocked(controlPlaneInventory).mockResolvedValue([{ id: "devops", version: "v1.0.0", salesClosed: false }]);
     const changes = Array.from({ length: 14 }, (_, i) => ({
+      startedAt: new Date(Date.parse("2026-01-01T00:00:00Z") - i).toISOString(),
       updatedAt: "2026-01-01T00:00:00Z", pipelineId: "freight", changeNumber: 100 + i,
       runId: "pipeline-run-" + i.toString(16).padStart(48, "0"), checkState: i < 10 ? "FAILED" : "SUCCEEDED"
     }));

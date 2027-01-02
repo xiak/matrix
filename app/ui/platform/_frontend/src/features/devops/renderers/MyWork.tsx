@@ -4,7 +4,8 @@ import { ArrowRight, ChartNoAxesCombined, ChevronRight, ClipboardCheck, ListChec
 import { RefreshButton, Badge, Button, Card, ExpandableFilters, ExpandableSearch, TablePagination, Tabs, Typography, type SiderAction } from "@ui/xiak";
 import type { DeliveryRoutes } from "../repositories/delivery";
 import { useProjectRead } from "./useProjectRead";
-import { personalWork, type ResourceChoice, type WorkChange, type WorkReview, type WorkTarget } from "../repositories/provisioning";
+import { runMarkers } from "./DeliveryWorkbench";
+import { personalWork, replayOrder, type ResourceChoice, type WorkChange, type WorkReview, type WorkTarget } from "../repositories/provisioning";
 import styles from "./MyWork.module.css";
 
 export type VisitRecord = { project: string; page: string };
@@ -60,13 +61,16 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
     return () => clearTimeout(tick);
   }, [deadline, now]);
 
-  const changes = useMemo(() => work.flatMap(({ project, summary }) =>
-    summary.replays.map(item => ({ project, item, kind: "change" as const })))
-    .sort((a, b) => Date.parse(b.item.updatedAt) - Date.parse(a.item.updatedAt)), [work]);
+  const changes = useMemo(() => work.flatMap(({ project, summary }) => {
+    const markers = runMarkers(summary.replays, item => item.changeNumber);
+    const latest = new Set(summary.replays.map(item => item.latestRunId));
+    return summary.replays.map(item => ({ project, item, kind: "change" as const, order: replayOrder(item),
+      marker: markers.get(item.runId), latest: latest.has(item.runId) }));
+  }).sort((a, b) => a.order > b.order ? -1 : a.order < b.order ? 1 : 0), [work]);
   const releases = useMemo(() => work.flatMap(({ project, summary }) => summary.release
     ? [{ project, item: summary.release, kind: "release" as const }] : [])
     .sort((a, b) => releaseOrder[a.item.state] - releaseOrder[b.item.state]), [work]);
-  const failures = useMemo(() => changes.filter(({ item }) => item.checkState === "FAILED"), [changes]);
+  const failures = useMemo(() => changes.filter(({ item }) => item.checkState === "FAILED" && !item.latestRunId), [changes]);
   const tasks = useMemo(() => work.flatMap(({ project, summary }) =>
     (summary.tasks ?? []).map(item => ({ project, item, kind: "task" as const })))
     .sort((a, b) => Date.parse(b.item.updatedAt) - Date.parse(a.item.updatedAt)), [work]);
@@ -108,9 +112,11 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
     row.kind === "task" && tab === "tasks" ? row.item.state === "VERIFY" ? "testing" : "development" :
     row.kind === "change" && tab === "changes" ? row.item.checkState : row.kind)) : source;
   const term = query?.trim().toLowerCase();
-  const matches = term ? items.filter(({ item, project }) => {
+  const matches = term ? items.filter(row => {
+    const { item, project } = row;
     const mr = "runId" in item ? item.changeNumber : "id" in item ? item.mergeRequest : undefined;
     const refs = "runId" in item ? [item.pipelineId, item.runId] : "id" in item ? [item.title, item.id] : [item.title ?? "", "v" + item.version];
+    if (row.kind === "change" && row.marker) refs.push(row.marker);
     if (mr) refs.push(t("changeRef", { number: mr }), "!" + mr);
     return [project.name, project.id, ...refs].some(value => value.toLowerCase().includes(term));
   }) : items;
@@ -192,7 +198,7 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
           }
           const key = project.id + "/" + (row.kind === "change" ? row.item.runId : row.kind + "/" + row.item.version);
           const Icon = row.kind === "review" ? ClipboardCheck : row.kind === "change" ? GitPullRequest : Workflow;
-          const stamp = row.kind === "review" ? row.item.expiresAt : row.kind === "change" ? row.item.updatedAt : undefined;
+          const stamp = row.kind === "review" ? row.item.expiresAt : row.kind === "change" ? row.item.startedAt : undefined;
           const title = row.kind === "change" ? t("changeRef", { number: row.item.changeNumber })
             : row.item.title ?? t("reviewBatch", { version: row.item.version });
           const caption = row.kind === "change" ? row.item.pipelineId : row.item.title ? t("reviewBatch", { version: row.item.version }) : "";
@@ -215,8 +221,12 @@ export function MyWork({ projects, subjectId, closed, menu, recent, reviewRef, o
               else openPage("work-release", project.id);
             }}>
             <span className={styles.symbol}><Icon aria-hidden /></span>
-            <span className={styles.subject}><strong title={title}>{title}</strong>
-              <small title={row.kind === "change" ? row.item.pipelineId : undefined}><bdi>{project.name}</bdi>{caption && <> · {caption}</>}</small></span>
+            <span className={styles.subject}>
+              <strong title={row.kind === "change" ? row.item.runId : title}>{title}
+                {row.kind === "change" && row.marker && <> <code>{row.marker}</code></>}</strong>
+              <small title={row.kind === "change" ? row.item.pipelineId : undefined}>
+                {row.kind === "change" && row.latest && <>{t("latestReplay")} · </>}
+                <bdi>{project.name}</bdi>{caption && <> · {caption}</>}</small></span>
             {stamp && <time dateTime={stamp} title={stamp}>{row.kind === "review"
               ? t("workDeadline", { time: fmt.format(new Date(stamp)) }) : fmt.format(new Date(stamp))}</time>}
             {!uniform && <Badge status={tone}>{status}</Badge>}

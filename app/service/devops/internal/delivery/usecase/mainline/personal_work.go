@@ -48,6 +48,8 @@ type ReleaseProgress struct {
 }
 
 type PersonalReplay struct {
+	StartedAt time.Time               `json:"startedAt"`
+	LatestRun devops.ResourceID       `json:"latestRunId,omitempty"`
 	Pipeline  devops.ResourceID       `json:"pipelineId"`
 	Run       devops.ResourceID       `json:"runId"`
 	Number    uint64                  `json:"changeNumber"`
@@ -234,6 +236,14 @@ func (l Ledger) personalRelease(ctx context.Context, a port.Authorization, index
 
 func (l Ledger) personalReplays(ctx context.Context, a port.Authorization, item *ProjectWork, authorize ProjectAuthorization) error {
 	const batch = 24
+	// Each call is scoped to one project and one requesting user. A later
+	// retry of another source or different inputs cannot resolve this one.
+	type replayInput struct {
+		source, pipeline, binding devops.ResourceID
+		number                    uint64
+		head, revision, digest    string
+	}
+	latest := make(map[replayInput]devops.ResourceID)
 	var after ProjectChange
 	for {
 		var rows []ProjectChange
@@ -267,7 +277,15 @@ func (l Ledger) personalReplays(ctx context.Context, a port.Authorization, item 
 			if !canReadChange(item.Project, row.PipelineID, row.RunID, a, read, run) {
 				return port.ErrAuthorizationUnavailable
 			}
-			item.Replays = append(item.Replays, PersonalReplay{row.PipelineID, row.RunID, row.Number, row.CheckState, row.UpdatedAt})
+			// Rows are newest first. Only visible runs may supersede an alert.
+			key := replayInput{row.ReplayOf, row.PipelineID, row.BindingID, row.Number, row.Head, row.Revision, row.InputDigest}
+			item.Replays = append(item.Replays, PersonalReplay{
+				Pipeline: row.PipelineID, Run: row.RunID, Number: row.Number, State: row.CheckState,
+				StartedAt: row.StartedAt, UpdatedAt: row.UpdatedAt, LatestRun: latest[key],
+			})
+			if latest[key] == "" {
+				latest[key] = row.RunID
+			}
 			if len(item.Replays) == 20 {
 				return nil
 			}

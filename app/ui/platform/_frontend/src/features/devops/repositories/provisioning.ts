@@ -20,6 +20,7 @@ export const projectNamePattern = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} ._-]{0,61}[\
 type ProjectRecord = { apiVersion: string; kind: string; metadata: Resource["metadata"] & { name: string } };
 export type WorkReview = { title?: string; version: number; digest: string; expiresAt: string };
 export type WorkChange = {
+  startedAt: string; latestRunId?: string;
   pipelineId: string; changeNumber: number; runId: string; checkState: "FAILED" | "SUCCEEDED"; updatedAt: string;
 };
 const releaseStates = ["WAITING_APPROVAL", "APPROVED", "BLOCKED", "RELEASING", "FAILED", "SUCCEEDED", "REJECTED", "CANCELLED", "EXPIRED"] as const;
@@ -52,6 +53,16 @@ type PersonalWork = { projectId: string; tasks?: WorkTask[]; review?: WorkReview
 type WorkPage = {
   scope: { tenantId: string }; subjectId: string; observedAt: string; items: PersonalWork[]; nextAfter?: string;
 };
+
+// Preserve sub-millisecond precision and the ledger's run ID tie-breaker.
+function workInstant(value: string) {
+  if (!isUTCInstant(value) || value.length > 30) conflict();
+  return value.slice(0, 19) + value.slice(20, -1).padEnd(9, "0");
+}
+
+export function replayOrder(row: WorkChange) {
+  return workInstant(row.startedAt) + row.runId;
+}
 
 // Project names come from the authorized directory, personal items only from the
 // current session's index. Never expose a partial index if a later page fails.
@@ -86,10 +97,20 @@ export async function personalWork(routes: DeliveryRoutes, tenant: string, crede
         }
       }
       if (!release && !review && !summary.replays.length && !summary.tasks) conflict();
+      const latest = new Map<string, WorkChange>();
+      let previous: string | undefined;
       for (const row of summary.replays) {
-        if (!row || !id(row.pipelineId) || !valid(row.changeNumber) || !isUTCInstant(row.updatedAt) ||
+        if (!row || !id(row.pipelineId) || !valid(row.changeNumber) || workInstant(row.updatedAt) < workInstant(row.startedAt) ||
             typeof row.runId !== "string" || !/^pipeline-run-[a-f0-9]{48}$/.test(row.runId) || runs.has(row.runId) ||
             row.checkState !== "FAILED" && row.checkState !== "SUCCEEDED") conflict();
+        const order = replayOrder(row);
+        if (previous && previous <= order) conflict();
+        previous = order;
+        if (row.latestRunId === undefined) latest.set(row.runId, row);
+        else {
+          const target = latest.get(row.latestRunId);
+          if (!target || target.pipelineId !== row.pipelineId || target.changeNumber !== row.changeNumber) conflict();
+        }
         runs.add(row.runId);
       }
       entries.push({ project, summary });

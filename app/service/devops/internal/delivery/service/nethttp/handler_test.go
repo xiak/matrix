@@ -1492,6 +1492,7 @@ func (d *checkDirectory) PublicationIndex(_ context.Context, anchor string, afte
 
 type personalDirectory struct {
 	workspaceRows
+	replays []mainline.ProjectChange
 	project devopsv1.ResourceID
 }
 
@@ -1511,6 +1512,14 @@ func (p *personalDirectory) WorkCandidates(_ context.Context, after devopsv1.Res
 func (p *personalDirectory) ChangeRows(ctx context.Context, q mainline.ChangeFilter, anchor devopsv1.ResourceID, after mainline.ProjectChange, n int) ([]mainline.ProjectChange, error) {
 	if p.project == "hidden" || !q.OwnReplays {
 		return nil, domain.ErrPublicationDenied
+	}
+	if p.replays != nil {
+		for i, row := range p.replays {
+			if after.RunID == "" || row.StartedAt.Before(after.StartedAt) {
+				return p.replays[i:min(i+n, len(p.replays))], nil
+			}
+		}
+		return nil, nil
 	}
 	rows, err := p.workspaceRows.ChangeRows(ctx, q, anchor, after, n)
 	for i := range rows {
@@ -1545,6 +1554,82 @@ func (a *personalReader) Authorize(ctx context.Context, r port.AuthorizationRequ
 	}
 	return a.workspaceIAM.Authorize(ctx, r)
 }
+func TestPersonalReplaysOnlyLinkToTheNewestVisibleAttemptOfTheSameInput(t *testing.T) {
+	id := func(i int) devopsv1.ResourceID { return devopsv1.ResourceID(fmt.Sprintf("pipeline-run-%048x", i)) }
+	now := time.Unix(1000, 0).UTC()
+	source := mainline.ProjectChange{PipelineID: "shipping", BindingID: "repo", Number: 3800, ReplayOf: id(60),
+		Head: strings.Repeat("1", 40), Revision: domain.ContentDigest([]byte("revision")), InputDigest: domain.ContentDigest([]byte("input")),
+		UpdatedAt: now, CheckState: devopsv1.PipelineRunFailed}
+	store := &personalDirectory{}
+	// A late completion must not replace a newer request. Skipped rows require a second read.
+	for i := 1; i <= 26; i++ {
+		r := source
+		r.StartedAt, r.RunID = now.Add(-time.Duration(i)*time.Second), id(i)
+		switch i {
+		case 1:
+			r.CheckState, r.UpdatedAt = devopsv1.PipelineRunSucceeded, r.StartedAt
+		case 2:
+			r.ReplayOf = id(61)
+		case 3:
+			r.PipelineID = "tax"
+		case 4:
+			r.BindingID = "other"
+		case 5:
+			r.Number++
+		case 6:
+			r.Head = strings.Repeat("2", 40)
+		case 7:
+			r.Revision = domain.ContentDigest([]byte("changed"))
+		case 8:
+			r.InputDigest = domain.ContentDigest([]byte("changed"))
+		case 9, 25, 26:
+		default:
+			r.PipelineID = "hidden"
+		}
+		store.replays = append(store.replays, r)
+	}
+	a := &personalReader{}
+	h, err := NewHandler(a, newFakeWorkflow(t), Config{
+		Readiness:     func(context.Context) (devopsv1.Readiness, error) { return devopsv1.Readiness{}, nil },
+		SourceIngress: &fakeSourceIngress{}, RunControl: newFakeRunControl(t), Mainline: &mainline.Ledger{Store: store},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, denied := range []bool{false, true} {
+		a.revoked, a.first = denied, string(id(1))
+		req := httptest.NewRequest("GET", "/v1/my-work?after=i", nil)
+		req.Header.Set("Authorization", "Bearer browser")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var page mainline.PersonalWorkPage
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 1 ||
+			strings.Contains(w.Body.String(), string(source.ReplayOf)) || denied && strings.Contains(w.Body.String(), string(id(1))) {
+			t.Fatalf("unexpected personal index: %d %s", w.Code, w.Body)
+		}
+		want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 25, 26}
+		latest := 1
+		if denied {
+			want = want[1:]
+			latest = 9
+		}
+		rows := page.Items[0].Replays
+		if len(rows) != len(want) {
+			t.Fatal("wrong visible count", rows)
+		}
+		for i, n := range want {
+			var link devopsv1.ResourceID
+			if n >= 9 && n != latest {
+				link = id(latest)
+			}
+			r := rows[i]
+			if r.Run != id(n) || r.LatestRun != link || !r.StartedAt.Equal(store.replays[n-1].StartedAt) || r.State != store.replays[n-1].CheckState {
+				t.Fatalf("denied=%v attempt=%d got %+v", denied, n, r)
+			}
+		}
+	}
+}
+
 func TestPersonalWorkIsScopedBeforePaginationAndRecheckedBeforeReturn(t *testing.T) {
 	a := &personalReader{}
 	h, err := NewHandler(a, newFakeWorkflow(t), Config{

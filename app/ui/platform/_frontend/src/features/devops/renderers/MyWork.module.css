@@ -79,6 +79,7 @@
   font-weight: var(--xiak-font-weight-medium);
   line-height: var(--xiak-line-height-control);
 }
+.row strong code { white-space: nowrap; font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-subtle); }
 .row:hover strong { color: var(--xiak-color-accent-text); }
 .subject, .link > span, .secondary section { min-width: 0; }
 .desk small { display: block; margin-block-start: var(--xiak-spacing-micro); text-wrap: pretty; }
