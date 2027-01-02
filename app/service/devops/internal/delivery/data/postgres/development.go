@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	devops "github.com/xiak/matrix/api/devops/v1"
@@ -47,6 +48,38 @@ func (t *admissionTransaction) DevelopmentChecks(ctx context.Context, project de
 		checks = append(checks, r)
 	}
 	return checks, rows.Err()
+}
+
+// Limit before decoding documents. The partial index supports a bounded
+// lookup per source even when one check has a long history of reruns.
+func (t *admissionTransaction) DevelopmentReplays(ctx context.Context, project devops.ResourceID, sources []devops.ResourceID) ([]devops.PipelineRun, error) {
+	rows, err := t.tx.Query(ctx, `SELECT parent.id, r.id, r.created_at, r.document
+ FROM unnest($3::text[]) AS parent(id)
+ CROSS JOIN LATERAL (
+    SELECT id, created_at, document FROM delivery.pipeline_runs
+    WHERE tenant_id=$1 AND project_id=$2 AND replay_of_run_id=parent.id
+    ORDER BY created_at DESC, id DESC LIMIT $4
+ ) AS r
+ ORDER BY parent.id, r.created_at DESC, r.id DESC`, t.tenantID, project, sources, runadmission.RecentTaskReplays)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []devops.PipelineRun
+	for rows.Next() {
+		var source, id devops.ResourceID
+		var created time.Time
+		var raw []byte
+		if err := rows.Scan(&source, &id, &created, &raw); err != nil {
+			return nil, err
+		}
+		var r devops.PipelineRun
+		if decodeDocument("PipelineRun", raw, &r) != nil || r.ID != id || r.Replay == nil || r.Replay.SourceRunID != source || !r.CreatedAt.Equal(created) {
+			return nil, domain.ErrFlowConflict
+		}
+		result = append(result, r)
+	}
+	return result, rows.Err()
 }
 
 // Read the complete, bounded history of each task. A missing predecessor or

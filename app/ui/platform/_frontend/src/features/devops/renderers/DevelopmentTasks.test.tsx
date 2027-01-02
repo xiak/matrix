@@ -1177,6 +1177,68 @@ it("rejects a cross-repository list and discards a malformed link without losing
   expect((await api.change("shop", changeRow, signal)).task).toBeUndefined();
 });
 
+const rerun = { ...observed, runId: "pipeline-run-" + "1".repeat(48), replayOfRunId: check.runId,
+  startedAt: "2026-11-10T00:00:04.000002Z", completedAt: "2026-11-10T00:00:05Z" };
+const earlier = { ...rerun, runId: "pipeline-run-2" + "1".repeat(47), startedAt: "2026-11-10T00:00:04.000001Z" };
+const replayedTask = { ...failedRun, runs: [{ ...failedRun.runs[0], replays: [rerun, earlier] }] };
+const replayArchive = { ...runEvidence, flow: { ...archived, ...rerun, updatedAt: rerun.completedAt } };
+
+it("opens only the direct rerun log, retains the original failure and excludes manual activity from playback", async () => {
+  const reads: string[] = [];
+  const onRun = vi.fn();
+  vi.stubGlobal("fetch", async (path: string) => {
+    if (path.includes("/changes/")) return Response.json(replayArchive);
+    if (path.includes("/logs?")) {
+      reads.push(path);
+      return Response.json({ apiVersion: "devops.matrix.xiak.com/v1", kind: "PipelineRunLogPage", runId: rerun.runId,
+        afterSequence: 0, nextSequence: 1, readAt: rerun.completedAt, truncated: false, hasMore: false,
+        chunks: [{ sequence: 1, step: { ordinal: 1, kind: "GO_TEST" }, content: "Manual output", expiresAt: "2027-03-03T00:00:00Z" }] });
+    }
+    if (path.includes("?checks=")) return Response.json({ ...page, items: [] });
+    return Response.json({ ...page, items: [path.includes("?id=") ? replayedTask : mr] });
+  });
+  render(<LocaleProvider><DevelopmentTasks {...props} onRun={onRun} /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(mr.title));
+  const rows = () => Array.from(document.querySelectorAll<HTMLElement>("[data-task-replay]"));
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  expect(rows().map(el => el.dataset.taskReplay)).toEqual([rerun.runId, earlier.runId]);
+  expect(new Set(rows().map(el => el.querySelector("code")?.textContent)).size).toBe(2);
+  expect(new Set(rows().map(el => el.querySelector("button")?.getAttribute("aria-label"))).size).toBe(2);
+  expect(document.querySelector("[data-task-workflow=FAILED] [data-check-issue=SOURCE_UNAVAILABLE]")).toBeTruthy();
+  await press("workflow-playback");
+  expect(rows()).toHaveLength(0);
+  await press("workflow-playback");
+  fireEvent.click(document.querySelector('[data-replay-log="' + rerun.runId + '"]')!);
+  await screen.findByText(/Manual output/);
+  expect(onRun).not.toHaveBeenCalled();
+  expect(reads).toHaveLength(1);
+  expect(reads[0]).toContain("/runs/" + rerun.runId + "/logs?");
+  await press("back-task");
+  await waitFor(() => expect(document.activeElement?.getAttribute("data-replay-log")).toBe(rerun.runId));
+  expect(screen.queryByText(/Manual output/)).toBeNull();
+  expect(document.querySelector("[data-task-workflow=FAILED]")).toBeTruthy();
+});
+
+it.each([
+  { replays: [rerun, rerun] }, { replays: [earlier, rerun] }, { replays: [{ ...rerun, runId: check.runId }] },
+  { replays: [{ ...rerun, replayOfRunId: earlier.runId }] }, { replays: [{ ...rerun, revisionDigest: "sha256:" + "a".repeat(64) }] },
+  { replays: [{ ...rerun, inputDigest: "sha256:" + "a".repeat(64) }] }, { replays: [{ ...rerun, startedAt: observed.completedAt }] },
+  { replays: [{ ...rerun, checkState: "FAILED" }] }, { replays: [{ ...rerun, checkState: "VERIFYING" }] },
+  { replays: [rerun], check: { ...observed, completedAt: undefined, checkState: "VERIFYING" }, state: "RUNNING" },
+  { replays: [] }, { replays: null }, { replays: [1, 2, 3, 4].map((_, i) => ({ ...rerun, runId: "pipeline-run-" + (5 - i).toString().repeat(48) })) }
+])("rejects untrusted task replay evidence %#", async change => {
+  vi.stubGlobal("fetch", async () => Response.json({ ...page, items: [{ ...done, runs: [{ ...check, ...change }] }] }));
+  await expect(developmentTasks("tenant", "shop", "user", "test", installedRoutes)
+    .read(new AbortController().signal, id)).rejects.toMatchObject({ status: 409 });
+});
+
+it.each([{ replayOfRunId: undefined }, { replayOfRunId: earlier.runId }, { startedAt: earlier.startedAt }])(
+  "checks rerun provenance and sub-millisecond start before loading logs %#", async change => {
+    vi.stubGlobal("fetch", async () => Response.json({ ...replayArchive, flow: { ...replayArchive.flow, ...change } }));
+    await expect(deliveryClient(props.tenant, props.credential, props.routes)
+      .taskEvidence(page.projectId, { ...changeRow, ...rerun }, new AbortController().signal)).rejects.toMatchObject({ status: 409 });
+  });
+
 it("opens the original check log from a requirement's task, then restores the same task without another run", async () => {
   const reads: string[] = [];
   vi.stubGlobal("fetch", async (path: string) => {
@@ -1199,9 +1261,12 @@ it("opens the original check log from a requirement's task, then restores the sa
   expect(reads).toHaveLength(1);
   expect(reads[0]).toContain("/runs/" + check.runId + "/logs?");
   await press("back-task");
-  await waitFor(() => expect(document.querySelector("[data-task-log]")).toBeTruthy());
-  expect(document.activeElement).toBe(document.querySelector("[data-task-log]"));
-  expect(screen.queryByText(/From exact run/)).toBeNull();
+  await waitFor(() => {
+    const target = document.querySelector("[data-task-log]");
+    expect(target).toBeTruthy();
+    expect(document.activeElement).toBe(target);
+    expect(screen.queryByText(/From exact run/)).toBeNull();
+  });
 });
 
 it("does not expose another requirement's task after a refresh", async () => {

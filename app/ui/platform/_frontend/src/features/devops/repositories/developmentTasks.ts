@@ -42,10 +42,12 @@ function checkVerdict({ workflowState, instanceId, attention }: WorkflowVerdict,
     attention.reason !== undefined || !validCheckIssue(attention.state, attention.issue)) invalid();
 }
 
+type Observation = Pick<TimingReference["flow"], "checkState" | "startedAt" | "completedAt" | "revisionDigest"> &
+  { inputDigest: string; issue?: CheckIssue };
+export type TaskReplay = Observation & { runId: string; replayOfRunId: string };
 type Check = {
   nodeId: string; name: string; pipelineId: string; state: typeof steps[number]; reason?: typeof blocks[number]; runId?: string;
-  check?: Pick<TimingReference["flow"], "checkState" | "startedAt" | "completedAt" | "revisionDigest"> &
-    { inputDigest: string; issue?: CheckIssue };
+  check?: Observation; replays?: TaskReplay[];
 };
 export type Iteration = { id: string; title: string; startDate: string; endDate: string };
 type Plan = {
@@ -227,7 +229,31 @@ function checkTrace(task: Task, runs: Check[]) {
   }
 }
 
-function checkRuns(task: Task, detail: boolean) {
+function checkObservation(id: string, c: Observation, seen: Set<string>) {
+  if (typeof id !== "string" || !/^pipeline-run-[a-f0-9]{48}$/.test(id) || seen.has(id) ||
+      !hash(c.inputDigest) || !hash(c.revisionDigest) || !states.includes(c.checkState) || !validCheckIssue(c.checkState, c.issue)) invalid();
+  const started = journalTime(c.startedAt);
+  const closed = ["SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"].includes(c.checkState);
+  if (closed !== (c.completedAt !== undefined) || c.completedAt !== undefined && journalTime(c.completedAt) < started) invalid();
+  seen.add(id);
+  return started;
+}
+
+function checkReplays(source: string, original: Observation, rows: TaskReplay[], seen: Set<string>) {
+  if (!original.completedAt || !Array.isArray(rows) || !rows.length || rows.length > 3) invalid();
+  const completed = journalTime(original.completedAt);
+  let prior: string | undefined;
+  for (const row of rows) {
+    if (!row || row.replayOfRunId !== source || row.inputDigest !== original.inputDigest ||
+        row.revisionDigest !== original.revisionDigest) invalid();
+    const started = checkObservation(row.runId, row, seen);
+    const position = started + row.runId;
+    if (started <= completed || prior !== undefined && position >= prior) invalid();
+    prior = position;
+  }
+}
+
+function checkRuns(task: Task, detail: boolean, testing: boolean) {
   const { workflowState, instanceId, runs } = task;
   if (!detail || task.state !== "IN_REVIEW" || workflowState === "PENDING") {
     if (task.workflowTrace !== undefined || instanceId !== undefined || runs !== undefined ||
@@ -241,16 +267,13 @@ function checkRuns(task: Task, detail: boolean) {
     if (!identifier(r.nodeId) || !text(r.name) || [...r.name].length > 64 || !identifier(r.pipelineId) || !steps.includes(r.state) ||
         (r.state === "BLOCKED" ? !r.reason || !blocks.includes(r.reason) : r.reason !== undefined)) invalid();
     if (["RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"].includes(r.state)) {
-      if (!r.runId || !/^pipeline-run-[a-f0-9]{48}$/.test(r.runId) || seen.has(r.runId)) invalid();
-      const c = r.check;
-      if (!c || !hash(c.inputDigest) || !hash(c.revisionDigest) || !isUTCInstant(c.startedAt) ||
-          !states.includes(c.checkState) || (r.state !== "RUNNING" && c.checkState !== r.state) ||
-          !validCheckIssue(c.checkState, c.issue)) invalid();
-      const closed = ["SUCCEEDED", "FAILED", "CANCELLED", "MANUAL_INTERVENTION"].includes(c.checkState);
-      if (closed !== (c.completedAt !== undefined) || (c.completedAt !== undefined &&
-          (!isUTCInstant(c.completedAt) || Date.parse(c.completedAt) < Date.parse(c.startedAt)))) invalid();
-      seen.add(r.runId);
-    } else if (r.runId !== undefined || r.check !== undefined) invalid();
+      if (!r.runId || !r.check || r.state !== "RUNNING" && r.check.checkState !== r.state) invalid();
+      checkObservation(r.runId, r.check, seen);
+      if (r.replays !== undefined) {
+        if (testing) invalid();
+        checkReplays(r.runId, r.check, r.replays, seen);
+      }
+    } else if (r.runId !== undefined || r.check !== undefined || r.replays !== undefined) invalid();
   }
   checkTrace(task, runs);
 }
@@ -368,7 +391,7 @@ export function developmentTasks(tenant: string, project: string, owner: string 
     if (d.merge !== undefined && (!d.merge || d.state !== "IN_REVIEW" || d.merge.mergeRequest !== d.mergeRequest ||
       d.merge.headCommit !== d.headCommit || !sha(d.merge.mergeCommit) || d.merge.mergeCommit === d.baseCommit ||
       !isUTCInstant(d.merge.mergedAt) || detail && d.workflowState !== "SUCCEEDED")) invalid();
-    checkRuns(d, detail);
+    checkRuns(d, detail, testing);
     checkTesting(d, detail, testing ? viewer : undefined);
     checkDefect(d, receipt, detail);
   }

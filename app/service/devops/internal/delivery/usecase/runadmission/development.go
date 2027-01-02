@@ -30,6 +30,7 @@ type developmentTransaction interface {
 	SelectedDevelopmentRecords(context.Context, domain.DevelopmentRoute, []string) ([]DevelopmentRecord, error)
 	LoadWorkflows(context.Context, devops.ResourceID, []string) (map[string]domain.WorkflowInstance, error)
 	DevelopmentChecks(context.Context, devops.ResourceID, []devops.ResourceID) ([]devops.PipelineRun, error)
+	DevelopmentReplays(context.Context, devops.ResourceID, []devops.ResourceID) ([]devops.PipelineRun, error)
 	WorkflowTransaction
 	ReviewRecords(context.Context, domain.DevelopmentRoute, string) ([]DevelopmentRecord, error)
 	PreviousTaskTest(context.Context, domain.DevelopmentRoute, string) (domain.TaskTestEvent, bool, error)
@@ -95,11 +96,23 @@ type DevelopmentCheck struct {
 	CompletedAt *time.Time              `json:"completedAt,omitempty"`
 	Issue       *domain.CheckIssue      `json:"issue,omitempty"`
 }
+
+// RecentTaskReplays bounds both the query and additional run grants per
+// invoked node. These observations never participate in workflow decisions.
+const RecentTaskReplays = 3
+
+type DevelopmentReplay struct {
+	Run    devops.ResourceID `json:"runId"`
+	Source devops.ResourceID `json:"replayOfRunId"`
+	DevelopmentCheck
+}
+
 type DevelopmentRun struct {
-	Name     string            `json:"name"`
-	Check    *DevelopmentCheck `json:"check,omitempty"`
-	Node     string            `json:"nodeId"`
-	Pipeline devops.ResourceID `json:"pipelineId"`
+	Replays  []DevelopmentReplay `json:"replays,omitempty"`
+	Name     string              `json:"name"`
+	Check    *DevelopmentCheck   `json:"check,omitempty"`
+	Node     string              `json:"nodeId"`
+	Pipeline devops.ResourceID   `json:"pipelineId"`
 	domain.WorkflowStep
 }
 
@@ -337,7 +350,7 @@ func (s *Development) TaskForRun(ctx context.Context, p devops.ResourceID, a por
 	if err != nil {
 		return nil
 	}
-	page, err := s.read(ctx, x, a, id, auth, false)
+	page, err := s.read(ctx, x, a, id, auth, taskRead{})
 	if err != nil || len(page.Items) != 1 {
 		return nil
 	}
@@ -362,7 +375,7 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 	if err != nil {
 		return DevelopmentPage{}, err
 	}
-	page, err := s.read(ctx, x, a, id, auth, false)
+	page, err := s.read(ctx, x, a, id, auth, taskRead{withReplays: id != ""})
 	if err != nil {
 		return DevelopmentPage{}, err
 	}
@@ -410,7 +423,7 @@ func (s *Development) Review(ctx context.Context, p devops.ResourceID, a port.Au
 		if _, err := grant(viewer, auth, iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, x.route.Source); err != nil {
 			return domain.DevelopmentTask{}, devops.SourceConnection{}, err
 		}
-		page, err := s.read(ctx, x, viewer, id, auth, false)
+		page, err := s.read(ctx, x, viewer, id, auth, taskRead{})
 		if err != nil {
 			return domain.DevelopmentTask{}, devops.SourceConnection{}, err
 		}
@@ -746,7 +759,7 @@ func (s *Development) Overview(ctx context.Context, p devops.ResourceID, a port.
 	if err != nil {
 		return zero, err
 	}
-	page, err := s.read(ctx, x, a, "", auth, false)
+	page, err := s.read(ctx, x, a, "", auth, taskRead{})
 	if err != nil {
 		return zero, err
 	}
@@ -758,7 +771,7 @@ func (s *Development) Overview(ctx context.Context, p devops.ResourceID, a port.
 		if err != nil {
 			return zero, err
 		}
-		tests, err := s.read(ctx, x, a, "", auth, true)
+		tests, err := s.read(ctx, x, a, "", auth, taskRead{testing: true})
 		if err != nil {
 			return zero, err
 		}
@@ -947,7 +960,13 @@ func workflowAttention(ctx context.Context, t developmentTransaction, p devops.R
 	return out, nil
 }
 
-func (s *Development) read(ctx context.Context, x developmentAccess, a port.Authorization, id string, auth TaskAuthorization, testing bool) (DevelopmentPage, error) {
+type taskRead struct {
+	testing     bool
+	withReplays bool
+}
+
+func (s *Development) read(ctx context.Context, x developmentAccess, a port.Authorization, id string, auth TaskAuthorization, options taskRead) (DevelopmentPage, error) {
+	testing := options.testing
 	var zero DevelopmentPage
 	r, p := x.route, x.route.Project
 	page := DevelopmentPage{Testing: testing, Plan: domain.NewDevelopmentPlan(), CanPlan: r.CanPlan, Assignees: s.eligible(r), Scope: x.binding.Metadata.Scope, Project: p, Owner: r.Owner, Repository: x.binding.Spec.RepositoryPath, Target: x.binding.Spec.TrustedDefaultBranch, Workflow: x.definition.Name}
@@ -1023,7 +1042,7 @@ func (s *Development) read(ctx context.Context, x developmentAccess, a port.Auth
 					view.Instance = i.Start.ID
 					view.StateOfFlow = i.State
 					view.Trace = taskTrace(i)
-					view.Runs, err = developmentRuns(ctx, t, i, view.Trace.Graph)
+					view.Runs, err = developmentRuns(ctx, t, i, view.Trace.Graph, options.withReplays)
 					if err != nil {
 						return err
 					}
@@ -1037,8 +1056,13 @@ func (s *Development) read(ctx context.Context, x developmentAccess, a port.Auth
 		if testing {
 			sortTests(page.Items)
 		}
+		// The lookup is scoped to the viewer's visible set. Never distinguish
+		// an unassigned or withdrawn task from an unknown ID.
+		if id != "" && len(page.Items) == 0 {
+			return port.ErrPermissionDenied
+		}
 		if id != "" && len(page.Items) != 1 {
-			return ErrPreconditionFailed
+			return ErrReplayConflict
 		}
 		return nil
 	})
@@ -1052,6 +1076,26 @@ func (s *Development) read(ctx context.Context, x developmentAccess, a port.Auth
 					return zero, err
 				}
 			}
+		}
+	}
+	// Keep the workflow available if a separate manual run is private.
+	// Filter only after every original invocation has been authorized.
+	for _, v := range page.Items {
+		for j := range v.Runs {
+			run := &v.Runs[j]
+			visible := run.Replays[:0]
+			for _, replay := range run.Replays {
+				_, err := grant(a, auth, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, replay.Run)
+				if errors.Is(err, port.ErrPermissionDenied) {
+					continue
+				}
+				if err != nil {
+					return zero, err
+				}
+				visible = append(visible, replay)
+			}
+			clear(run.Replays[len(visible):])
+			run.Replays = visible
 		}
 	}
 	return page, nil
@@ -1068,6 +1112,10 @@ func developmentCheck(i domain.WorkflowInstance, event domain.WorkflowEvent, n d
 		step.State != "RUNNING" && step.State != string(r.Status.State) {
 		return nil, ErrReplayConflict
 	}
+	return observedCheck(r)
+}
+
+func observedCheck(r devops.PipelineRun) (*DevelopmentCheck, error) {
 	issue, err := domain.InspectCheck(r)
 	if err != nil {
 		return nil, ErrReplayConflict
@@ -1076,7 +1124,7 @@ func developmentCheck(i domain.WorkflowInstance, event domain.WorkflowEvent, n d
 		StartedAt: r.CreatedAt, CompletedAt: r.Status.CompletedAt, Issue: issue}, nil
 }
 
-func developmentRuns(ctx context.Context, t developmentTransaction, i domain.WorkflowInstance, graph domain.WorkflowGraph) ([]DevelopmentRun, error) {
+func developmentRuns(ctx context.Context, t developmentTransaction, i domain.WorkflowInstance, graph domain.WorkflowGraph, withReplays bool) ([]DevelopmentRun, error) {
 	var ids []devops.ResourceID
 	invocations := map[devops.ResourceID]domain.WorkflowEvent{}
 	for _, event := range i.Events {
@@ -1102,6 +1150,12 @@ func developmentRuns(ctx context.Context, t developmentTransaction, i domain.Wor
 			byID[r.ID] = r
 		}
 	}
+	var sources []devops.ResourceID
+	type original struct {
+		run      devops.PipelineRun
+		position int
+	}
+	originals := make(map[devops.ResourceID]original)
 	var out []DevelopmentRun
 	for _, n := range graph.Nodes {
 		if n.Kind != "PIPELINE" {
@@ -1119,12 +1173,38 @@ func developmentRuns(ctx context.Context, t developmentTransaction, i domain.Wor
 				return nil, err
 			}
 			entry.Check = check
+			if withReplays && check.CompletedAt != nil {
+				sources = append(sources, step.Run)
+				originals[step.Run] = original{r, len(out)}
+			}
 			delete(byID, step.Run)
 		}
 		out = append(out, entry)
 	}
 	if len(byID) != 0 {
 		return nil, ErrReplayConflict
+	}
+	if len(sources) > 0 {
+		rows, err := t.DevelopmentReplays(ctx, i.Start.Trigger.Project, sources)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if r.Replay == nil {
+				return nil, ErrReplayConflict
+			}
+			id := r.Replay.SourceRunID
+			parent, ok := originals[id]
+			if !ok || !domain.DirectReplayOf(parent.run, r) {
+				return nil, ErrReplayConflict
+			}
+			check, err := observedCheck(r)
+			if err != nil {
+				return nil, err
+			}
+			run := &out[parent.position]
+			run.Replays = append(run.Replays, DevelopmentReplay{Run: r.ID, Source: id, DevelopmentCheck: *check})
+		}
 	}
 	return out, nil
 }
@@ -1143,7 +1223,7 @@ func (s *Development) Change(ctx context.Context, p devops.ResourceID, a port.Au
 	}
 	if cmd.FixFor != "" {
 		// The failed task must be independently readable, including its runs.
-		prior, err := s.read(ctx, x, a, cmd.FixFor, auth, false)
+		prior, err := s.read(ctx, x, a, cmd.FixFor, auth, taskRead{})
 		if err != nil {
 			return zero, err
 		}

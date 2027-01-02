@@ -2,21 +2,21 @@
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRight, GitBranch, GitPullRequest, ListChecks, RefreshCw, Workflow } from "lucide-react";
+import { ArrowRight, GitBranch, GitPullRequest, ListChecks, RefreshCw, SquareTerminal, Workflow } from "lucide-react";
 import { Alert, Badge, Button, Checkbox, CreateButton, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, UserReference, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { TaskOrigin } from "./changeNavigation";
 import type { taskPage } from "./devOpsMenu";
 import { deliveryClient, type DeliveryRoutes, type TimingReference } from "../repositories/delivery";
 import type { ResourceChoice, WorkTarget } from "../repositories/provisioning";
-import { severities, type Severity, developmentTasks, participantIds, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage, type WorkflowVerdict } from "../repositories/developmentTasks";
+import { severities, type Severity, developmentTasks, participantIds, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage, type TaskReplay, type WorkflowVerdict } from "../repositories/developmentTasks";
 import { requirementsClient, type RequirementSummary } from "../repositories/requirements";
 import { gitLabURL } from "../repositories/repositoryBindings";
 import { GitLabLink } from "./GitLabLink";
 import { TaskWorkflow, type Playback } from "./TaskWorkflow";
 import { extendsTrace } from "../domain/workflowExecution";
 import { TaskRequirement } from "./RequirementDetails";
-import { CheckIssueNotice, Outcome, RunArchive } from "./DeliveryWorkbench";
+import { CheckIssueNotice, Outcome, RunArchive, runMarkers } from "./DeliveryWorkbench";
 import { ChangeTimingDialog } from "./ChangeTiming";
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { useProjectRead } from "./useProjectRead";
@@ -38,6 +38,10 @@ type Props = {
   salesClosed: boolean; backLabel: string; onBack(): void; onExpired(): void;
 };
 type Failure = "denied" | "changed" | "unavailable" | "unchanged";
+function followTask(task: Task) {
+  return !task.merge && (["PENDING", "RUNNING", "SUCCEEDED"].includes(task.workflowState ?? "") ||
+    task.runs?.some(run => run.replays?.some(replay => !replay.completedAt)));
+}
 function tone(state: string) {
   if (state === "SUCCEEDED" || state === "MERGED") return "success";
   if (["FAILED", "BLOCKED"].includes(state)) return "danger";
@@ -141,7 +145,7 @@ export default function DevelopmentTasks(props: Props) {
   const observed = useEffectEvent(() => result?.data?.items[0]?.workflowTrace);
   useEffect(() => {
     const initial = first?.data?.items[0];
-    if (reading || problem === "denied" || problem === "changed" || !id || !initial || initial.merge || !["PENDING", "RUNNING", "SUCCEEDED"].includes(initial.workflowState ?? "")) return;
+    if (reading || problem === "denied" || problem === "changed" || !id || !initial || !followTask(initial)) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function follow() {
@@ -158,8 +162,8 @@ export default function DevelopmentTasks(props: Props) {
           publish({ source: first, value: { error: "changed" } }); return;
         }
         publish({ source: first, value: { data } });
-        if (!current.merge && ["PENDING", "RUNNING", "SUCCEEDED"].includes(current.workflowState ?? "")) {
-          timer = setTimeout(follow, current.workflowState === "SUCCEEDED" ? 15000 : 5000);
+        if (followTask(current)) {
+          timer = setTimeout(follow, current.workflowState === "PENDING" || current.workflowState === "RUNNING" ? 5000 : 15000);
         }
       } catch (e) {
         if (controller.signal.aborted) return;
@@ -325,7 +329,10 @@ export default function DevelopmentTasks(props: Props) {
   }, [result, checking, selection, reading]);
   const count = (state: Task["testStatus"]) => rows.filter(row => row.testStatus === state).length;
   const showLog: NonNullable<Props["onRun"]> = (pipelineId, runId, taskId) => {
-    if (!cursor && props.onRun && (!overview || condition === "all")) props.onRun(pipelineId, runId, taskId);
+    // A rerun must match its source as well as the requested run. Keep
+    // that context in TaskLog instead of opening the general log search.
+    const original = task?.runs?.some(r => r.runId === runId && r.pipelineId === pipelineId);
+    if (original && !cursor && props.onRun && (!overview || condition === "all")) props.onRun(pipelineId, runId, taskId);
     else show({ kind: "log", pipelineId, runId });
   };
   const listBack = fromRun || returnToSource ? props.backLabel : testing ? qa("back") : overview ? t("returnView", { page: pageTitle }) : t("back");
@@ -660,9 +667,12 @@ function TaskLog({ task, runId, pipelineId, routes, credential, onBack, onExpire
   const client = useMemo(() => deliveryClient(task.tenantId, credential, routes), [task.tenantId, credential, routes]);
   const [revision, reload] = useState(0);
   const read = useMemo(() => async (signal: AbortSignal) => {
-    const check = task.runs?.find(r => r.runId === runId && r.pipelineId === pipelineId)?.check;
+    const source = task.runs?.find(r => r.pipelineId === pipelineId &&
+      (r.runId === runId || r.replays?.some(row => row.runId === runId)));
+    const rerun = source?.replays?.find(row => row.runId === runId);
+    const check = rerun ?? source?.check;
     if (!check || !task.headCommit || !task.mergeRequest) throw new HttpProblem(409, "TASK_CHECK_CHANGED");
-    return client.taskEvidence(task.projectId, { runId, pipelineId, inputDigest: check.inputDigest,
+    return client.taskEvidence(task.projectId, { runId, pipelineId, inputDigest: check.inputDigest, replayOfRunId: rerun?.replayOfRunId,
       repositoryBindingId: task.bindingId, changeNumber: task.mergeRequest, headCommit: task.headCommit,
       revisionDigest: check.revisionDigest, startedAt: check.startedAt }, signal);
   }, [client, task, pipelineId, runId]);
@@ -671,7 +681,7 @@ function TaskLog({ task, runId, pipelineId, routes, credential, onBack, onExpire
   }, 0, revision);
   const value = result?.data;
   return <section className={styles.page} data-task-log-page={runId}>
-    <PageHeader title={desk("pages.logs")} context={task.title} focus
+    <PageHeader title={desk("pages.logs")} context={value?.flow.replayOfRunId ? t("manualReplay") + " · " + task.title : task.title} focus
       back={{ action: "back-task", label: t("returnTask"), onClick: onBack }}
       refresh={{ action: "reload-log", label: t("refresh"), refreshing: !result,
         onClick: () => { inspect(false); invalidate(undefined); reload(v => v + 1); } }} />
@@ -716,6 +726,30 @@ function TaskMRStatus({ api, task, viewer, onExpired, invalidate }: {
     </span>
     <Button data-action="refresh-mr" size="small" variant="ghost" title={t("refresh")} aria-label={t("refresh")}
       disabled={!result} onClick={() => refresh(v => v + 1)}><RefreshCw aria-hidden size={14} /></Button>
+  </div>;
+}
+
+function ManualReplays({ rows, node, open }: { rows: TaskReplay[]; node: string; open?: (runId: string) => void }) {
+  const t = useTranslations("DevelopmentTasks");
+  const desk = useTranslations("ProjectWorkspace");
+  const issue = useTranslations("CheckIssue.title");
+  const markers = runMarkers(rows, row => row.replayOfRunId);
+  return <div className={styles.manual} data-task-replays={node}>
+    <div className={styles.inline}><strong>{t("recentReplays")}</strong><small>{t("replayHint")}</small></div>
+    <ol aria-label={t("recentReplays")}>
+      {rows.map(({ runId, checkState, startedAt, issue: stop }) => {
+        const marker = markers.get(runId) ?? "…" + runId.slice(-8);
+        return <li key={runId} data-task-replay={runId}>
+          <Outcome value={checkState} />
+          <code title={runId} dir="ltr">{marker}</code>
+          <UtcTimestamp value={startedAt} />
+          {stop && <span>{issue(stop.mergeConflict ? "MERGE_CONFLICT" : stop.reason)}</span>}
+          {open && <Button size="small" variant="ghost" data-log-target={runId} data-replay-log={runId} title={desk("openLog")}
+            aria-label={[desk("openLog"), t("manualReplay"), node, marker].join(" · ")}
+            onClick={() => open(runId)}><SquareTerminal aria-hidden />{t("replayLog")}</Button>}
+        </li>;
+      })}
+    </ol>
   </div>;
 }
 
@@ -798,6 +832,8 @@ export function TaskDetails({ task, page, children, onRun, inspect, linked, play
             </div>}
           </div>
           {check?.issue && <CheckIssueNotice issue={check.issue} />}
+          {!replay && run.replays && <ManualReplays rows={run.replays} node={nodeId}
+            open={onRun && (id => onRun(pipelineId, id, task.id))} />}
           {run.reason && <small data-task-blocked={run.reason}>{issue(`blocked.${run.reason}`)}</small>}
         </li>;
       })}</ol>}

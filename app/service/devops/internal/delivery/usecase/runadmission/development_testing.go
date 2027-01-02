@@ -62,7 +62,7 @@ func (s *Development) Tests(ctx context.Context, p devops.ResourceID, a port.Aut
 	if err != nil {
 		return DevelopmentPage{}, err
 	}
-	return s.read(ctx, x, a, id, auth, true)
+	return s.read(ctx, x, a, id, auth, taskRead{testing: true})
 }
 
 type TestReceipt struct {
@@ -83,7 +83,7 @@ func (s *Development) Test(ctx context.Context, p devops.ResourceID, a port.Auth
 	if err != nil {
 		return zero, err
 	}
-	page, err := s.read(ctx, x, a, c.ID, auth, testing)
+	page, err := s.read(ctx, x, a, c.ID, auth, taskRead{testing: testing})
 	if err != nil {
 		return zero, err
 	}

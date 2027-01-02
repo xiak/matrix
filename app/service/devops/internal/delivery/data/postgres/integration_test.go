@@ -5560,6 +5560,75 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			t.Fatal("result", done)
 		}
 
+		t.Run("direct reruns remain separate from task decisions", func(t *testing.T) {
+			control, err := runcontrol.NewService(repository, runcontrol.Config{MaxTransactionAttempts: 5})
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay := func(source devopsv1.ResourceID, key string, failed bool) devopsv1.ResourceID {
+				t.Helper()
+				var version uint64
+				if e := admin.QueryRow(ctx, `SELECT resource_version FROM delivery.pipeline_runs WHERE tenant_id=$1 AND id=$2`, tenant, source).Scan(&version); e != nil {
+					t.Fatal(e)
+				}
+				result, e := control.Replay(ctx, runcontrol.ReplayCommand{
+					SourceRunID: source, ExpectedResourceVersion: version, IdempotencyKey: key,
+					Authorization: authorize(iamv1.ActionDevOpsRunReplay, iamv1.ResourcePipelineRun, source),
+				})
+				if e != nil || result.Replayed {
+					t.Fatal("task replay", key, e)
+				}
+				finishRun(result.Value.ID, failed)
+				return result.Value.ID
+			}
+			before := get()
+			replay(invoked.Run, "older", false)
+			oldest := replay(invoked.Run, "included", false)
+			private := replay(invoked.Run, "restricted", false)
+			last := replay(invoked.Run, "latest", true)
+			replay(last, "grandchild", false)
+			sibling := replay(next.Run, "sibling", false)
+			after := get()
+			recent := after.Runs[0].Replays
+			if len(recent) != 3 || recent[0].Run != last || recent[0].Source != invoked.Run ||
+				recent[0].Input != invoked.Check.Input || recent[0].State != devopsv1.PipelineRunFailed ||
+				recent[0].Issue == nil || recent[1].Run != private || recent[2].Run != oldest ||
+				len(after.Runs[1].Replays) != 1 || after.Runs[1].Replays[0].Run != sibling {
+				t.Fatal("incorrectly attributed reruns", after.Runs)
+			}
+			if after.StateOfFlow != "SUCCEEDED" || !reflect.DeepEqual(before.Trace, after.Trace) ||
+				after.Runs[0].Check.State != devopsv1.PipelineRunSucceeded || after.Merge != nil ||
+				tasks.TaskForRun(ctx, project, actor, last, invoked.Pipeline, invoked.Check.Input, permit) != nil {
+				t.Fatal("replay became an invocation or a decision")
+			}
+			var deniedRuns int
+			restricted := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if a == iamv1.ActionDevOpsRunRead && k == iamv1.ResourcePipelineRun && id == private {
+					deniedRuns++
+					return port.Authorization{}, port.ErrActionDenied
+				}
+				return permit(a, k, id)
+			}
+			got, e := tasks.Read(ctx, project, actor, d.ID, restricted)
+			if e != nil || len(got.Items) != 1 || deniedRuns != 1 {
+				t.Fatal("run grants", e, deniedRuns)
+			}
+			visible := got.Items[0].Runs[0].Replays
+			if len(visible) != 2 || visible[0].Run != last || visible[1].Run != oldest {
+				t.Fatal("disclosed private rerun", visible)
+			}
+			if link := tasks.TaskForRun(ctx, project, actor, invoked.Run, invoked.Pipeline, invoked.Check.Input, restricted); link == nil || deniedRuns != 1 {
+				t.Fatal("original navigation depended on a manual rerun")
+			}
+			if out, e := tasks.Read(ctx, project, actor, d.ID, func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+				if id == last {
+					return port.Authorization{}, port.ErrAuthorizationUnavailable
+				}
+				return permit(a, k, id)
+			}); !errors.Is(e, port.ErrAuthorizationUnavailable) || len(out.Items) > 0 {
+				t.Fatal("partial page after authorization failure", e)
+			}
+		})
 		if get().Merge != nil {
 			t.Fatal("checks alone are not a merge")
 		}
@@ -5842,8 +5911,10 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if mine, e := team.Read(ctx, project, actor, delegated.ID, permit); e != nil || len(mine.Items) != 1 {
 			t.Fatal("planner visibility", e)
 		}
-		if _, e := tasks.Read(ctx, project, actor, delegated.ID, permit); !errors.Is(e, runadmission.ErrPreconditionFailed) {
-			t.Fatal("coordinator grant revoked", e)
+		for _, hidden := range []string{delegated.ID, "task-" + strings.Repeat("f", 32)} {
+			if view, e := tasks.Read(ctx, project, actor, hidden, permit); !errors.Is(e, port.ErrPermissionDenied) || len(view.Items) != 0 {
+				t.Fatal("revoked and unknown tasks must both be denied", e)
+			}
 		}
 		backlog := place
 		backlog.Iteration = ""

@@ -403,7 +403,7 @@ export function deliveryClient(tenant: string, credential: string, routes: Deliv
           (detail.repositoryBindingId !== row.repositoryBindingId || !matchesRun(detail.flow, row)))) reject();
       return detail;
     },
-    async taskEvidence(project: string, row: Omit<ProjectChange, "updatedAt" | "checkState" | "replayOfRunId">, signal: AbortSignal) {
+    async taskEvidence(project: string, row: Omit<ProjectChange, "updatedAt" | "checkState">, signal: AbortSignal) {
       if (!validReference(row)) reject();
       const detail = await readChange(project, row.pipelineId, row.runId, signal);
       if (detail.inputDigest !== row.inputDigest || detail.repositoryBindingId !== row.repositoryBindingId ||

@@ -139,8 +139,24 @@ func TestTerminalPipelineRunReplayCopiesSealedInputAndLinksOnlyDirectSource(t *t
 		second.Input != source.Input || second.InputDigest != source.InputDigest {
 		t.Fatalf("replay descendant=%#v err=%v", second, err)
 	}
-	if second.Replay.SourceRunID == source.ID {
-		t.Fatal("replay embedded the ancestor chain instead of its direct source")
+	if !DirectReplayOf(source, replayedTerminal) || !DirectReplayOf(replayedTerminal, second) ||
+		DirectReplayOf(source, second) || DirectReplayOf(source, source) {
+		t.Fatal("replay must identify its immediate sealed source")
+	}
+	for _, change := range []func(*devopsv1.PipelineRun){
+		func(r *devopsv1.PipelineRun) { r.ProjectID = "different" },
+		func(r *devopsv1.PipelineRun) { r.Scope.TenantID = "different" },
+		func(r *devopsv1.PipelineRun) { r.PipelineID = "different" },
+		func(r *devopsv1.PipelineRun) { r.Input.Change.Number++ },
+		func(r *devopsv1.PipelineRun) { r.InputDigest = strings.Repeat("b", 64) },
+		func(r *devopsv1.PipelineRun) { r.CreatedAt = source.UpdatedAt },
+		func(r *devopsv1.PipelineRun) { r.ID = second.ID },
+	} {
+		changed := replayedTerminal
+		change(&changed)
+		if DirectReplayOf(source, changed) {
+			t.Fatal("accepted mismatched replay", changed.ID)
+		}
 	}
 }
 
