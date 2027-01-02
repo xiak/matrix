@@ -36,7 +36,7 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 	}
 	var key, id string
 	var checks []string
-	var overview bool
+	var overview, review bool
 	var cmd domain.DevelopmentCommand
 	var test domain.TaskTestCommand
 	if write {
@@ -57,6 +57,9 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 		id = q.Get("id")
 		if err == nil && !testing && len(q) == 1 && len(q["view"]) == 1 && q.Get("view") == "overview" {
 			overview = true
+		} else if err == nil && !testing && len(q) == 1 && len(q["review"]) == 1 && domain.ValidDevelopmentID(q.Get("review")) {
+			id, review = q.Get("review"), true
+			w.Header().Set("Cache-Control", "private, no-store")
 		} else if err == nil && !testing && len(q) == 1 && len(q["checks"]) == 1 {
 			checks = strings.Split(q.Get("checks"), ",")
 		} else if err != nil || len(q) != 1 || len(q["id"]) != 1 || !domain.ValidDevelopmentID(id) {
@@ -73,7 +76,9 @@ func (v *handler) taskRequest(w http.ResponseWriter, r *http.Request, testing bo
 	}
 	var result any
 	var err error
-	if overview {
+	if review {
+		result, err = v.config.Development.Review(r.Context(), project, a, id, authorize)
+	} else if overview {
 		w.Header().Set("Cache-Control", "private, no-store")
 		result, err = v.config.Development.Overview(r.Context(), project, a, authorize)
 	} else if checks != nil {

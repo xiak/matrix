@@ -2,7 +2,7 @@
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ArrowRight, GitBranch, GitPullRequest, ListChecks, Workflow } from "lucide-react";
+import { ArrowRight, GitBranch, GitPullRequest, ListChecks, RefreshCw, Workflow } from "lucide-react";
 import { Alert, Badge, Button, Checkbox, CreateButton, FormField, Input, PageHeader, Select, Spinner, Table, TextArea, UserReference, useCursorPagination } from "@ui/xiak";
 import { HttpProblem, requestToken } from "@/infrastructure/http/jsonRequest";
 import type { TaskOrigin } from "./changeNavigation";
@@ -11,6 +11,7 @@ import { deliveryClient, type DeliveryRoutes, type TimingReference } from "../re
 import type { ResourceChoice, WorkTarget } from "../repositories/provisioning";
 import { severities, type Severity, developmentTasks, participantIds, plannedIteration, validTestNote, type TestCommand, type PlanCommand, type Task, type TaskCommand, type TaskPage, type WorkflowVerdict } from "../repositories/developmentTasks";
 import { requirementsClient, type RequirementSummary } from "../repositories/requirements";
+import { gitLabURL } from "../repositories/repositoryBindings";
 import { GitLabLink } from "./GitLabLink";
 import { TaskWorkflow, type Playback } from "./TaskWorkflow";
 import { extendsTrace } from "../domain/workflowExecution";
@@ -438,6 +439,8 @@ export default function DevelopmentTasks(props: Props) {
         <Context page={page} />
       </form>}
       {task && page && <TaskDetails key={task.id} playback={{ cursor, play }} page={page} task={task} linked={requirementLink(task)}
+        review={!page.testing && !task.merge && task.mergeRequest && gitLabURL(page.gitLab, task.bindingId, { kind: "mr", iid: task.mergeRequest }) &&
+          <TaskMRStatus api={api} task={task} viewer={page.ownerId} onExpired={onExpired} invalidate={fail} />}
         onRun={busy ? undefined : showLog}
         inspect={{ routes, credential, onExpired, invalidate: error => fail(error === "denied" ? "denied" : "changed") }}>
         {task.defect && <DefectDetails task={task} page={page} busy={busy} closed={!canDevelop} change={change} visit={fromRun ? undefined : navigate} />}
@@ -686,7 +689,38 @@ function TaskLog({ task, runId, pipelineId, routes, credential, onBack, onExpire
   </section>;
 }
 
-export function TaskDetails({ task, page, children, onRun, inspect, linked, playback }: {
+// Workflow polling refreshes task objects. Only a new source identity or a
+// deliberate refresh should contact GitLab again.
+function TaskMRStatus({ api, task, viewer, onExpired, invalidate }: {
+  api: ReturnType<typeof developmentTasks>; task: Task; viewer: string; onExpired(): void;
+  invalidate(error: "denied" | "changed"): void;
+}) {
+  const t = useTranslations("DevelopmentTasks.review");
+  const [revision, refresh] = useState(0);
+  const { id, bindingId, bindingDigest, sourceDigest, workflowDigest, mergeRequest, headCommit } = task;
+  const read = useMemo(() => (signal: AbortSignal) => api.review(signal, viewer, {
+    id, bindingId, bindingDigest, sourceDigest, workflowDigest, mergeRequest, headCommit
+  }), [api, viewer, id, bindingId, bindingDigest, sourceDigest, workflowDigest, mergeRequest, headCommit]);
+  const result = useProjectRead(read, onExpired, ({ error }) => {
+    if (error === "denied" || error === "changed") invalidate(error);
+  }, 0, revision);
+  const status = result?.data;
+  return <div className={styles.review} data-task-review={status?.state ?? (result ? "unavailable" : "loading")}>
+    <span className={styles.inline} role="status">
+      {status ? <>
+        <Badge status={status.state === "HEAD_CHANGED" ? "warning" : status.state === "OPEN" ? "info" : "neutral"}>
+          {t(status.state)}
+        </Badge>
+        <small>{t("observed")} <UtcTimestamp value={status.checkedAt} precision="minute" /></small>
+      </> : <small>{t(result ? "unavailable" : "loading")}</small>}
+    </span>
+    <Button data-action="refresh-mr" size="small" variant="ghost" title={t("refresh")} aria-label={t("refresh")}
+      disabled={!result} onClick={() => refresh(v => v + 1)}><RefreshCw aria-hidden size={14} /></Button>
+  </div>;
+}
+
+export function TaskDetails({ task, page, children, onRun, inspect, linked, playback, review }: {
+  review?: React.ReactNode;
   playback?: { cursor?: Playback; play(next?: Playback): void };
   linked?: React.ReactNode;
   task: Task; page: TaskPage; children: React.ReactNode; onRun?: Props["onRun"];
@@ -732,10 +766,11 @@ export function TaskDetails({ task, page, children, onRun, inspect, linked, play
           {t("mr")} !{task.mergeRequest}
         </GitLabLink>
         <GitLabLink site={page.gitLab} binding={task.bindingId} target={{ kind: "commit", sha: task.headCommit }}>{t("commit")}</GitLabLink>
-        <Table.Identifier value={task.headCommit} /></div>}
+        <Table.Identifier value={task.headCommit} />
+        {!replay && review}</div>}
       {trace && replay && playback && <TaskWorkflow trace={trace} cursor={replay} change={playback.play} site={page.gitLab} />}
-      {!replay && task.workflowState !== "FAILED" && <span role="status">{t(task.merge ? "confirmed" :
-        task.workflowState === "PENDING" ? "waiting" : task.workflowState === "RUNNING" ? "running" : "success")}</span>}
+      {!replay && (task.merge || task.workflowState === "PENDING" || task.workflowState === "RUNNING") &&
+        <span role="status">{t(task.merge ? "confirmed" : task.workflowState === "PENDING" ? "waiting" : "running")}</span>}
       {runs && runs.length > 0 && <ol aria-label={t("run")}>{runs.map(run => {
         const { nodeId, pipelineId, runId, check } = run;
         const waiting = run.state === "RUNNING" && check?.completedAt && check.checkState !== "MANUAL_INTERVENTION";

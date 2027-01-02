@@ -191,20 +191,21 @@ func (w TaskWriter) Apply(ctx context.Context, c devops.SourceConnection, d doma
 	return tip, iid, nil
 }
 
-// Merged uses only the project-scoped task credential and a GET. The
+// Review uses only the project-scoped task credential and a GET. The
 // source ref can be gone and the target can have advanced since acceptance.
-func (w TaskWriter) Merged(ctx context.Context, c devops.SourceConnection, d domain.DevelopmentTask) (*domain.TaskMerge, error) {
+func (w TaskWriter) Review(ctx context.Context, c devops.SourceConnection, d domain.DevelopmentTask) (domain.TaskReview, error) {
+	var zero domain.TaskReview
 	if d.State != domain.TaskInReview {
-		return nil, domain.ErrFlowConflict
+		return zero, domain.ErrFlowConflict
 	}
 	s, err := w.open(ctx, c, d)
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
 	defer s.close()
 	target, status := s.verifyProject(ctx, d.Spec(), 20)
 	if status != domain.SourceReadable {
-		return nil, taskSourceError(status)
+		return zero, taskSourceError(status)
 	}
 	var mr struct {
 		IID          uint64    `json:"iid"`
@@ -212,6 +213,8 @@ func (w TaskWriter) Merged(ctx context.Context, c devops.SourceConnection, d dom
 		Source       int64     `json:"source_project_id"`
 		Target       int64     `json:"target_project_id"`
 		State        string    `json:"state"`
+		Draft        *bool     `json:"draft"`
+		WIP          *bool     `json:"work_in_progress"`
 		Branch       string    `json:"source_branch"`
 		Into         string    `json:"target_branch"`
 		Head         string    `json:"sha"`
@@ -222,22 +225,42 @@ func (w TaskWriter) Merged(ctx context.Context, c devops.SourceConnection, d dom
 	}
 	status, _ = s.get(ctx, "projects/"+string(d.Repository)+"/merge_requests/"+strconv.FormatUint(d.MR, 10), &mr, 0)
 	if status != domain.SourceReadable {
-		return nil, taskSourceError(status)
+		return zero, taskSourceError(status)
 	}
-	if mr.IID != d.MR || strconv.FormatInt(mr.Project, 10) != string(d.Repository) || mr.Source != mr.Project || mr.Target != mr.Project || mr.Branch != d.Branch || mr.Into != d.Target || mr.Head != d.Head {
-		return nil, domain.ErrFlowConflict
+	if mr.IID != d.MR || strconv.FormatInt(mr.Project, 10) != string(d.Repository) || mr.Source != mr.Project || mr.Target != mr.Project || mr.Branch != d.Branch || mr.Into != d.Target {
+		return zero, domain.ErrFlowConflict
 	}
-	if mr.State == "opened" || mr.State == "closed" {
-		return nil, nil
+	review := domain.TaskReview{MR: mr.IID, Head: mr.Head, CheckedAt: time.Now().UTC()}
+	switch mr.State {
+	case "opened":
+		// Older GitLab instances may only supply work_in_progress. Missing
+		// or contradictory flags do not establish that the MR left draft.
+		review.State = "DRAFT_UNKNOWN"
+		draft := mr.Draft
+		if draft == nil {
+			draft = mr.WIP
+		}
+		if draft != nil && (mr.WIP == nil || *draft == *mr.WIP) {
+			if *draft {
+				review.State = "DRAFT"
+			} else {
+				review.State = "OPEN"
+			}
+		}
+		return review, nil
+	case "closed":
+		review.State = "CLOSED"
+		return review, nil
+	case "merged":
+		review.State = "MERGED"
+	default:
+		return zero, domain.ErrFlowConflict
 	}
 	// GitLab can omit merge_commit_sha for fast-forward merges. Without
 	// a merge SHA, require a non-squashed MR and direct proof at the target.
-	if mr.State == "merged" && mr.Commit == "" && mr.Squash != nil && !*mr.Squash && mr.SquashCommit == "" && target == d.Head {
+	if mr.Commit == "" && mr.Squash != nil && !*mr.Squash && mr.SquashCommit == "" && target == d.Head {
 		mr.Commit = target
 	}
-	m := domain.TaskMerge{MR: mr.IID, Head: mr.Head, Commit: mr.Commit, MergedAt: mr.MergedAt.UTC()}
-	if mr.State != "merged" || !d.ConfirmedBy(m) {
-		return nil, domain.ErrFlowConflict
-	}
-	return &m, nil
+	review.Merge = &domain.TaskMerge{MR: mr.IID, Head: mr.Head, Commit: mr.Commit, MergedAt: mr.MergedAt.UTC()}
+	return review, nil
 }

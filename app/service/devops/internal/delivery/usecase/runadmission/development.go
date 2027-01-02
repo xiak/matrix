@@ -42,7 +42,7 @@ type developmentTransaction interface {
 	DevelopmentRequirement(context.Context, domain.DevelopmentRoute, string) (domain.Requirement, error)
 }
 type DevelopmentGit interface {
-	Merged(context.Context, devops.SourceConnection, domain.DevelopmentTask) (*domain.TaskMerge, error)
+	Review(context.Context, devops.SourceConnection, domain.DevelopmentTask) (domain.TaskReview, error)
 	Prepare(context.Context, devops.SourceConnection, domain.DevelopmentTask) (string, string, error)
 	Apply(context.Context, devops.SourceConnection, domain.DevelopmentTask) (string, uint64, error)
 }
@@ -376,6 +376,87 @@ func (s *Development) Read(ctx context.Context, p devops.ResourceID, a port.Auth
 		page.Reviewers = nil
 	}
 	return page, nil
+}
+
+// TaskReviewStatus binds the provider observation to the viewer and the
+// checked commit. No replacement SHA or unaccepted merge receipt is returned.
+type TaskReviewStatus struct {
+	Scope          devops.ResourceScope `json:"scope"`
+	Project        devops.ResourceID    `json:"projectId"`
+	Viewer         string               `json:"ownerId"`
+	ID             string               `json:"id"`
+	Binding        devops.ResourceID    `json:"bindingId"`
+	BindingDigest  string               `json:"bindingDigest"`
+	SourceDigest   string               `json:"sourceDigest"`
+	WorkflowDigest string               `json:"workflowDigest"`
+	MR             uint64               `json:"mergeRequest"`
+	Head           string               `json:"headCommit"`
+	State          string               `json:"state"`
+	CheckedAt      time.Time            `json:"checkedAt"`
+}
+
+func (s *Development) Review(ctx context.Context, p devops.ResourceID, a port.Authorization, id string, auth TaskAuthorization) (TaskReviewStatus, error) {
+	var zero TaskReviewStatus
+	if !domain.ValidDevelopmentID(id) {
+		return zero, domain.ErrDevelopment
+	}
+	// Reuse the task detail's visibility and per-run decisions. No network
+	// request runs inside a retried transaction.
+	load := func(viewer port.Authorization) (domain.DevelopmentTask, devops.SourceConnection, error) {
+		x, err := s.access(ctx, p, viewer, auth, false)
+		if err != nil {
+			return domain.DevelopmentTask{}, devops.SourceConnection{}, err
+		}
+		if _, err := grant(viewer, auth, iam.ActionDevOpsSourceConnectionRead, iam.ResourceSourceConnection, x.route.Source); err != nil {
+			return domain.DevelopmentTask{}, devops.SourceConnection{}, err
+		}
+		page, err := s.read(ctx, x, viewer, id, auth, false)
+		if err != nil {
+			return domain.DevelopmentTask{}, devops.SourceConnection{}, err
+		}
+		row := page.Items[0]
+		if row.Merge != nil || row.State != domain.TaskInReview {
+			return domain.DevelopmentTask{}, devops.SourceConnection{}, domain.ErrFlowConflict
+		}
+		return row.DevelopmentTask, x.connection, nil
+	}
+	d, c, err := load(a)
+	if err != nil {
+		return zero, err
+	}
+	observed, readErr := s.git.Review(ctx, c, d)
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
+	viewer, err := auth(iam.ActionDevOpsProjectRead, iam.ResourceDevOpsProject, p)
+	if err != nil {
+		if errors.Is(err, port.ErrActionDenied) {
+			return zero, port.ErrPermissionDenied
+		}
+		return zero, err
+	}
+	if viewer.TenantID != a.TenantID || viewer.Subject != a.Subject || viewer.RequestID != a.RequestID ||
+		viewer.CorrelationID != a.CorrelationID || viewer.TraceParent != a.TraceParent {
+		return zero, port.ErrAuthorizationUnavailable
+	}
+	current, connection, err := load(viewer)
+	if err != nil {
+		return zero, err
+	}
+	if current != d || connection.Metadata.ResourceVersion != c.Metadata.ResourceVersion {
+		return zero, domain.ErrFlowConflict
+	}
+	if readErr != nil {
+		// An unavailable GitLab observation does not revoke Matrix history.
+		return zero, domain.ErrDevelopmentUnavailable
+	}
+	state, err := observed.StatusFor(d)
+	if err != nil {
+		return zero, err
+	}
+	return TaskReviewStatus{Scope: c.Metadata.Scope, Project: p, Viewer: a.Subject.ID, ID: d.ID, Binding: d.Binding,
+		BindingDigest: d.BindingDigest, SourceDigest: d.SourceDigest, WorkflowDigest: d.Digest, MR: d.MR, Head: d.Head,
+		State: state, CheckedAt: observed.CheckedAt}, nil
 }
 
 // PageActors resolves only people already visible in the authorized response.

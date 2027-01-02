@@ -929,8 +929,77 @@ it("opens the authorized instance from the MR queue and passes its exact run to 
 
 const site = { repositoryBindingId: "repo", bindingDigest: digest, repositoryPath: "shop/app", origin: "https://git.example.com" };
 
+const gitLabReview = { scope: page.scope, projectId: "shop", ownerId: "user", id, bindingId: "repo",
+  bindingDigest: digest, sourceDigest: digest, workflowDigest: digest, headCommit: mr.headCommit, mergeRequest: 17,
+  checkedAt: "2027-01-02T05:21:00Z", state: "DRAFT" };
+
+it("separates provider state from the frozen workflow and discards each previous observation on refresh", async () => {
+  let answer = () => Response.json(gitLabReview);
+  const read = vi.fn(async () => answer());
+  vi.stubGlobal("fetch", async (url: string) => url.endsWith("?review=" + id) ? read() :
+    Response.json({ ...page, gitLab: site, items: [done] }));
+  render(<LocaleProvider><DevelopmentTasks {...props} resumeTask={id} /></LocaleProvider>);
+  const state = () => document.querySelector("[data-task-review]")?.getAttribute("data-task-review");
+  await waitFor(() => expect(state()).toBe("DRAFT"));
+  expect(read).toHaveBeenCalledTimes(1);
+  for (const value of ["OPEN", "CLOSED", "DRAFT_UNKNOWN", "HEAD_CHANGED", "MERGED"]) {
+    answer = () => Response.json({ ...gitLabReview, state: value });
+    await press("refresh-mr");
+    expect(state()).toBe("loading");
+    await waitFor(() => expect(state()).toBe(value));
+    expect(document.querySelector("[data-task-merge]")).toBeNull();
+    expect(document.querySelector("[data-task-workflow=SUCCEEDED]")).toBeTruthy();
+  }
+  answer = () => new Response(null, { status: 503 });
+  await press("refresh-mr");
+  await waitFor(() => expect(state()).toBe("unavailable"));
+  expect(document.querySelector("[data-task-log=unit]")).toBeTruthy();
+  answer = () => new Response(null, { status: 403 });
+  await press("refresh-mr");
+  await waitFor(() => expect(document.querySelector("[data-task-detail]")).toBeNull());
+  expect(document.querySelector("[data-gitlab-link]")).toBeNull();
+});
+
+it("does not expose a late GitLab review after going back or a current status inside historical playback", async () => {
+  let finish!: (response: Response) => void;
+  let signal: AbortSignal | undefined;
+  const read = vi.fn((req: RequestInit) => {
+    signal = req.signal ?? undefined;
+    return new Promise<Response>(resolve => { finish = resolve; });
+  });
+  vi.stubGlobal("fetch", async (url: string, req: RequestInit) => url.endsWith("?review=" + id) ? read(req) :
+    Response.json({ ...page, gitLab: site, items: [url.includes("?id=") ? done : mr] }));
+  render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
+  fireEvent.click(await screen.findByText(draft.title));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  await act(async () => finish(Response.json(gitLabReview)));
+  await waitFor(() => expect(document.querySelector("[data-task-review=DRAFT]")).toBeTruthy());
+  await press("workflow-playback");
+  expect(document.querySelector("[data-task-review]")).toBeNull();
+  await press("workflow-playback");
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await press("back");
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish(Response.json(gitLabReview)));
+  await waitFor(() => expect(document.querySelector("[data-development-task]")).toBeTruthy());
+  expect(document.querySelector("[data-task-review]")).toBeNull();
+});
+
+it("rejects another viewer, source, workflow, task or MR in a review observation", async () => {
+  const api = developmentTasks(props.tenant, page.projectId, page.ownerId, props.credential, props.routes);
+  const signal = new AbortController().signal;
+  const other = "sha256:" + "d".repeat(64);
+  for (const mismatch of [{ scope: { tenantId: "other" } }, { projectId: "other" }, { ownerId: "peer" },
+    { id: id.replaceAll("4", "5") }, { bindingId: "other" }, { bindingDigest: other }, { sourceDigest: other },
+    { workflowDigest: other }, { mergeRequest: 18 }, { headCommit: started.baseCommit }, { state: "APPROVED" }, { checkedAt: "today" }]) {
+    vi.stubGlobal("fetch", async () => Response.json({ ...gitLabReview, ...mismatch }));
+    await expect(api.review(signal, page.ownerId, done)).rejects.toMatchObject({ status: 409 });
+  }
+});
+
 it("opens the actual repository, MR and pinned head without navigating the task row or forwarding a referrer", async () => {
-  const api = vi.fn(async (url: string) => Response.json({ ...page, gitLab: site, items: [url.includes("?id=") ? done : mr] }));
+  const api = vi.fn(async (url: string) => url.endsWith("?review=" + id) ? Response.json(gitLabReview) :
+    Response.json({ ...page, gitLab: site, items: [url.includes("?id=") ? done : mr] }));
   vi.stubGlobal("fetch", api);
   render(<LocaleProvider><DevelopmentTasks {...props} /></LocaleProvider>);
   const href = (kind: string) => document.querySelector<HTMLAnchorElement>('[data-gitlab-link="' + kind + '"]')!;
@@ -947,7 +1016,8 @@ it("opens the actual repository, MR and pinned head without navigating the task 
   expect(href("repository").href).toBe(site.origin + "/shop/app");
   expect(href("commit").href).toBe(site.origin + "/shop/app/-/commit/" + done.headCommit);
   expect(href("branch").href).toBe(site.origin + "/shop/app/-/tree/" + done.sourceBranch);
-  expect(api).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(document.querySelector("[data-task-review=DRAFT]")).toBeTruthy());
+  expect(api).toHaveBeenCalledTimes(3);
 });
 
 it("restores only an authorized task and drops stale or untrusted destinations on refresh", async () => {
@@ -959,6 +1029,7 @@ it("restores only an authorized task and drops stale or untrusted destinations o
   render(<LocaleProvider><DevelopmentTasks {...props} resumeTask={id} /></LocaleProvider>);
   await screen.findByText("unit");
   expect(document.querySelector("[data-gitlab-link]")).toBeNull();
+  expect(document.querySelector("[data-task-review]")).toBeNull();
   for (const origin of ["javascript:alert(1)", "http://git.example", "https://git.example.com@other.example", "https://git.example/path",
     "https://git.example?token=invalid", "https://git.example#ref", "https://localhost", "//git.example"]) {
     expect(gitLabURL({ ...site, origin }, "repo", { kind: "mr", iid: 17 })).toBeUndefined();

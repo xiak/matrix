@@ -14,6 +14,11 @@ type Attention = {
 } & ({ state: "FAILED" | "CANCELLED"; issue: CheckIssue; reason?: never } |
   { state: "BLOCKED"; reason: typeof blocks[number]; issue?: never });
 const instanceID = /^instance-[a-f0-9]{64}$/;
+const mrStates = ["DRAFT", "OPEN", "DRAFT_UNKNOWN", "CLOSED", "MERGED", "HEAD_CHANGED"] as const;
+type ReviewTarget = Pick<Task, "id" | "bindingId" | "bindingDigest" | "sourceDigest" | "workflowDigest" | "mergeRequest" | "headCommit">;
+type ReviewStatus = ReviewTarget & Pick<TaskPage, "scope" | "projectId" | "ownerId"> & {
+  state: typeof mrStates[number]; checkedAt: string;
+};
 export type WorkflowVerdict = { workflowState: typeof outcomes[number]; instanceId?: string; attention?: Attention };
 
 function checkVerdict({ workflowState, instanceId, attention }: WorkflowVerdict, instances: Set<string>) {
@@ -428,6 +433,20 @@ export function developmentTasks(tenant: string, project: string, owner: string 
         }
       }
       return states;
+    },
+    async review(signal: AbortSignal, viewer: string, row: ReviewTarget) {
+      if (!text(viewer) || owner && owner !== viewer || !idPattern.test(row.id) || !identifier(row.bindingId) ||
+        !hash(row.bindingDigest) || !hash(row.sourceDigest) || !hash(row.workflowDigest) ||
+        !positive(row.mergeRequest) || !sha(row.headCommit)) invalid();
+      const { status, body } = await requestJSONResponse<ReviewStatus>(root + "?review=" + row.id, {
+        signal, method: "GET", headers: headers()
+      });
+      if (status !== 200 || body?.scope?.tenantId !== tenant || body.projectId !== project || body.ownerId !== viewer ||
+        body.id !== row.id || body.bindingId !== row.bindingId || body.bindingDigest !== row.bindingDigest ||
+        body.sourceDigest !== row.sourceDigest || body.workflowDigest !== row.workflowDigest ||
+        body.mergeRequest !== row.mergeRequest || body.headCommit !== row.headCommit ||
+        !mrStates.includes(body.state) || !isUTCInstant(body.checkedAt)) invalid();
+      return { state: body.state, checkedAt: body.checkedAt };
     },
     async read(signal: AbortSignal, id?: string, testing = false) {
       if (id !== undefined && !idPattern.test(id)) invalid();

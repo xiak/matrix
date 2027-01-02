@@ -135,3 +135,46 @@ type TaskMerge struct {
 func (d DevelopmentTask) ConfirmedBy(m TaskMerge) bool {
 	return d.Valid() && m.Commit != d.Repair.FailedCommit && m.Commit != d.Repair.FailedHead && d.State == TaskInReview && m.MR == d.MR && m.Head == d.Head && validTip(m.Commit) && m.Commit != d.Base && !m.MergedAt.IsZero() && m.MergedAt.Location() == time.UTC
 }
+
+// TaskReview is a point-in-time observation, never an event in the task history.
+// The checked head remains immutable even when someone pushes to the same MR.
+type TaskReview struct {
+	MR          uint64
+	Head, State string
+	CheckedAt   time.Time
+	Merge       *TaskMerge
+}
+
+func (r TaskReview) StatusFor(d DevelopmentTask) (string, error) {
+	if d.State != TaskInReview || !d.Valid() || r.MR != d.MR || !validTip(r.Head) || r.CheckedAt.IsZero() || r.CheckedAt.Location() != time.UTC {
+		return "", ErrFlowConflict
+	}
+	switch r.State {
+	case "OPEN", "DRAFT", "DRAFT_UNKNOWN", "CLOSED":
+		if r.Merge != nil {
+			return "", ErrFlowConflict
+		}
+	case "MERGED":
+		if r.Merge == nil || r.Merge.MR != r.MR || r.Merge.Head != r.Head {
+			return "", ErrFlowConflict
+		}
+	default:
+		return "", ErrFlowConflict
+	}
+	if r.Head != d.Head {
+		return "HEAD_CHANGED", nil
+	}
+	if r.Merge != nil && !d.ConfirmedBy(*r.Merge) {
+		return "", ErrFlowConflict
+	}
+	return r.State, nil
+}
+
+// A new head is useful to the viewer but cannot advance the frozen task.
+func (r TaskReview) ConfirmedMerge(d DevelopmentTask) (*TaskMerge, error) {
+	state, err := r.StatusFor(d)
+	if err != nil || state == "HEAD_CHANGED" {
+		return nil, ErrFlowConflict
+	}
+	return r.Merge, nil
+}

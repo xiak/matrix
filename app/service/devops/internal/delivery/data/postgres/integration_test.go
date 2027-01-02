@@ -5048,6 +5048,7 @@ func (f developmentNames) ResolveProjectActors(_ context.Context, _ string, q ia
 }
 
 type developmentProvider struct {
+	reviews  int
 	head     string
 	merged   *domain.TaskMerge
 	fail     bool
@@ -5055,8 +5056,13 @@ type developmentProvider struct {
 	observed domain.DevelopmentTask
 }
 
-func (p *developmentProvider) Merged(context.Context, devopsv1.SourceConnection, domain.DevelopmentTask) (*domain.TaskMerge, error) {
-	return p.merged, nil
+func (p *developmentProvider) Review(_ context.Context, _ devopsv1.SourceConnection, d domain.DevelopmentTask) (domain.TaskReview, error) {
+	p.reviews++
+	r := domain.TaskReview{MR: d.MR, Head: d.Head, State: "DRAFT", CheckedAt: time.Now().UTC()}
+	if p.merged != nil {
+		r.State, r.Head, r.Merge = "MERGED", p.merged.Head, p.merged
+	}
+	return r, nil
 }
 func (p *developmentProvider) Prepare(_ context.Context, _ devopsv1.SourceConnection, d domain.DevelopmentTask) (string, string, error) {
 	if d.State == domain.TaskTodo {
@@ -5510,6 +5516,37 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}) != nil {
 			t.Fatal("disclosed task without sibling grant")
 		}
+		before := provider.reviews
+		withoutSource := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if a == iamv1.ActionDevOpsSourceConnectionRead {
+				return port.Authorization{}, port.ErrActionDenied
+			}
+			return permit(a, k, id)
+		}
+		if res, err := tasks.Review(ctx, project, actor, review.ID, withoutSource); !errors.Is(err, port.ErrPermissionDenied) || res.ID != "" || provider.reviews != before {
+			t.Fatal("queried GitLab without source grant", err)
+		}
+		withoutSibling := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if id == next.Run {
+				return port.Authorization{}, port.ErrPermissionDenied
+			}
+			return permit(a, k, id)
+		}
+		if res, err := tasks.Review(ctx, project, actor, review.ID, withoutSibling); !errors.Is(err, port.ErrPermissionDenied) || res.ID != "" || provider.reviews != before {
+			t.Fatal("queried GitLab without every run grant", err)
+		}
+		withdrawn := func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if provider.reviews > before {
+				return withoutSibling(a, k, id)
+			}
+			return permit(a, k, id)
+		}
+		if res, err := tasks.Review(ctx, project, actor, review.ID, withdrawn); !errors.Is(err, port.ErrPermissionDenied) || res.ID != "" || provider.reviews != before+1 {
+			t.Fatal("observation survived revocation during GitLab read", err)
+		}
+		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.Viewer != actor.Subject.ID || res.ID != review.ID || res.State != "DRAFT" || res.MR != review.MR || res.Head != review.Head || res.SourceDigest != review.SourceDigest || res.BindingDigest != review.BindingDigest || res.WorkflowDigest != review.Digest || res.CheckedAt.IsZero() {
+			t.Fatal("draft evidence", res, err)
+		}
 		succeed(next.Run)
 		for range 2 {
 			if err := tasks.Poll(ctx); err != nil {
@@ -5530,7 +5567,13 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if e := tasks.Poll(ctx); !errors.Is(e, domain.ErrFlowConflict) || get().Merge != nil {
 			t.Fatal("accepted other head", e)
 		}
+		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.State != "HEAD_CHANGED" || res.Head != review.Head || get().Merge != nil {
+			t.Fatal("changed head", res, err)
+		}
 		provider.merged.Head = review.Head
+		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.State != "MERGED" || get().Merge != nil {
+			t.Fatal("observation must not record a merge", res, err)
+		}
 		if e := tasks.Poll(ctx); e != nil {
 			t.Fatal("merge", e)
 		}
@@ -5540,6 +5583,10 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		if done := get(); done.Merge == nil || *done.Merge != *provider.merged || done.Instance != running.Instance || done.Runs[1].Run != next.Run {
 			t.Fatal("missing merge evidence", done)
+		}
+		before = provider.reviews
+		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); !errors.Is(err, domain.ErrFlowConflict) || res.ID != "" || provider.reviews != before {
+			t.Fatal("requeried confirmed merge", err)
 		}
 		provider.merged = nil
 		lead := route

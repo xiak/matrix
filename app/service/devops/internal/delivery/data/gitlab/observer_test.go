@@ -229,36 +229,74 @@ func TestTaskMergeRequiresExactMRAndCheckedHeadAfterSourceDeletion(t *testing.T)
 		}
 	}
 	merged := fmt.Sprintf(`{"iid":17,"project_id":9007199254740993,"source_project_id":9007199254740993,"target_project_id":9007199254740993,"state":"merged","source_branch":%q,"target_branch":"release/stable","sha":%q,"merge_commit_sha":%q,"merged_at":"2027-03-06T08:00:00+08:00"}`, d.Branch, tip, strings.Repeat("c", 40))
+	merge := func() (*domain.TaskMerge, error) {
+		r, err := w.Review(t.Context(), c, d)
+		if err != nil {
+			return nil, err
+		}
+		return r.ConfirmedMerge(d)
+	}
+	opened := strings.Replace(merged, `"state":"merged"`, `"state":"opened"`, 1)
+	for flags, want := range map[string]string{
+		`"draft":true`:                          "DRAFT",
+		`"draft":false`:                         "OPEN",
+		`"work_in_progress":true`:               "DRAFT",
+		`"draft":null,"work_in_progress":false`: "OPEN",
+		`"draft":true,"work_in_progress":false`: "DRAFT_UNKNOWN",
+		`"title":"Draft: name"`:                 "DRAFT_UNKNOWN",
+	} {
+		response = strings.Replace(opened, "{", "{"+flags+",", 1)
+		r, err := w.Review(t.Context(), c, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state, err := r.StatusFor(d); err != nil || state != want || r.Merge != nil {
+			t.Fatal(flags, state, err)
+		}
+	}
+	for _, source := range []string{opened, merged, strings.Replace(opened, "opened", "closed", 1)} {
+		response = strings.Replace(source, tip, strings.Repeat("d", 40), 1)
+		r, err := w.Review(t.Context(), c, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state, err := r.StatusFor(d); err != nil || state != "HEAD_CHANGED" {
+			t.Fatal(state, err)
+		}
+		if m, err := r.ConfirmedMerge(d); err == nil || m != nil {
+			t.Fatal("new tip advanced checked task")
+		}
+	}
 	response = merged
-	m, err := w.Merged(t.Context(), c, d)
+	m, err := merge()
 	if err != nil || m == nil || !d.ConfirmedBy(*m) || m.MergedAt.Hour() != 0 {
 		t.Fatal("valid merge", err)
 	}
 	ff := strings.Replace(merged, `"merge_commit_sha":"`+strings.Repeat("c", 40)+`"`, `"merge_commit_sha":null,"squash":false,"squash_commit_sha":null`, 1)
 	response = ff
-	if m, err := w.Merged(t.Context(), c, d); m != nil || err == nil {
+	if m, err := merge(); m != nil || err == nil {
 		t.Fatal("accepted fast-forward without target proof")
 	}
 	target = strings.Replace(proof, strings.Repeat("1", 40), tip, 1)
-	if m, err := w.Merged(t.Context(), c, d); err != nil || m == nil || m.Commit != tip {
+	if m, err := merge(); err != nil || m == nil || m.Commit != tip {
 		t.Fatal("fast-forward", m, err)
 	}
 	for _, invalid := range []string{strings.Replace(ff, "false", "true", 1), strings.Replace(ff, "false", "null", 1), strings.Replace(ff, `"squash_commit_sha":null`, `"squash_commit_sha":"`+tip+`"`, 1)} {
 		response = invalid
-		if m, err := w.Merged(t.Context(), c, d); m != nil || err == nil {
+		if m, err := merge(); m != nil || err == nil {
 			t.Fatal("unproven fast-forward")
 		}
 	}
 	target = proof
 	for _, v := range []string{"closed", "opened"} {
 		response = strings.Replace(merged, `"merged"`, `"`+v+`"`, 1)
-		if m, err := w.Merged(t.Context(), c, d); m != nil || err != nil {
+		if m, err := merge(); m != nil || err != nil {
 			t.Fatal(v, m, err)
 		}
 	}
 	for before, after := range map[string]string{`"iid":17`: `"iid":18`, `"source_project_id":9007199254740993`: `"source_project_id":3`, `"target_project_id":9007199254740993`: `"target_project_id":3`, tip: base, d.Branch: "other", "release/stable": "main", strings.Repeat("c", 40): base, "merged_at": "missing"} {
 		response = strings.Replace(merged, before, after, 1)
-		if m, err := w.Merged(t.Context(), c, d); m != nil || err == nil {
+		if m, err := merge(); m != nil || err == nil {
 			t.Fatal("accepted mismatch", before, m)
 		}
 	}

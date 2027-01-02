@@ -87,6 +87,22 @@
   min-width: 0;
   gap: var(--xiak-spacing-tight);
 }
+.review {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.review small { color: var(--xiak-color-text-muted); font-size: var(--xiak-font-size-caption); }
+.review [data-action="refresh-mr"] { min-width: 28px; padding: 4px; }
+@container (width < 30rem) {
+  .review { width: 100%; }
+  .review .inline { flex: 1; row-gap: 2px; }
+  .review:is([data-task-review="DRAFT"], [data-task-review="OPEN"], [data-task-review="CLOSED"]) .inline { flex-wrap: nowrap; }
+  .review [data-status] { flex-shrink: 0; }
+  .review small { display: flex; flex-wrap: wrap; column-gap: 4px; font-size: 12px; }
+  .review [data-action="refresh-mr"] { min-width: 44px; }
+}
 .person { display: inline-flex; align-items: center; gap: var(--xiak-space-8); max-width: 100%; white-space: nowrap; }
 .choice { align-items: end; }
 .choice > :first-child { flex: 1 1 260px; min-width: 0; }
