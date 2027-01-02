@@ -253,7 +253,10 @@ func buildPaths() object {
 		"/v1/projects/{projectId}/release-permissions": object{"get": deliveryOperation("previewReleasePermissions", "Compare the current viewer's IAM grants on a saved flow. A preview cannot authorize any command.", "", "ReleasePermissionPreview"),
 			"post": deliveryOperation("enforceReleasePermissions", "Adopt project permissions once on an empty flow or saved draft. Requires both current control and project release activation.", "EnforceReleasePermissions", "ReleaseEnforcement")},
 		"/v1/projects/{projectId}/workflow-node-types": object{
-			"get": deliveryOperation("getWorkflowNodeTypes", "List built-in workflow node types and configuration limits", "", "WorkflowNodeCatalog"),
+			"get": deliveryOperation("getWorkflowNodeTypes", "List workflow node types and readable active project pipelines", "", "WorkflowNodeCatalog"),
+		},
+		"/v1/projects/{projectId}/workflow-node-types/pipelines/{pipelineId}": object{
+			"get": deliveryOperation("getPipelineInvocations", "List up to six authorized calls of a pinned pipeline in the latest 64 project runs", "", "InvocationHistory"),
 		},
 		"/v1/projects/{projectId}/workflow-models": object{
 			"get":  deliveryOperation("getWorkflowDefinitions", "List visible workflow models or read one revision", "", "WorkflowRead"),
@@ -1082,6 +1085,10 @@ func deliveryOperation(name, summary, input, output string) object {
 	if output == "PoolDelegationPlan" || output == "PoolDelegationReceipt" || output == "PoolHeartbeatPlan" || output == "PoolHeartbeatReceipt" || output == "PoolClaimPlan" || output == "PoolReceiptPlan" || output == "PoolVerificationReceipt" {
 		params = []any{openapi31.PathIDParameter("sourceConnectionId")}
 	}
+	if output == "InvocationHistory" {
+		params = []any{openapi31.PathIDParameter("projectId"), openapi31.PathIDParameter("pipelineId")}
+		responses["404"] = openapi31.ProblemResponses("404")["404"]
+	}
 	if output == "WorkflowNodeCatalog" || output == "TaskCatalog" || output == "ProjectVerificationPlan" {
 		responses["404"] = openapi31.ProblemResponses("404")["404"]
 	}
@@ -1181,7 +1188,7 @@ func deliveryOperation(name, summary, input, output string) object {
 		op["description"] = "Requires project read and explicit release activation on the same project. Use one Idempotency-Key per intent. A repeated command returns the original revision. Restoring older limits adds a new revision. Limits apply to new planned batches only."
 	}
 	if output == "WorkflowNodeCatalog" {
-		op["description"] = "Requires project read. Codes identify built-in modules in the store. Graphs bind kind and kindVersion. MODELING only describes definitions and confers no execution authority."
+		op["description"] = "Requires project read. Project pipelines require individual pipeline read and an active version with a ready GitLab binding. CONDITIONAL nodes require a supported event and configuration. MODELING nodes carry no execution authority."
 	}
 	if output == "WorkflowRead" {
 		op["description"] = "Omit both parameters for visible project summaries. Supply both id and revision for one immutable graph. Project read and read on all named pipelines are required for the selected revision."
@@ -1480,8 +1487,11 @@ func deliverySchemas(s object) {
 	closed("WorkflowText", object{"name": enum("targetStatus"), "type": enum("TEXT"), "required": object{"const": true}, "maxLength": object{"const": 64}})
 	closed("WorkflowBinding", object{"name": enum("pipelineId"), "type": enum("PIPELINE"), "required": object{"const": false}})
 	s["WorkflowParameter"] = object{"oneOf": []any{ref("WorkflowChoice"), ref("WorkflowInteger"), ref("WorkflowText"), ref("WorkflowBinding")}}
-	closed("WorkflowNodeType", object{"code": pattern("^WF-0(0[1-9]|1[01])$"), "kind": enum("JIRA_SYNC", "JIRA_TRANSITION", "SHADOW_BRANCH", "SOURCE_CHECK", "PIPELINE", "JOINT_TEST", "CODE_REVIEW", "SECURITY_CHECK", "EXECUTION_ORIGIN", "APPROVAL", "JOIN"), "kindVersion": object{"type": "integer", "const": 1}, "category": enum("INTEGRATION", "SOURCE", "EXECUTION", "GATE", "CONTROL"), "availability": enum("MODELING"), "parameters": list("WorkflowParameter", 0, 2)})
-	closed("WorkflowNodeCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowNodeType", 11, 11)})
+	closed("WorkflowNodeType", object{"code": pattern("^WF-0(0[1-9]|1[01])$"), "kind": enum("JIRA_SYNC", "JIRA_TRANSITION", "SHADOW_BRANCH", "SOURCE_CHECK", "PIPELINE", "JOINT_TEST", "CODE_REVIEW", "SECURITY_CHECK", "EXECUTION_ORIGIN", "APPROVAL", "JOIN"), "kindVersion": object{"type": "integer", "const": 1}, "category": enum("INTEGRATION", "SOURCE", "EXECUTION", "GATE", "CONTROL"), "availability": enum("MODELING", "CONDITIONAL"), "parameters": list("WorkflowParameter", 0, 2)})
+	closed("WorkflowInvocationTarget", object{"pipelineId": id, "name": pattern("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"), "pipelineRevision": ref("PipelineRevisionReference")})
+	closed("NodeInvocation", object{"instanceId": pattern("^instance-[0-9a-f]{64}$"), "workflowId": workflowID, "workflowVersion": templateVersion, "runId": run, "nodeId": localID, "state": enum("SUCCEEDED", "FAILED", "CANCELLED", "RUNNING"), "headCommit": commit, "mergeRequest": object{"type": "integer", "minimum": 1, "maximum": devopsv1.MaximumContractInteger}, "startedAt": stamp})
+	closed("InvocationHistory", object{"scope": ref("ResourceScope"), "projectId": id, "target": ref("WorkflowInvocationTarget"), "items": list("NodeInvocation", 0, 6)})
+	closed("WorkflowNodeCatalog", object{"scope": ref("ResourceScope"), "projectId": id, "items": list("WorkflowNodeType", 11, 11), "pipelines": list("WorkflowInvocationTarget", 0, 128)})
 	var kinds []any
 	workflowNode := func(name string, kind object, parameters object, optional ...string) {
 		props := object{"id": localID, "stageId": localID, "name": templateName, "kind": kind, "kindVersion": object{"type": "integer", "const": 1}, "needs": object{"type": "array", "items": localID, "uniqueItems": true, "maxItems": 8}}
@@ -1492,7 +1502,9 @@ func deliverySchemas(s object) {
 		closed(name, props, append(optional, "layout")...)
 		kinds = append(kinds, ref(name))
 	}
-	workflowNode("WorkflowPipeline", enum("PIPELINE"), object{"mode": enum("OBSERVE", "INVOKE"), "pipelineId": id}, "pipelineId")
+	workflowNode("WorkflowPipeline", enum("PIPELINE"), object{"mode": enum("OBSERVE", "INVOKE"), "pipelineId": id, "pipelineRevision": ref("PipelineRevisionReference")}, "pipelineId", "pipelineRevision")
+	s["WorkflowPipeline"].(object)["if"] = object{"required": []string{"pipelineRevision"}}
+	s["WorkflowPipeline"].(object)["then"] = object{"required": []string{"pipelineId"}, "properties": object{"mode": enum("INVOKE")}}
 	workflowNode("WorkflowApproval", enum("APPROVAL"), object{"timeoutHours": object{"type": "integer", "minimum": 1, "maximum": 168}})
 	workflowNode("WorkflowReview", enum("CODE_REVIEW"), object{"minimumReviews": object{"type": "integer", "minimum": 1, "maximum": 8}})
 	workflowNode("WorkflowSecurity", enum("SECURITY_CHECK"), object{"reportType": enum("STATIC_ANALYSIS", "DEPENDENCY_RISK")})

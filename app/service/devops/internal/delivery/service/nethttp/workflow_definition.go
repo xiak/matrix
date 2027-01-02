@@ -11,7 +11,6 @@ import (
 	iam "github.com/xiak/matrix/api/iam/v1"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/domain"
 	"github.com/xiak/matrix/app/service/devops/internal/delivery/port"
-	"github.com/xiak/matrix/app/service/devops/internal/delivery/usecase/mainline"
 )
 
 func (v *handler) developmentTasks(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +169,27 @@ func (v *handler) workflowNodeTypes(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	catalog, err := mainline.WorkflowNodeTypes(resource, a)
+	if v.config.Mainline == nil {
+		writeDelivery(w, r, nil, port.ErrAuthorizationUnavailable)
+		return
+	}
+	authorize := func(action iam.Action, kind iam.ResourceKind, target devops.ResourceID) (port.Authorization, error) {
+		return v.authorizeRelated(r, a, action, kind, target)
+	}
+	var catalog any
+	var err error
+	if r.PathValue("pipelineId") != "" {
+		id, ok := pathID(w, r, "pipelineId")
+		if !ok {
+			return
+		}
+		catalog, err = v.config.Mainline.RecentInvocations(r.Context(), resource, a, id, authorize)
+	} else {
+		catalog, err = v.config.Mainline.WorkflowNodeTypes(r.Context(), resource, a, authorize)
+	}
+	if errors.Is(err, port.ErrUnauthenticated) || errors.Is(err, port.ErrPermissionDenied) {
+		writeAuthorizationError(w, requestID(r), err)
+		return
+	}
 	writeDelivery(w, r, catalog, err)
 }

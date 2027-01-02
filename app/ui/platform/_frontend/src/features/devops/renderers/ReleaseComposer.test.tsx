@@ -309,7 +309,8 @@ it.each([installedRoutes, { devops: "/api/devops/v1/", hosting: "/api/paas/v1/" 
     expect(f).toHaveBeenCalledTimes(3);
     choose("project", "shop");
     fireEvent.click(action("compose"));
-    await waitFor(() => expect(action("new-model")).toBeTruthy());
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(4));
+    expect(document.querySelector("[data-action=new-model]")).toBeNull();
     expect(f.mock.calls[3]?.[0]).toBe(routes.devops + "projects/shop/workflow-models");
     fireEvent.click(action("joint-release"));
     await stage("WAITING_APPROVAL");

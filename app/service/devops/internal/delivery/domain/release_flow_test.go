@@ -1130,7 +1130,12 @@ func TestWorkflowLibraryBindsOnlyRegisteredParameters(t *testing.T) {
 	types := WorkflowNodeTypes()
 	codes, kinds := map[string]bool{}, map[string]bool{}
 	for _, def := range types {
-		if codes[def.Code] || kinds[def.Kind] || def.Code == "" || def.KindVersion != 1 || def.Availability != "MODELING" || def.Parameters == nil {
+		want := "MODELING"
+		switch def.Kind {
+		case "JIRA_SYNC", "JIRA_TRANSITION", "PIPELINE", "JOIN":
+			want = "CONDITIONAL"
+		}
+		if codes[def.Code] || kinds[def.Kind] || def.Code == "" || def.KindVersion != 1 || def.Availability != want || def.Parameters == nil {
 			t.Fatal(def)
 		}
 		codes[def.Code], kinds[def.Kind] = true, true
@@ -1254,6 +1259,46 @@ func TestWorkflowEventReplayFencesSiblingsAndKeepsDirectDependencies(t *testing.
 		return d, WorkflowStart{ID: fact.InstanceID(d.ID), Trigger: fact, Workflow: d.ID, Revision: d.Revision, Digest: d.Digest, At: now.Add(2 * time.Second), Targets: map[devops.ResourceID]devops.PipelineRevisionReference{"build": {ID: "pipeline-revision-" + devops.ResourceID(strings.Repeat("e", 48)), ContentDigest: ContentDigest([]byte("build")), Revision: 3}}}
 	}
 	d, start := setup(graph)
+	t.Run("shared nodes preserve a single immutable revision until a new explicit selection", func(t *testing.T) {
+		pinned := graph.clone()
+		ref := start.Targets["build"]
+		pinned.Nodes[1].Revision = &ref
+		selected, attempt := setup(pinned)
+		if selected.Digest == d.Digest {
+			t.Fatal("selection missing from definition digest")
+		}
+		ref.Revision++
+		if !selected.ValidFor("org", "shop") {
+			t.Fatal("draft and saved snapshot alias each other")
+		}
+		if i, err := RestoreWorkflow(selected, attempt, nil); err != nil || len(i.Ready()) != 2 {
+			t.Fatal("exact revision unavailable", err)
+		}
+		original := attempt.Targets["build"]
+		for _, changed := range []devops.PipelineRevisionReference{
+			ref, {ID: original.ID, Revision: original.Revision, ContentDigest: ContentDigest([]byte("other"))},
+			{ID: "pipeline-revision-" + devops.ResourceID(strings.Repeat("f", 48)), Revision: original.Revision, ContentDigest: original.ContentDigest},
+		} {
+			attempt.Targets["build"] = changed
+			if _, err := RestoreWorkflow(selected, attempt, nil); err == nil {
+				t.Fatal("silently followed a different activation")
+			}
+		}
+		pinned.Nodes[2].Revision = &original
+		if pinned.Valid(false) {
+			t.Fatal("inconsistent references to one pipeline")
+		}
+		pinned.Nodes[2].Revision = nil
+		pinned.Nodes[1].Mode = "OBSERVE"
+		if pinned.Valid(false) {
+			t.Fatal("pin on observation")
+		}
+		pinned.Nodes[1].Revision = nil
+		pinned.Nodes[0].Revision = &original
+		if pinned.Valid(false) {
+			t.Fatal("pin on join")
+		}
+	})
 	for _, outcome := range []devops.PipelineRunState{devops.PipelineRunFailed, devops.PipelineRunCancelled, devops.PipelineRunSucceeded} {
 		i, err := RestoreWorkflow(d, start, nil)
 		if err != nil || len(i.Ready()) != 2 {

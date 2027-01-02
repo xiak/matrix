@@ -1,8 +1,12 @@
 import { HttpProblem, requestJSONResponse } from "@/infrastructure/http/jsonRequest";
-import { activationIssue, draftIssue, groups, nodeCodes, nodeKinds, sameDefinition, subjects, validName, type Definition, type Subject, type NodeKind } from "../domain/workflowModel";
+import { activationIssue, draftIssue, samePipelinePin, eventNode, validPipelinePin, type InvocationTarget, groups, nodeCodes, nodeKinds, sameDefinition, subjects, validName, type Definition, type Subject, type NodeKind } from "../domain/workflowModel";
 import { pipelineID, type DeliveryRoutes } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
 
+type Invocation = {
+  instanceId: string; workflowId: string; workflowVersion: number; nodeId: string; runId: string;
+  state: "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED"; mergeRequest: number; headCommit: string; startedAt: string;
+};
 type Scope = { scope: { tenantId: string }; projectId: string };
 type Pin = { version: number; digest: string };
 export type ModelSummary = Pin & {
@@ -42,7 +46,7 @@ function checkCatalog(items: Descriptor[]) {
   for (const group of groups) {
     for (const kind of group.kinds) {
       const item = items.find(it => it?.kind === kind);
-      if (!item || item.code !== nodeCodes[kind] || item.kindVersion !== 1 || item.category !== group.name || item.availability !== "MODELING" ||
+      if (!item || item.code !== nodeCodes[kind] || item.kindVersion !== 1 || item.category !== group.name || item.availability !== (eventNode(kind) ? "CONDITIONAL" : "MODELING") ||
           !Array.isArray(item.parameters) || item.parameters.length !== parameters[kind].length) invalid();
       for (const expected of parameters[kind]) {
         const p = item.parameters.find(it => it?.name === expected.name);
@@ -88,7 +92,32 @@ export function workflowModels(tenant: string, project: string, credential: stri
   }
   return {
     async catalog(signal: AbortSignal) {
-      return checkCatalog((await request<Scope & { items: Descriptor[] }>(signal, "/workflow-node-types")).items);
+      const { items, pipelines } = await request<Scope & { items: Descriptor[]; pipelines: InvocationTarget[] }>(signal, "/workflow-node-types");
+      if (!Array.isArray(pipelines) || pipelines.length > 128) invalid();
+      pipelines.forEach((row, index) => {
+        if (!row || Object.keys(row).length !== 3 || typeof row.pipelineId !== "string" || !pipelineID.test(row.pipelineId) ||
+            typeof row.name !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(row.name) ||
+            !validPipelinePin(row.pipelineRevision) || index && pipelines[index - 1]!.pipelineId >= row.pipelineId) invalid();
+      });
+      return { items: checkCatalog(items), pipelines };
+    },
+    async invocations(expected: InvocationTarget, signal: AbortSignal) {
+      if (!pipelineID.test(expected.pipelineId)) invalid();
+      const { target, items } = await request<Scope & { target: InvocationTarget; items: Invocation[] }>(
+        signal, "/workflow-node-types/pipelines/" + expected.pipelineId);
+      if (target?.pipelineId !== expected.pipelineId || target.name !== expected.name || !validPipelinePin(target.pipelineRevision) ||
+          !samePipelinePin(expected.pipelineRevision, target.pipelineRevision) || !Array.isArray(items) || items.length > 6) invalid();
+      const runIds = new Set<string>();
+      for (const row of items) {
+        if (!row || Object.keys(row).length !== 9 || !positive(row.workflowVersion) || !positive(row.mergeRequest) ||
+            ![row.instanceId, row.workflowId, row.nodeId, row.runId, row.state, row.headCommit, row.startedAt].every(v => typeof v === "string") ||
+            !/^instance-[0-9a-f]{64}$/.test(row.instanceId) || !/^flow-[0-9a-f]{32}$/.test(row.workflowId) ||
+            !/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(row.nodeId) || !/^pipeline-run-[0-9a-f]{48}$/.test(row.runId) ||
+            !["RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"].includes(row.state) || !isUTCInstant(row.startedAt) ||
+            !/^[0-9a-f]{40}$/.test(row.headCommit) || runIds.has(row.runId)) invalid();
+        runIds.add(row.runId);
+      }
+      return items;
     },
     async list(signal: AbortSignal) {
       const { items } = await request<Scope & { items: ModelSummary[] }>(signal);

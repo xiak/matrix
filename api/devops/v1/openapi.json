@@ -5813,6 +5813,35 @@
         ],
         "type": "object"
       },
+      "InvocationHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NodeInvocation"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ResourceScope"
+          },
+          "target": {
+            "$ref": "#/components/schemas/WorkflowInvocationTarget"
+          }
+        },
+        "required": [
+          "items",
+          "projectId",
+          "scope",
+          "target"
+        ],
+        "type": "object"
+      },
       "JiraAccount": {
         "additionalProperties": false,
         "properties": {
@@ -6468,6 +6497,65 @@
             "archiveDigest"
           ]
         },
+        "type": "object"
+      },
+      "NodeInvocation": {
+        "additionalProperties": false,
+        "properties": {
+          "headCommit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "type": "string"
+          },
+          "instanceId": {
+            "pattern": "^instance-[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "mergeRequest": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "nodeId": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "runId": {
+            "pattern": "^pipeline-run-[a-f0-9]{48}$",
+            "type": "string"
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "state": {
+            "enum": [
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED",
+              "RUNNING"
+            ],
+            "type": "string"
+          },
+          "workflowId": {
+            "pattern": "^flow-[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "workflowVersion": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "headCommit",
+          "instanceId",
+          "mergeRequest",
+          "nodeId",
+          "runId",
+          "startedAt",
+          "state",
+          "workflowId",
+          "workflowVersion"
+        ],
         "type": "object"
       },
       "NodeObservation": {
@@ -17698,6 +17786,27 @@
         ],
         "type": "object"
       },
+      "WorkflowInvocationTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+            "type": "string"
+          },
+          "pipelineId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "pipelineRevision": {
+            "$ref": "#/components/schemas/PipelineRevisionReference"
+          }
+        },
+        "required": [
+          "name",
+          "pipelineId",
+          "pipelineRevision"
+        ],
+        "type": "object"
+      },
       "WorkflowJiraSync": {
         "additionalProperties": false,
         "properties": {
@@ -17871,6 +17980,14 @@
             "minItems": 11,
             "type": "array"
           },
+          "pipelines": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowInvocationTarget"
+            },
+            "maxItems": 128,
+            "minItems": 0,
+            "type": "array"
+          },
           "projectId": {
             "$ref": "#/components/schemas/ResourceID"
           },
@@ -17880,6 +17997,7 @@
         },
         "required": [
           "items",
+          "pipelines",
           "projectId",
           "scope"
         ],
@@ -17890,7 +18008,8 @@
         "properties": {
           "availability": {
             "enum": [
-              "MODELING"
+              "MODELING",
+              "CONDITIONAL"
             ],
             "type": "string"
           },
@@ -17965,6 +18084,11 @@
       },
       "WorkflowPipeline": {
         "additionalProperties": false,
+        "if": {
+          "required": [
+            "pipelineRevision"
+          ]
+        },
         "properties": {
           "id": {
             "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
@@ -18007,6 +18131,9 @@
           "pipelineId": {
             "$ref": "#/components/schemas/ResourceID"
           },
+          "pipelineRevision": {
+            "$ref": "#/components/schemas/PipelineRevisionReference"
+          },
           "stageId": {
             "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
             "type": "string"
@@ -18021,6 +18148,19 @@
           "needs",
           "stageId"
         ],
+        "then": {
+          "properties": {
+            "mode": {
+              "enum": [
+                "INVOKE"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "pipelineId"
+          ]
+        },
         "type": "object"
       },
       "WorkflowPoint": {
@@ -24738,7 +24878,7 @@
     },
     "/v1/projects/{projectId}/workflow-node-types": {
       "get": {
-        "description": "Requires project read. Codes identify built-in modules in the store. Graphs bind kind and kindVersion. MODELING only describes definitions and confers no execution authority.",
+        "description": "Requires project read. Project pipelines require individual pipeline read and an active version with a ready GitLab binding. CONDITIONAL nodes require a supported event and configuration. MODELING nodes carry no execution authority.",
         "operationId": "getWorkflowNodeTypes",
         "parameters": [
           {
@@ -24795,7 +24935,79 @@
             "$ref": "#/components/responses/ProblemResponse"
           }
         },
-        "summary": "List built-in workflow node types and configuration limits"
+        "summary": "List workflow node types and readable active project pipelines"
+      }
+    },
+    "/v1/projects/{projectId}/workflow-node-types/pipelines/{pipelineId}": {
+      "get": {
+        "operationId": "getPipelineInvocations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pipelineId",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvocationHistory"
+                }
+              }
+            },
+            "description": "Authorized delivery state."
+          },
+          "400": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "405": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "413": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "415": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "500": {
+            "$ref": "#/components/responses/ProblemResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProblemResponse"
+          }
+        },
+        "summary": "List up to six authorized calls of a pinned pipeline in the latest 64 project runs"
       }
     },
     "/v1/projects/{projectId}/workspace": {

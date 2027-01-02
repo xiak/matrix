@@ -116,10 +116,21 @@ func (c WorkflowTrigger) executable(d WorkflowDefinition, targets map[devops.Res
 func (d WorkflowDefinition) SupportsChange(targets map[devops.ResourceID]devops.PipelineRevisionReference) bool {
 	return d.Subject == "CHANGE" && d.Action == "ACTIVATE" && d.executableNodes(false, targets)
 }
+
+// Conditional means the event runtime has an implementation. It does not
+// confer a grant or make a particular graph or subscription executable.
+func eventNode(kind string) bool {
+	switch kind {
+	case "JIRA_SYNC", "JIRA_TRANSITION", "PIPELINE", "JOIN":
+		return true
+	}
+	return false
+}
+
 func (d WorkflowDefinition) executableNodes(jira bool, targets map[devops.ResourceID]devops.PipelineRevisionReference) bool {
 	pulls, invocations := 0, 0
 	for _, n := range d.Graph.Nodes {
-		if n.KindVersion != 1 || jira && len(n.Needs) == 0 && n.Kind != "JIRA_SYNC" {
+		if n.KindVersion != 1 || !eventNode(n.Kind) || jira && len(n.Needs) == 0 && n.Kind != "JIRA_SYNC" {
 			return false
 		}
 		switch n.Kind {
@@ -133,7 +144,7 @@ func (d WorkflowDefinition) executableNodes(jira bool, targets map[devops.Resour
 				return false
 			}
 		case "PIPELINE":
-			if n.Mode != "INVOKE" || n.Pipeline == "" || devops.ValidatePipelineRevisionReference(targets[n.Pipeline]) != nil {
+			if n.Mode != "INVOKE" || n.Pipeline == "" || devops.ValidatePipelineRevisionReference(targets[n.Pipeline]) != nil || n.Revision != nil && *n.Revision != targets[n.Pipeline] {
 				return false
 			}
 			invocations++
@@ -210,6 +221,17 @@ func (i *WorkflowInstance) advance() {
 	} else if failed {
 		i.State = "FAILED"
 	}
+}
+
+// PinnedInvocation binds a run to the node from the immutable definition,
+// even if today's project catalog exposes another version.
+func (i WorkflowInstance) PinnedInvocation(node string, pipeline devops.ResourceID) bool {
+	for _, n := range i.graph.Nodes {
+		if n.ID == node {
+			return n.Kind == "PIPELINE" && n.Mode == "INVOKE" && n.Pipeline == pipeline && n.Revision != nil && *n.Revision == i.Start.Targets[pipeline] && i.Steps[node].Run != ""
+		}
+	}
+	return false
 }
 
 func (i WorkflowInstance) Ready() []WorkflowNode {

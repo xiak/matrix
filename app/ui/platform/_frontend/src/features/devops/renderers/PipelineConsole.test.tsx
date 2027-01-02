@@ -7253,7 +7253,10 @@ it("keeps six independent previews and archive batches separate by instance and 
     node: fileNode(id, attempt), content: "[stdout] preview-" + id + "/" + attempt + "\n" });
   const batch = (after: number, blocks: ReturnType<typeof fileBlock>[], previews?: unknown[]) => {
     const seq = blocks.at(-1)?.sequence ?? after;
-    const frame = { type: "PAGE", page: { ...chunks(after, seq).page, readAt: at, chunks: blocks }, previews };
+    // These frames use the live clock. Archive expiry must use that same clock.
+    const expiresAt = new Date(Date.parse(at) + 60_000).toISOString();
+    const frame = { type: "PAGE", page: { ...chunks(after, seq).page, readAt: at,
+      chunks: blocks.map(block => ({ ...block, expiresAt })) }, previews };
     return [frame, { ...insight(seq), observedAt: at }];
   };
   await act(async () => push(...batch(0, [], [sample("GO_TEST", at), sample("GO_VET", at),

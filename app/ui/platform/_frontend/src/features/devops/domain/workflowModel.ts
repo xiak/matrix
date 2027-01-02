@@ -17,8 +17,20 @@ export const groups = [
   { name: "GATE", kinds: ["CODE_REVIEW", "SECURITY_CHECK", "EXECUTION_ORIGIN", "APPROVAL"] },
   { name: "CONTROL", kinds: ["JOIN"] }
 ] as const;
+export type PipelinePin = { id: string; revision: number; contentDigest: string };
+export type InvocationTarget = { pipelineId: string; name: string; pipelineRevision: PipelinePin };
+
+export function validPipelinePin(p: PipelinePin) {
+  return !!p && Object.keys(p).length === 3 && typeof p.id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(p.id) &&
+    Number.isSafeInteger(p.revision) && p.revision > 0 && typeof p.contentDigest === "string" && /^sha256:[0-9a-f]{64}$/.test(p.contentDigest);
+}
+export function samePipelinePin(a?: PipelinePin, b?: PipelinePin) {
+  return a?.id === b?.id && a?.revision === b?.revision && a?.contentDigest === b?.contentDigest;
+}
+export const eventNode = (kind: NodeKind) => ["JIRA_SYNC", "JIRA_TRANSITION", "PIPELINE", "JOIN"].includes(kind);
+
 export type Parameters =
-  | { kind: "PIPELINE"; mode: "OBSERVE" | "INVOKE"; pipelineId?: string }
+  | { kind: "PIPELINE"; mode: "OBSERVE" | "INVOKE"; pipelineId?: string; pipelineRevision?: PipelinePin }
   // Keep rejected edits verbatim in the draft. Only valid integers cross the API boundary.
   | { kind: "CODE_REVIEW"; minimumReviews: number | string }
   | { kind: "APPROVAL"; timeoutHours: number | string }
@@ -83,7 +95,9 @@ export function autoPosition<T extends WorkflowElement>(item: T): T {
 }
 
 function validParameters(node: WorkflowNode) {
-  const fields = Object.keys(node).length - Number(node.layout !== undefined);
+  const pinned = node.kind === "PIPELINE" && node.pipelineRevision !== undefined;
+  if (pinned && (node.mode !== "INVOKE" || !node.pipelineId || !validPipelinePin(node.pipelineRevision!))) return false;
+  const fields = Object.keys(node).length - Number(node.layout !== undefined) - Number(pinned);
   switch (node.kind) {
     case "PIPELINE":
       return (node.mode === "OBSERVE" || node.mode === "INVOKE") &&
@@ -114,12 +128,17 @@ export function draftIssue(graph: WorkflowGraph) {
     stages.set(stage.id, i);
     names.add(stage.name);
   }
+  const pinned = new Map<string, PipelinePin>();
   const positions = new Map<string, number>();
   let total = 0;
   for (const node of graph.nodes) {
     if (!node || !identifier(node.id) || positions.has(node.id) || node.kindVersion !== 1 || !stages.has(node.stageId)) return "invalid";
     if (!validName(node.name)) return "names";
     if (!validLayout(node.layout) || !validParameters(node)) return "parameters";
+    if (node.kind === "PIPELINE" && node.pipelineRevision && node.pipelineId) {
+      if (pinned.has(node.pipelineId) && !samePipelinePin(pinned.get(node.pipelineId), node.pipelineRevision)) return "parameters";
+      pinned.set(node.pipelineId, node.pipelineRevision);
+    }
     if (!Array.isArray(node.needs) || node.needs.length > 8 || new Set(node.needs).size !== node.needs.length) return "dependencies";
     positions.set(node.id, stages.get(node.stageId)!);
     total += node.needs.length;
@@ -154,6 +173,7 @@ export function sameDefinition(a: WorkflowGraph, b: WorkflowGraph) {
       const other = b.nodes[i]!;
       return Object.keys(node).length === Object.keys(other).length && Object.entries(node).every(([key, value]) =>
         key === "needs" ? node.needs.length === other.needs.length && node.needs.every((id, j) => id === other.needs[j])
+          : key === "pipelineRevision" ? node.kind === "PIPELINE" && other.kind === "PIPELINE" && samePipelinePin(node.pipelineRevision, other.pipelineRevision)
           : key === "layout" ? sameLayout(node.layout, other.layout) : value === other[key as keyof WorkflowNode]);
     });
 }
