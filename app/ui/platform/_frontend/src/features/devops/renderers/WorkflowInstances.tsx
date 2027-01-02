@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { GitPullRequest, History, Network, Workflow } from "lucide-react";
 import { Alert, Badge, Button, PageHeader, Spinner, Table, useCursorPagination } from "@ui/xiak";
 import { deliveryClient, type DeliveryRoutes, type ProjectChange } from "../repositories/delivery";
-import { workflowModels, type WorkflowExecution, type WorkflowModel } from "../repositories/workflowModels";
+import { workflowModels, type SharedInvocation, type WorkflowExecution, type WorkflowModel } from "../repositories/workflowModels";
 import type { ResourceChoice } from "../repositories/provisioning";
 import { DirectoryTable, UtcTimestamp, useDirectorySearch } from "./DirectoryTable";
 import { runMarkers } from "./DeliveryWorkbench";
@@ -20,7 +20,7 @@ type Access = {
 };
 type Detail = Awaited<ReturnType<ReturnType<typeof workflowModels>["instance"]>> & { focus?: string };
 type Props = Access & {
-  fromCheck?: ProjectChange; activation?: WorkflowModel; onTasks?(): void; backLabel: string; onBack(): void;
+  fromInvocation?: SharedInvocation; fromCheck?: ProjectChange; activation?: WorkflowModel; onTasks?(): void; backLabel: string; onBack(): void;
 };
 
 function Result({ state }: Pick<WorkflowExecution, "state">) {
@@ -78,7 +78,7 @@ function Instance({ detail, access }: { detail: Detail; access: Access }) {
   </article>;
 }
 
-export default function WorkflowInstances({ fromCheck, activation, onTasks, backLabel, onBack, ...access }: Props) {
+export default function WorkflowInstances({ fromInvocation, fromCheck, activation, onTasks, backLabel, onBack, ...access }: Props) {
   const t = useTranslations("WorkflowInstances");
   const task = useTranslations("DevelopmentTasks");
   const c = useTranslations("Collection");
@@ -89,8 +89,9 @@ export default function WorkflowInstances({ fromCheck, activation, onTasks, back
   const { paginate, reset } = useCursorPagination({ index: 0, first() {} });
   const { search, matches, empty } = useDirectorySearch("instance-search", t("search"), reset);
   const list = useCallback((signal: AbortSignal) => api.history(signal, activation), [api, activation]);
-  const inspecting = !!(selected || fromCheck);
+  const inspecting = !!(selected || fromCheck || fromInvocation);
   const retrieve = useMemo(() => {
+    if (fromInvocation) return (signal: AbortSignal) => api.sharedInstance(signal, fromInvocation);
     if (!fromCheck) return selected && ((signal: AbortSignal) => api.instance(signal, selected, activation));
     // Recheck the exact change on every visit, refresh and browser restore.
     // A replay may only point here through the authorized original check.
@@ -100,7 +101,7 @@ export default function WorkflowInstances({ fromCheck, activation, onTasks, back
         : client.change(project.id, fromCheck, signal));
       return api.callingInstance(signal, check);
     };
-  }, [api, selected, activation, fromCheck, tenant, credential, routes, project.id]);
+  }, [api, selected, activation, fromCheck, fromInvocation, tenant, credential, routes, project.id]);
   const directory = useProjectRead(!inspecting ? list : undefined, onExpired, undefined, 0, reload);
   const detail = useProjectRead<Detail>(retrieve, onExpired, undefined, 0, reload);
   const result = inspecting ? detail : directory;

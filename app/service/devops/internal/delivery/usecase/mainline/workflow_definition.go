@@ -305,7 +305,9 @@ type WorkflowHistory struct {
 	GitLab   *devops.GitLabWeb    `json:"gitLab,omitempty"`
 }
 
-func executionAccess(a port.Authorization, authorize ProjectAuthorization) func(domain.WorkflowInstance) (bool, error) {
+type workflowRead func(iam.Action, iam.ResourceKind, devops.ResourceID) (bool, error)
+
+func executionAccess(a port.Authorization, authorize ProjectAuthorization) workflowRead {
 	// Reuse decisions only inside this exact user request. Never disclose a
 	// partial graph or let a later, independently retried run grant access.
 	type resource struct {
@@ -314,38 +316,43 @@ func executionAccess(a port.Authorization, authorize ProjectAuthorization) func(
 		id     devops.ResourceID
 	}
 	grants := map[resource]bool{}
-	return func(i domain.WorkflowInstance) (bool, error) {
-		var err error
-		trigger := i.Start.Trigger
-		visible := true
-		need := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) {
-			if !visible || err != nil {
-				return
-			}
-			key := resource{action, kind, id}
-			ok, known := grants[key]
-			if !known {
-				_, ok, err = authorize.inspect(a, action, kind, id)
-				grants[key] = ok
-			}
-			visible = ok
+	return func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) (bool, error) {
+		key := resource{action, kind, id}
+		if ok, known := grants[key]; known {
+			return ok, nil
 		}
-		if trigger.Ticket != (domain.TicketRevision{}) {
-			need(iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, trigger.Project)
+		_, ok, err := authorize.inspect(a, action, kind, id)
+		if err == nil {
+			grants[key] = ok
 		}
-		if trigger.Binding != "" {
-			need(iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, trigger.Binding)
-		}
-		for _, p := range i.ExecutionGraph().Pipelines() {
-			need(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, p)
-		}
-		for _, e := range i.Events {
-			if e.Kind == domain.WorkflowInvoked {
-				need(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, e.Run)
-			}
-		}
-		return visible && err == nil, err
+		return ok, err
 	}
+}
+
+func (can workflowRead) playback(i domain.WorkflowInstance) (bool, error) {
+	var err error
+	trigger := i.Start.Trigger
+	visible := true
+	need := func(action iam.Action, kind iam.ResourceKind, id devops.ResourceID) {
+		if visible && err == nil {
+			visible, err = can(action, kind, id)
+		}
+	}
+	if trigger.Ticket != (domain.TicketRevision{}) {
+		need(iam.ActionDevOpsRequirementRead, iam.ResourceDevOpsProject, trigger.Project)
+	}
+	if trigger.Binding != "" {
+		need(iam.ActionDevOpsRepositoryBindingRead, iam.ResourceRepositoryBinding, trigger.Binding)
+	}
+	for _, p := range i.ExecutionGraph().Pipelines() {
+		need(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, p)
+	}
+	for _, e := range i.Events {
+		if e.Kind == domain.WorkflowInvoked {
+			need(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, e.Run)
+		}
+	}
+	return visible && err == nil, err
 }
 
 func (l Ledger) WorkflowHistory(ctx context.Context, project devops.ResourceID, a port.Authorization, filter WorkflowSelection, authorize ProjectAuthorization) (WorkflowHistory, error) {
@@ -369,7 +376,7 @@ func (l Ledger) WorkflowHistory(ctx context.Context, project devops.ResourceID, 
 		return zero, domain.ErrPublicationDenied
 	}
 	result := WorkflowHistory{Scope: devops.ResourceScope{TenantID: a.TenantID}, Project: project, Items: []ExecutionSummary{}}
-	visibleToReader := executionAccess(a, authorize)
+	visibleToReader := executionAccess(a, authorize).playback
 	seen := map[string]bool{}
 	for _, i := range instances {
 		start := i.Start
@@ -445,29 +452,37 @@ func (l Ledger) WorkflowForRun(ctx context.Context, d ChangeDetail, a port.Autho
 		i.Start.Targets[d.PipelineID].ContentDigest != flow.Revision || i.Steps[row.Node].Run != flow.RunID {
 		return nil
 	}
-	if !slices.ContainsFunc(i.ExecutionGraph().Nodes, func(n domain.WorkflowNode) bool {
-		return n.ID == row.Node && n.Kind == "PIPELINE" && n.Mode == "INVOKE" && n.Pipeline == d.PipelineID
-	}) || !slices.ContainsFunc(i.Events, func(e domain.WorkflowEvent) bool {
-		return e.Kind == domain.WorkflowInvoked && e.Node == row.Node && e.Run == flow.RunID && e.Input == d.InputDigest
-	}) {
+	_, event, ok := i.PipelineInvocation(row.Node, d.PipelineID, flow.RunID)
+	if !ok || event.Input != d.InputDigest {
 		return nil
 	}
-	if visible, err := executionAccess(a, authorize)(i); err != nil || !visible {
+	if visible, err := executionAccess(a, authorize).playback(i); err != nil || !visible {
 		return nil
 	}
 	return &RunWorkflow{Instance: i.Start.ID, Node: row.Node, Run: flow.RunID, Input: d.InputDigest, BindingDigest: trigger.BindingDigest}
 }
 
+// InvocationPlayback is only a reference. Reading the graph, the child run
+// and its archived output still requires separate authorization.
+type InvocationPlayback struct {
+	WorkflowName  string            `json:"workflowName"`
+	NodeName      string            `json:"nodeName"`
+	Binding       devops.ResourceID `json:"repositoryBindingId"`
+	BindingDigest string            `json:"repositoryBindingDigest"`
+	Input         string            `json:"inputDigest"`
+}
+
 type NodeInvocation struct {
-	Instance string            `json:"instanceId"`
-	Workflow string            `json:"workflowId"`
-	Version  uint64            `json:"workflowVersion"`
-	Node     string            `json:"nodeId"`
-	Run      devops.ResourceID `json:"runId"`
-	State    string            `json:"state"`
-	MR       uint64            `json:"mergeRequest"`
-	Commit   string            `json:"headCommit"`
-	At       time.Time         `json:"startedAt"`
+	Playback *InvocationPlayback `json:"playback,omitempty"`
+	Instance string              `json:"instanceId"`
+	Workflow string              `json:"workflowId"`
+	Version  uint64              `json:"workflowVersion"`
+	Node     string              `json:"nodeId"`
+	Run      devops.ResourceID   `json:"runId"`
+	State    string              `json:"state"`
+	MR       uint64              `json:"mergeRequest"`
+	Commit   string              `json:"headCommit"`
+	At       time.Time           `json:"startedAt"`
 }
 
 type InvocationHistory struct {
@@ -508,7 +523,7 @@ func (l Ledger) RecentInvocations(ctx context.Context, project devops.DevOpsProj
 	if len(rows) > 6 {
 		return zero, domain.ErrPublicationDenied
 	}
-	grants := map[devops.ResourceID]bool{id: true}
+	can := executionAccess(a, authorize)
 	seen := map[devops.ResourceID]bool{}
 	for _, row := range rows {
 		i := row.Instance
@@ -518,10 +533,11 @@ func (l Ledger) RecentInvocations(ctx context.Context, project devops.DevOpsProj
 			return zero, domain.ErrPublicationDenied
 		}
 		seen[row.Run] = true
-		if !i.PinnedInvocation(row.Node, id) {
+		node, event, called := i.PipelineInvocation(row.Node, id, row.Run)
+		if !called || node.Revision == nil || *node.Revision != history.Target.Revision {
 			continue
 		}
-		_, visible, err := authorize.inspect(a, iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, row.Run)
+		visible, err := can(iam.ActionDevOpsRunRead, iam.ResourcePipelineRun, row.Run)
 		if err != nil {
 			return zero, err
 		}
@@ -529,22 +545,28 @@ func (l Ledger) RecentInvocations(ctx context.Context, project devops.DevOpsProj
 			continue
 		}
 		for p := range start.Targets {
-			ok, known := grants[p]
-			if !known {
-				_, ok, err = authorize.inspect(a, iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, p)
-				if err != nil {
-					return zero, err
-				}
-				grants[p] = ok
+			if p == id {
+				continue // Required before reading the catalog.
 			}
-			if !ok {
-				visible = false
+			if visible, err = can(iam.ActionDevOpsPipelineRead, iam.ResourcePipeline, p); err != nil {
+				return zero, err
+			}
+			if !visible {
 				break
 			}
 		}
-		if visible {
-			history.Items = append(history.Items, NodeInvocation{Instance: start.ID, Workflow: start.Workflow, Version: i.Version, Node: row.Node, Run: step.Run, State: step.State, MR: start.Trigger.Change.Number, Commit: start.Trigger.Change.HeadCommit, At: start.At})
+		if !visible {
+			continue
 		}
+		call := NodeInvocation{Instance: start.ID, Workflow: start.Workflow, Version: i.Version, Node: row.Node, Run: step.Run,
+			State: step.State, MR: start.Trigger.Change.Number, Commit: start.Trigger.Change.HeadCommit, At: start.At}
+		// A caller may read this run without permission to see a sibling,
+		// the repository binding or the originating Jira requirement.
+		if complete, err := can.playback(i); err == nil && complete {
+			call.Playback = &InvocationPlayback{WorkflowName: i.Name, NodeName: node.Name, Binding: start.Trigger.Binding,
+				BindingDigest: start.Trigger.BindingDigest, Input: event.Input}
+		}
+		history.Items = append(history.Items, call)
 	}
 	return history, nil
 }

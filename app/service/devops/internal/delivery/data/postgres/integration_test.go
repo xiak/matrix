@@ -5206,7 +5206,7 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		d.DecisionID = string(a) + "-" + string(id)
 		return d
 	}
-	_, err := config.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{Authorization: authorize(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, project),
+	createdProject, err := config.CreateProject(ctx, pipelineconfiguration.CreateProjectCommand{Authorization: authorize(iamv1.ActionDevOpsProjectCreate, iamv1.ResourceDevOpsProject, project),
 		Request: devopsv1.CreateDevOpsProjectRequest{ID: project, Name: string(project)}, IdempotencyKey: "workflow-project-create"})
 	if err != nil {
 		t.Fatal(err)
@@ -5256,14 +5256,31 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		return d
 	}
+	actorRead := authorize(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
+	allowOrigin := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+		return authorize(action, kind, id), nil
+	}
+	catalog, err := ledger.WorkflowNodeTypes(ctx, createdProject.Value, actorRead, allowOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pinned devopsv1.PipelineRevisionReference
+	for _, target := range catalog.Pipelines {
+		if target.Pipeline == pipeline {
+			pinned = target.Revision
+		}
+	}
+	if pinned.ID == "" {
+		t.Fatal("missing shared workflow node")
+	}
 	zero := uint64(0)
 	g := domain.WorkflowGraph{Stages: []domain.WorkflowStage{{ID: "build", Name: "One"}, {ID: "test", Name: "Two"}}, Nodes: []domain.WorkflowNode{
-		{ID: "a", Stage: "build", Kind: "PIPELINE", Mode: "INVOKE", Pipeline: pipeline, Name: "First", KindVersion: 1, Needs: []string{}},
-		{ID: "b", Stage: "test", Kind: "PIPELINE", Mode: "INVOKE", Pipeline: pipeline, Name: "Second", KindVersion: 1, Needs: []string{"a"}},
+		{ID: "a", Stage: "build", Kind: "PIPELINE", Mode: "INVOKE", Pipeline: pipeline, Revision: &pinned, Name: "First", KindVersion: 1, Needs: []string{}},
+		{ID: "b", Stage: "test", Kind: "PIPELINE", Mode: "INVOKE", Pipeline: pipeline, Revision: &pinned, Name: "Second", KindVersion: 1, Needs: []string{"a"}},
 	}}
 	saved := save("create-definition", domain.WorkflowCommand{Action: "SAVE", Name: "Change", Subject: "CHANGE", Expected: &zero, Graph: &g})
 	active := save("activate-definition", domain.WorkflowCommand{Action: "ACTIVATE", ID: saved.ID, Expected: &saved.Revision, Digest: saved.Digest})
-	g.Nodes[0].Pipeline = "unselected"
+	g.Nodes[0].Pipeline, g.Nodes[0].Revision = "unselected", nil
 	newer := save("change-definition", domain.WorkflowCommand{Action: "SAVE", ID: saved.ID, Name: saved.Name, Subject: saved.Subject, Expected: &active.Revision, Graph: &g})
 	sub := runadmission.WorkflowSubscription{Tenant: tenant, Project: project, Source: source, Repository: "151", Branch: "feature/dispatch", Workflow: active.ID, Digest: active.Digest}
 	reader := workflowSource{strings.Repeat("2", 40)}
@@ -5378,10 +5395,6 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			return authorize(action, kind, id), nil
 		})
 	}
-	actorRead := authorize(iamv1.ActionDevOpsProjectRead, iamv1.ResourceDevOpsProject, project)
-	allowOrigin := func(action iamv1.Action, kind iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
-		return authorize(action, kind, id), nil
-	}
 	readCheck := func(t *testing.T, id devopsv1.ResourceID) mainline.ChangeDetail {
 		t.Helper()
 		d, err := ledger.Change(ctx, project, pipeline, id, actorRead,
@@ -5392,6 +5405,48 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		}
 		return d
 	}
+	sharedCalls := func(t *testing.T, deny iamv1.Action, resource devopsv1.ResourceID) map[devopsv1.ResourceID]mainline.NodeInvocation {
+		t.Helper()
+		calls, err := ledger.RecentInvocations(ctx, createdProject.Value, actorRead, pipeline, func(a iamv1.Action, k iamv1.ResourceKind, id devopsv1.ResourceID) (port.Authorization, error) {
+			if a == deny && id == resource {
+				return port.Authorization{}, port.ErrActionDenied
+			}
+			return authorize(a, k, id), nil
+		})
+		if err != nil || calls.Target.Revision != pinned {
+			t.Fatal("shared history", err)
+		}
+		rows := map[devopsv1.ResourceID]mainline.NodeInvocation{}
+		for _, call := range calls.Items {
+			rows[call.Run] = call
+		}
+		return rows
+	}
+	t.Run("market calls distinguish repeated nodes and separate summary from playback", func(t *testing.T) {
+		rows := sharedCalls(t, "", "")
+		if len(rows) != 3 {
+			t.Fatalf("expected two calls plus the next MR tip, got %d", len(rows))
+		}
+		for node, name := range map[string]string{"a": "First", "b": "Second"} {
+			run := final.Steps[node].Run
+			call := rows[run]
+			ref := call.Playback
+			if ref == nil || call.Instance != final.Start.ID || call.Node != node || call.Workflow != active.ID ||
+				ref.WorkflowName != active.Name || ref.NodeName != name || ref.Binding != binding ||
+				ref.BindingDigest != final.Start.Trigger.BindingDigest || ref.Input != readCheck(t, run).InputDigest {
+				t.Fatal("misattributed invocation", node)
+			}
+		}
+		one, two := final.Steps["a"].Run, final.Steps["b"].Run
+		partial := sharedCalls(t, iamv1.ActionDevOpsRunRead, two)
+		if _, leaked := partial[two]; leaked || partial[one].Node != "a" || partial[one].Playback != nil || partial[fresh.Steps["a"].Run].Playback == nil {
+			t.Fatal("sibling permission leaked or disabled an independent execution")
+		}
+		summary := sharedCalls(t, iamv1.ActionDevOpsRepositoryBindingRead, binding)
+		if summary[one].Run != one || summary[one].Playback != nil {
+			t.Fatal("repository permission did not scope playback")
+		}
+	})
 	t.Run("calling workflow follows the actual node and all sibling grants", func(t *testing.T) {
 		for _, node := range []string{"a", "b"} {
 			d := readCheck(t, final.Steps[node].Run)
@@ -6530,7 +6585,7 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 	}
 	pull := domain.WorkflowNode{Kind: "JIRA_SYNC", KindVersion: 1, Stage: "pull", Name: "Read", Direction: "PULL", ID: "ticket", Needs: []string{}}
 	move := domain.WorkflowNode{Kind: "JIRA_TRANSITION", KindVersion: 1, Stage: "write", Name: "Advance", TargetStatus: "Done", ID: "done", Needs: []string{"check"}}
-	graph := domain.WorkflowGraph{Stages: []domain.WorkflowStage{{ID: "pull", Name: "Issue"}, {ID: "verify", Name: "Verify"}, {ID: "write", Name: "Update"}}, Nodes: []domain.WorkflowNode{pull, {Kind: "PIPELINE", KindVersion: 1, Stage: "verify", Name: "Checks", Mode: "INVOKE", Pipeline: pipeline, ID: "check", Needs: []string{"ticket"}}, move}}
+	graph := domain.WorkflowGraph{Stages: []domain.WorkflowStage{{ID: "pull", Name: "Issue"}, {ID: "verify", Name: "Verify"}, {ID: "write", Name: "Update"}}, Nodes: []domain.WorkflowNode{pull, {Kind: "PIPELINE", KindVersion: 1, Stage: "verify", Name: "Checks", Mode: "INVOKE", Pipeline: pipeline, Revision: &pinned, ID: "check", Needs: []string{"ticket"}}, move}}
 	activateTicket := func(key string, graph domain.WorkflowGraph) domain.WorkflowDefinition {
 		saved := save("define-"+key, domain.WorkflowCommand{Action: "SAVE", Name: key, Subject: "REQUIREMENT", Expected: &zero, Graph: &graph})
 		return save("enable-"+key, domain.WorkflowCommand{Action: "ACTIVATE", ID: saved.ID, Expected: &saved.Revision, Digest: saved.Digest})
@@ -6564,7 +6619,14 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		t.Fatal("transition did not follow pipeline", done.Steps)
 	}
 	t.Run("Jira execution discloses only workflow receipts", func(t *testing.T) {
-		checked := readCheck(t, done.Steps["check"].Run)
+		run := done.Steps["check"].Run
+		if call := sharedCalls(t, "", "")[run]; call.Playback == nil || call.Node != "check" || call.Instance != done.Start.ID {
+			t.Fatal("shared pipeline lost the Jira execution")
+		}
+		if call := sharedCalls(t, iamv1.ActionDevOpsRequirementRead, project)[run]; call.Run != run || call.Playback != nil {
+			t.Fatal("Jira playback escaped requirement permission")
+		}
+		checked := readCheck(t, run)
 		parent := ledger.WorkflowForRun(ctx, checked, actorRead, allowOrigin)
 		if parent == nil || parent.Instance != done.Start.ID || parent.Node != "check" {
 			t.Fatal("Jira invocation without a task lost its caller")

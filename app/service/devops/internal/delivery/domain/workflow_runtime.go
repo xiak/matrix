@@ -252,15 +252,22 @@ func (i WorkflowInstance) FirstInterruption() (WorkflowNode, WorkflowEvent, int)
 	return WorkflowNode{}, first, count
 }
 
-// PinnedInvocation binds a run to the node from the immutable definition,
-// even if today's project catalog exposes another version.
-func (i WorkflowInstance) PinnedInvocation(node string, pipeline devops.ResourceID) bool {
-	for _, n := range i.graph.Nodes {
-		if n.ID == node {
-			return n.Kind == "PIPELINE" && n.Mode == "INVOKE" && n.Pipeline == pipeline && n.Revision != nil && *n.Revision == i.Start.Targets[pipeline] && i.Steps[node].Run != ""
+// PipelineInvocation ties an actual invocation to its frozen node. A replay,
+// a second call to the same pipeline or a later definition cannot stand in.
+func (i WorkflowInstance) PipelineInvocation(node string, pipeline, run devops.ResourceID) (WorkflowNode, WorkflowEvent, bool) {
+	if run != "" && i.Steps[node].Run == run {
+		for _, n := range i.ExecutionGraph().Nodes {
+			if n.ID != node || n.Kind != "PIPELINE" || n.Mode != "INVOKE" || n.Pipeline != pipeline {
+				continue
+			}
+			for _, e := range i.Events {
+				if e.Kind == WorkflowInvoked && e.Node == node && e.Run == run && e.Input != "" {
+					return n, e, true
+				}
+			}
 		}
 	}
-	return false
+	return WorkflowNode{}, WorkflowEvent{}, false
 }
 
 func (i WorkflowInstance) Ready() []WorkflowNode {

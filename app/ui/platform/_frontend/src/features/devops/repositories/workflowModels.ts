@@ -5,10 +5,12 @@ import type { GitLabWeb } from "./repositoryBindings";
 import { pipelineID, validReference, type ChangeEvidence, type DeliveryRoutes } from "./delivery";
 import { isUTCInstant } from "./releaseImpact";
 
-type Invocation = {
+export type Invocation = {
+  playback?: { workflowName: string; nodeName: string; repositoryBindingId: string; repositoryBindingDigest: string; inputDigest: string };
   instanceId: string; workflowId: string; workflowVersion: number; nodeId: string; runId: string;
   state: "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED"; mergeRequest: number; headCommit: string; startedAt: string;
 };
+export type SharedInvocation = { target: InvocationTarget; call: Invocation };
 type Scope = { scope: { tenantId: string }; projectId: string };
 type Pin = { version: number; digest: string };
 export type ModelSummary = Pin & {
@@ -188,6 +190,22 @@ export function workflowModels(tenant: string, project: string, credential: stri
         site.bindingDigest !== row.repositoryBindingDigest)) invalid();
     return { row, trace: playback(row, body.playback, activation), site };
   }
+  function invokedNode(detail: Awaited<ReturnType<typeof readInstance>>, source: {
+    nodeId: string; runId: string; inputDigest: string; pipelineId: string; revisionDigest: string; repositoryBindingId: string;
+    repositoryBindingDigest: string; mergeRequest: number; headCommit: string; state: string;
+  }) {
+    const { row, trace } = detail;
+    const node = trace.graph.nodes.find(n => n.id === source.nodeId);
+    const invoked = trace.events.find(e => e.nodeId === source.nodeId && e.kind === "PIPELINE_INVOKED");
+    const settled = trace.events.find(e => e.nodeId === source.nodeId && e.kind === "PIPELINE_COMPLETED");
+    if (settled && ["SUCCEEDED", "FAILED", "CANCELLED"].includes(source.state) && settled.outcome !== source.state) invalid();
+    if (row.mergeRequest !== source.mergeRequest || row.headCommit !== source.headCommit ||
+        row.repositoryBindingId !== source.repositoryBindingId || row.repositoryBindingDigest !== source.repositoryBindingDigest ||
+        node?.kind !== "PIPELINE" || node.pipelineId !== source.pipelineId ||
+        trace.start.targets[source.pipelineId]?.contentDigest !== source.revisionDigest ||
+        invoked?.runId !== source.runId || invoked.inputDigest !== source.inputDigest) invalid();
+    return { node, settled };
+  }
   function check(record: WorkflowModel) {
     summary(record);
     if (draftIssue(record.graph) || record.action === "ACTIVATE" && activationIssue(record.graph)) invalid();
@@ -224,16 +242,22 @@ export function workflowModels(tenant: string, project: string, credential: stri
       if (!workflow || check.scope.tenantId !== tenant || check.projectId !== project || flow.replayOfRunId ||
           workflow.runId !== flow.runId || workflow.inputDigest !== check.inputDigest) invalid();
       const detail = await readInstance(signal, workflow.instanceId);
-      const { row, trace } = detail;
-      const node = trace.graph.nodes.find(n => n.id === workflow.nodeId);
-      const invoked = trace.events.find(e => e.nodeId === workflow.nodeId && e.kind === "PIPELINE_INVOKED");
-      const settled = trace.events.find(e => e.nodeId === workflow.nodeId && e.kind === "PIPELINE_COMPLETED");
-      if (settled && ["SUCCEEDED", "FAILED", "CANCELLED"].includes(flow.checkState) && settled.outcome !== flow.checkState) invalid();
-      if (row.mergeRequest !== flow.changeNumber || row.headCommit !== flow.headCommit ||
-          row.repositoryBindingId !== check.repositoryBindingId || row.repositoryBindingDigest !== workflow.repositoryBindingDigest ||
-          node?.kind !== "PIPELINE" || node.pipelineId !== pipelineId || trace.start.targets[pipelineId]?.contentDigest !== flow.revisionDigest ||
-          invoked?.runId !== flow.runId || invoked.inputDigest !== check.inputDigest) invalid();
+      invokedNode(detail, { ...workflow, pipelineId, revisionDigest: flow.revisionDigest, repositoryBindingId: check.repositoryBindingId,
+        mergeRequest: flow.changeNumber, headCommit: flow.headCommit, state: flow.checkState });
       return { ...detail, focus: workflow.nodeId };
+    },
+    async sharedInstance(signal: AbortSignal, { target, call }: SharedInvocation) {
+      const ref = call.playback;
+      if (!ref || !validPipelinePin(target.pipelineRevision)) invalid();
+      const detail = await readInstance(signal, call.instanceId);
+      const { row } = detail;
+      const { node, settled } = invokedNode(detail, { ...call, ...ref, pipelineId: target.pipelineId, revisionDigest: target.pipelineRevision.contentDigest });
+      // Market status comes from the workflow receipt. A pending observation
+      // can advance, but a terminal observation must still have its receipt.
+      if (row.workflowId !== call.workflowId || row.version !== call.workflowVersion || row.startedAt !== call.startedAt ||
+          row.name !== ref.workflowName || node.name !== ref.nodeName || call.state !== "RUNNING" && !settled ||
+          !node.pipelineRevision || !samePipelinePin(node.pipelineRevision, target.pipelineRevision)) invalid();
+      return { ...detail, focus: call.nodeId };
     },
     async catalog(signal: AbortSignal) {
       const { items, pipelines } = await request<Scope & { items: Descriptor[]; pipelines: InvocationTarget[] }>(signal, "/workflow-node-types");
@@ -249,17 +273,23 @@ export function workflowModels(tenant: string, project: string, credential: stri
       if (!pipelineID.test(expected.pipelineId)) invalid();
       const { target, items } = await request<Scope & { target: InvocationTarget; items: Invocation[] }>(
         signal, "/workflow-node-types/pipelines/" + expected.pipelineId);
-      if (target?.pipelineId !== expected.pipelineId || target.name !== expected.name || !validPipelinePin(target.pipelineRevision) ||
+      if (!validPipelinePin(expected.pipelineRevision) || target?.pipelineId !== expected.pipelineId || target.name !== expected.name || !validPipelinePin(target.pipelineRevision) ||
           !samePipelinePin(expected.pipelineRevision, target.pipelineRevision) || !Array.isArray(items) || items.length > 6) invalid();
-      const runIds = new Set<string>();
+      const runIds = new Set<string>(), nodes = new Set<string>();
       for (const row of items) {
-        if (!row || Object.keys(row).length !== 9 || !positive(row.workflowVersion) || !positive(row.mergeRequest) ||
+        const ref = row?.playback;
+        if (!row || Object.keys(row).length !== (ref ? 10 : 9) || !positive(row.workflowVersion) || !positive(row.mergeRequest) ||
             ![row.instanceId, row.workflowId, row.nodeId, row.runId, row.state, row.headCommit, row.startedAt].every(v => typeof v === "string") ||
             !/^instance-[0-9a-f]{64}$/.test(row.instanceId) || !/^flow-[0-9a-f]{32}$/.test(row.workflowId) ||
             !/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(row.nodeId) || !/^pipeline-run-[0-9a-f]{48}$/.test(row.runId) ||
             !["RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"].includes(row.state) || !isUTCInstant(row.startedAt) ||
-            !/^[0-9a-f]{40}$/.test(row.headCommit) || runIds.has(row.runId)) invalid();
+            !/^[0-9a-f]{40}$/.test(row.headCommit) || runIds.has(row.runId) || nodes.has(row.instanceId + "/" + row.nodeId)) invalid();
+        if (ref && (Object.keys(ref).length !== 5 || !validName(ref.workflowName) || !validName(ref.nodeName) ||
+            typeof ref.repositoryBindingId !== "string" || !pipelineID.test(ref.repositoryBindingId) ||
+            typeof ref.repositoryBindingDigest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(ref.repositoryBindingDigest) ||
+            !validReference({ pipelineId: expected.pipelineId, runId: row.runId, inputDigest: ref.inputDigest }))) invalid();
         runIds.add(row.runId);
+        nodes.add(row.instanceId + "/" + row.nodeId);
       }
       return items;
     },

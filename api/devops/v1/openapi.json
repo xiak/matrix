@@ -5921,6 +5921,40 @@
         ],
         "type": "object"
       },
+      "InvocationPlayback": {
+        "additionalProperties": false,
+        "properties": {
+          "inputDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "nodeName": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "repositoryBindingDigest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "repositoryBindingId": {
+            "$ref": "#/components/schemas/ResourceID"
+          },
+          "workflowName": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputDigest",
+          "nodeName",
+          "repositoryBindingDigest",
+          "repositoryBindingId",
+          "workflowName"
+        ],
+        "type": "object"
+      },
       "JiraAccount": {
         "additionalProperties": false,
         "properties": {
@@ -6597,6 +6631,9 @@
           "nodeId": {
             "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$",
             "type": "string"
+          },
+          "playback": {
+            "$ref": "#/components/schemas/InvocationPlayback"
           },
           "runId": {
             "pattern": "^pipeline-run-[a-f0-9]{48}$",

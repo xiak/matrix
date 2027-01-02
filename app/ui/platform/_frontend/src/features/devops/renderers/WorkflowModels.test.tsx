@@ -376,6 +376,95 @@ it("uses the exact project revision from a market detail, without starting a run
   expect(body.graph.nodes[0]).toMatchObject({ ...shared, mode: "INVOKE", kind: "PIPELINE" });
 });
 
+const marketCall = {
+  instanceId: historyRow.instanceId, workflowId: id, workflowVersion: 1, nodeId: "b", runId: invocation.runId,
+  state: "SUCCEEDED", mergeRequest: historyRow.mergeRequest, headCommit: historyRow.headCommit, startedAt: historyRow.startedAt,
+  playback: { workflowName: historyRow.name, nodeName: "Check", inputDigest: invocation.inputDigest,
+    repositoryBindingId: historyRow.repositoryBindingId, repositoryBindingDigest: historyRow.repositoryBindingDigest }
+} as const;
+const recent = { ...scope, target: shared, items: [marketCall] };
+const openMarket = async () => {
+  render(<LocaleProvider><TaskMarket {...props} canModel={false} nodesOnly onModel={vi.fn()} /></LocaleProvider>);
+  await waitFor(() => expect(query("[data-shared-pipeline=checkout-ci]")).toBeTruthy());
+  fireEvent.click(query("[data-shared-pipeline=checkout-ci]"));
+  await ready("open-invocation");
+};
+
+it("opens a shared node at its exact call, not the last Jira step, and returns to the reauthorized row", async () => {
+  const other = { ...marketCall, nodeId: "second", runId: "pipeline-run-" + "2" + "1".repeat(47) };
+  const rows = { ...recent, items: [other, marketCall] };
+  const api = service([], { ...catalog, pipelines: [shared] }, [rows, historyDetail, rows]);
+  await openMarket();
+  const buttons = () => [...document.querySelectorAll("[data-action=open-invocation]")];
+  expect(new Set(buttons().map(b => b.getAttribute("aria-label"))).size).toBe(2);
+  expect(buttons()[1]!.closest("[data-invocation]")?.textContent).toContain("Media v1");
+  expect(action("create-with-pipeline")).toBeFalsy();
+  fireEvent.click(buttons()[1]!);
+  await ready("instance-pipeline");
+  expect(query("[data-step-node=b]").getAttribute("aria-pressed")).toBe("true");
+  expect(query("[data-step-node=c]").getAttribute("aria-pressed")).toBe("false");
+  expect(query("[data-shared-detail]")).toBeFalsy();
+  click("back");
+  await ready("open-invocation");
+  await waitFor(() => expect(document.activeElement).toBe(buttons()[1]));
+  const calls = root + "workflow-node-types/pipelines/checkout-ci";
+  expect(api.mock.calls.map(([url]) => url)).toEqual([
+    root + "workflow-node-types", calls, root + "workflow-instances?id=" + historyRow.instanceId, calls
+  ]);
+  expect(api.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+});
+
+it("clears a shared caller on revocation and keeps the independently readable call without replay rights", async () => {
+  const summary = { ...marketCall, playback: undefined };
+  const api = service([], { ...catalog, pipelines: [shared] }, [recent, historyDetail, 403, { ...recent, items: [summary] }]);
+  await openMarket();
+  click("open-invocation");
+  await ready("instance-pipeline");
+  click("refresh-instances");
+  expect(query("[data-instance-detail]")).toBeFalsy();
+  await screen.findByRole("alert");
+  expect(action("instance-pipeline")).toBeFalsy();
+  click("back");
+  await waitFor(() => expect(query("[data-invocation]")).toBeTruthy());
+  expect(query("[data-invocation]").textContent).not.toContain("Media");
+  expect(action("open-invocation")).toBeFalsy();
+  expect(api.mock.calls.filter(([url]) => url.includes("/changes") || url.includes("/logs"))).toHaveLength(0);
+});
+
+it("checks the frozen call against its node, event, binding and complete pipeline pin", async () => {
+  const read = workflowModels(props.tenant, props.project.id, props.credential, props.routes);
+  const signal = new AbortController().signal;
+  const changes = [
+    { workflowId: "flow-" + "f".repeat(32) }, { workflowVersion: 2 }, { nodeId: "c" },
+    { startedAt: "2026-12-06T00:00:01Z" }, { state: "FAILED" as const }, { runId: "pipeline-run-" + "2".repeat(48) },
+    { mergeRequest: 12 }, { headCommit: "c".repeat(40) },
+    ...[{ workflowName: "Changed" }, { nodeName: "Other" }, { repositoryBindingId: "other" },
+      { repositoryBindingDigest: first.digest }, { inputDigest: shared.pipelineRevision.contentDigest }]
+      .map(patch => ({ playback: { ...marketCall.playback, ...patch } }))
+  ];
+  const graph = { ...jiraGraph, nodes: jiraGraph.nodes.map(n => n.id === "b" ? { ...n, pipelineRevision: undefined } : n) };
+  const unpinned = { ...historyDetail, playback: { ...historyDetail.playback, graph } };
+  const api = service([], catalog, [...changes.map(() => historyDetail), historyDetail, unpinned, historyDetail]);
+  const select = (call: Parameters<typeof read.sharedInstance>[1]["call"], target = shared) => read.sharedInstance(signal, { target, call });
+  for (const patch of changes) await expect(select({ ...marketCall, ...patch })).rejects.toMatchObject({ status: 409 });
+  await expect(select(marketCall, { ...shared, pipelineRevision: { ...shared.pipelineRevision, revision: 4 } })).rejects.toMatchObject({ status: 409 });
+  await expect(select(marketCall)).rejects.toMatchObject({ status: 409 });
+  expect((await select({ ...marketCall, state: "RUNNING" })).focus).toBe("b");
+  await expect(select({ ...marketCall, playback: undefined })).rejects.toMatchObject({ status: 409 });
+  expect(api.mock.calls).toHaveLength(changes.length + 3);
+});
+
+it("rejects unexpected shared metadata and duplicate instance nodes before offering playback", async () => {
+  const read = workflowModels(props.tenant, props.project.id, props.credential, props.routes);
+  const bad = [
+    [{ ...marketCall, playback: { ...marketCall.playback, issue: "unrequested" } }],
+    [{ ...marketCall, playback: { ...marketCall.playback, inputDigest: "other" } }],
+    [marketCall, { ...marketCall, runId: "pipeline-run-" + "2".repeat(48) }]
+  ];
+  service([], catalog, bad.map(items => ({ ...recent, items })));
+  for (let i = 0; i < bad.length; i++) await expect(read.invocations(shared, new AbortController().signal)).rejects.toMatchObject({ status: 409 });
+});
+
 it("binds visible invocation history to the selected revision and discards other results", async () => {
   const row = { instanceId: "instance-" + "a".repeat(64), workflowId: id, workflowVersion: 1, nodeId: "n1",
     runId: "pipeline-run-" + "b".repeat(48), state: "SUCCEEDED", mergeRequest: 48,

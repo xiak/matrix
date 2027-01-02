@@ -17,7 +17,7 @@
   min-width: 0;
   gap: var(--xiak-spacing-tight);
 }
-.notes, .page small, .library small, .copy, .params dt, .list p, .record, .example span {
+.notes, .page small, .library small, .copy, .params dt, .list p, .record, .example > span {
   font-size: var(--xiak-font-size-small);
   font-weight: var(--xiak-font-weight-regular);
   line-height: 1.5;
@@ -761,6 +761,12 @@
 .popup .options .usage { font-size: 12px; }
 .hero { padding: 0; }
 .hero .glyph { width: 4.25rem; }
+.receipt summary { cursor: pointer; font-size: var(--xiak-font-size-small); color: var(--xiak-color-text-muted); }
+.receipt summary:hover, .receipt summary:focus-visible { color: var(--xiak-color-accent-text); }
+.receipt > dl.params { margin-top: var(--xiak-spacing-tight); }
+.callTools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--xiak-spacing-tight); }
+.callTools details[open] { flex-basis: 100%; min-width: 0; }
+.callTools button[data-action] { margin-inline-start: auto; color: var(--xiak-color-accent-text); }
 .params { margin: 0; }
 .params > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--xiak-spacing-narrow); }
 .params dd { margin: 0; }

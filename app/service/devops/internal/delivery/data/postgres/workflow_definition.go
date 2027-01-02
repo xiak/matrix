@@ -102,14 +102,14 @@ func (t mainlineTx) InvokingWorkflow(ctx context.Context, run devops.ResourceID)
 // run, not a new invocation by the parent workflow.
 func (t mainlineTx) RecentInvocations(ctx context.Context, target mainline.InvocationTarget) ([]mainline.RecordedInvocation, error) {
 	rows, err := t.tx.Query(ctx, `WITH recent AS MATERIALIZED (
- SELECT id,tenant_id,project_id,pipeline_id,pipeline_revision_id,pipeline_revision_digest,input_digest,source_event_id,created_at
+ SELECT id,tenant_id,project_id,pipeline_id,pipeline_revision_id,pipeline_revision_digest,input_digest,source_event_id,replay_of_run_id,created_at
  FROM delivery.pipeline_runs WHERE tenant_id=$1 AND project_id=$2
  ORDER BY created_at DESC,id DESC LIMIT 64
 )
 SELECT e.instance_id,e.node_id,e.run_id
  FROM recent r JOIN delivery.workflow_node_events e ON e.tenant_id=r.tenant_id AND e.run_id=r.id
  AND e.kind='PIPELINE_INVOKED' AND r.input_digest=e.input_digest AND r.source_event_id=e.source_event_id
- WHERE r.pipeline_id=$3 AND r.pipeline_revision_id=$4 AND r.pipeline_revision_digest=$5
+ WHERE r.replay_of_run_id IS NULL AND r.pipeline_id=$3 AND r.pipeline_revision_id=$4 AND r.pipeline_revision_digest=$5
  ORDER BY r.created_at DESC,r.id DESC LIMIT 6`, t.auth.TenantID, t.auth.Resource.ID, target.Pipeline, target.Revision.ID, target.Revision.ContentDigest)
 	if err != nil {
 		return nil, err
