@@ -517,7 +517,8 @@ func TestUnavailableSourceArchiveFailsClosedWithoutLeakingAdapterFailure(t *test
 	}
 }
 
-func TestExpiredRecoveredBuildCancelsBeforeCommittingDeadline(t *testing.T) {
+func expiredBuildCommand(t *testing.T) Command {
+	t.Helper()
 	command := buildCommand(t, runlifecycle.ClaimObserve)
 	shift := -ExecutionDeadline - 2*time.Minute
 	command.Revision.ActivatedAt = command.Revision.ActivatedAt.Add(shift)
@@ -527,6 +528,76 @@ func TestExpiredRecoveredBuildCancelsBeforeCommittingDeadline(t *testing.T) {
 	command.StartedAt = command.StartedAt.Add(shift)
 	command.DeadlineAt = command.DeadlineAt.Add(shift)
 	command.Lease.LeaseExpiresAt = time.Now().UTC().Add(LeaseDuration).Truncate(time.Microsecond)
+	return command
+}
+
+func TestExpiredDedicatedExecutionNeedsDefinitiveGatewayEvidence(t *testing.T) {
+	for _, scenario := range []string{
+		"expired", "user requested", "still live", "unknown", "logs unavailable",
+		"mixed error", "contradiction", "passed before deadline",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			command := expiredBuildCommand(t)
+			if scenario == "still live" {
+				command = buildCommand(t, runlifecycle.ClaimObserve)
+			}
+			if scenario == "user requested" || scenario == "still live" {
+				at := time.Now().UTC().Truncate(time.Microsecond)
+				command.Lease.Run.Status.CancellationRequestedAt = &at
+				command.Lease.Run.Status.ObservedAt = at
+				command.Lease.Run.UpdatedAt = at
+			}
+			repository := newBuildRepository(command)
+			executor := &fakeBuildExecutor{cancelErr: port.ErrBuildDeadlineFenced}
+			archives := &fakeArchiveReader{content: []byte("must not be opened")}
+			service := buildService(t, repository, archives, executor)
+			q, err := requestForCommand(command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := buildLogBatch(t, q, q.Steps[0], devopsbuildv1.LogProgress{}, []string{"[stdout] retained before cutoff\n"})
+			logs := &fakeBuildLogSource{batches: []devopsbuildv1.LogBatch{first}}
+			service.logs = logs
+			switch scenario {
+			case "unknown":
+				executor.cancelErr = port.ErrBuildOutcomeUnknown
+			case "mixed error":
+				executor.cancelErr = errors.Join(port.ErrBuildDeadlineFenced, port.ErrBuildOutcomeUnknown)
+			case "logs unavailable":
+				logs.err = port.ErrBuildUnavailable
+			case "contradiction":
+				executor.cancelFound = true
+			case "passed before deadline":
+				executor.cancelFound = true
+				executor.cancelErr = nil
+				executor.conclusion = devopsbuildv1.ConclusionPassed
+			}
+			result, err := service.BuildOnce(context.Background())
+			if archives.openCalls != 0 || executor.executeCalls != 0 || executor.cancelCalls != 1 {
+				t.Fatalf("unexpected repeated effects: %v", err)
+			}
+			switch scenario {
+			case "expired", "user requested":
+				if err != nil || result.Run.Status.State != devopsv1.PipelineRunFailed ||
+					result.Run.Status.Reason != devopsv1.PipelineRunReasonDeadlineExceeded ||
+					repository.completion.Receipt != nil || strings.Join(repository.events, ",") != "logs,complete" {
+					t.Fatalf("missing timeout with preserved logs: %v, %v", result.Run.Status, err)
+				}
+			case "passed before deadline":
+				if err != nil || result.Run.Status.State != devopsv1.PipelineRunReporting || repository.completion.Receipt == nil {
+					t.Fatalf("lost committed receipt: %v", err)
+				}
+			default:
+				if !errors.Is(err, ErrExecutionUncertain) || repository.completeCalls != 0 {
+					t.Fatalf("completed without proof: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestExpiredRecoveredBuildCancelsBeforeCommittingDeadline(t *testing.T) {
+	command := expiredBuildCommand(t)
 	repository := newBuildRepository(command)
 	executor := &fakeBuildExecutor{
 		conclusion: devopsbuildv1.ConclusionCancelled, cancelFound: true,

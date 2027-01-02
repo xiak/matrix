@@ -292,9 +292,21 @@ func dedicatedRunner(t *testing.T, runnerGateway *RunnerClient) (*runnerexecutio
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspaces, err := runnerworkspacefile.New(
-		privateRunnerIntegrationRoot(t), runnerGateway.RunnerID(),
-	)
+	workspaceRoot := privateRunnerIntegrationRoot(t)
+	// The source directories stay sealed for the entire run. Restore owner
+	// access only to this test's directories after the workspace has closed,
+	// so TempDir cleanup also works for an unprivileged runner.
+	t.Cleanup(func() {
+		if err := filepath.WalkDir(workspaceRoot, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || !entry.IsDir() {
+				return err
+			}
+			return os.Chmod(path, 0o700)
+		}); err != nil {
+			t.Errorf("prepare isolated workspace for cleanup: %v", err)
+		}
+	})
+	workspaces, err := runnerworkspacefile.New(workspaceRoot, runnerGateway.RunnerID())
 	if err != nil {
 		t.Fatal(err)
 	}

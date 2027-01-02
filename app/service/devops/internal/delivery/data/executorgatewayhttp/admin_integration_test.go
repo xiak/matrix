@@ -112,6 +112,120 @@ func TestAdminMTLSClientDrivesDurableExecution(t *testing.T) {
 	}
 }
 
+func TestDedicatedCancellationWaitsForTheReceiptCutoff(t *testing.T) {
+	spool := gatewaySpool(t)
+	pki := newGatewayTestPKI(t)
+	server := startAdminServer(t, spool, pki)
+	client, err := NewAdminClient(server.URL, gatewayServerName, pki.adminCertificate, pki.serverRoots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request, archive := gatewayExecutionFixture(t, 'c')
+	request.StartedAt = request.StartedAt.Add(-time.Hour)
+	request.DeadlineAt = request.DeadlineAt.Add(-time.Hour)
+	if _, err := client.create(ctx, request, bytes.NewReader(archive)); err != nil {
+		t.Fatal(err)
+	}
+	assignment, _ := waitForAssignment(t, ctx, spool, request.StartedAt.Add(time.Second))
+	if _, found, err := client.Cancel(ctx, request); found || err != port.ErrBuildDeadlineFenced {
+		t.Fatalf("expired cancel found=%t err=%v", found, err)
+	}
+	observation, err := client.control(ctx, request, devopsbuildv1.ControlObserve)
+	if err != nil || observation.State != devopsbuildv1.ExecutionCancellationRequested || observation.Receipt != nil {
+		t.Fatalf("timeout overwrote the gateway observation: %v, %v", observation.State, err)
+	}
+	receipt := gatewayReceipt(request, "runner-one", devopsbuildv1.ConclusionPassed,
+		devopsbuildv1.StepConclusionPassed, devopsbuildv1.StepConclusionPassed)
+	if _, err := spool.Complete(ctx, executorspoolfile.RunnerPeer{ID: "runner-one"}, assignment.ExecutionID,
+		assignment.FencingToken, receipt, request.DeadlineAt); !errors.Is(err, executorspoolfile.ErrStaleAssignment) {
+		t.Fatalf("late receipt accepted: %v", err)
+	}
+
+	live, archive := gatewayExecutionFixture(t, 'd')
+	if _, err := client.create(ctx, live, bytes.NewReader(archive)); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, ctx, spool, live.StartedAt.Add(time.Second))
+	if o, err := client.control(ctx, live, devopsbuildv1.ControlCancel); err != nil || o.State != devopsbuildv1.ExecutionCancellationRequested {
+		t.Fatalf("live assignment settled prematurely: %v, %v", o.State, err)
+	}
+}
+
+func TestDedicatedCancelRechecksTheExactCommandAfterBothClocksPass(t *testing.T) {
+	q, _ := gatewayExecutionFixture(t, 'e')
+	q.StartedAt = q.StartedAt.Add(-time.Hour)
+	q.DeadlineAt = q.DeadlineAt.Add(-time.Hour)
+	receipt := gatewayReceipt(q, "runner-one", devopsbuildv1.ConclusionPassed,
+		devopsbuildv1.StepConclusionPassed, devopsbuildv1.StepConclusionPassed)
+	for _, scenario := range []string{
+		"committed", "lost", "missing clock", "early gateway", "different identity",
+		"reverted", "missing second clock", "pooled",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			request := q
+			if scenario == "pooled" {
+				request.RunnerSet = devopsv1.PoolRunnerPrefix(request.TenantID) + strings.Repeat("c", 64)
+			}
+			id, err := devopsbuildv1.ExecutionID(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				observation := devopsbuildv1.Observation{
+					APIVersion: devopsbuildv1.APIVersion, Kind: devopsbuildv1.ObservationKind,
+					ExecutionID: id, State: devopsbuildv1.ExecutionCancellationRequested,
+				}
+				if scenario == "missing clock" {
+					w.Header()["Date"] = nil
+				}
+				if scenario == "early gateway" {
+					w.Header().Set("Date", q.StartedAt.Format(http.TimeFormat))
+				}
+				if calls > 1 {
+					switch scenario {
+					case "committed":
+						observation.State = devopsbuildv1.ExecutionTerminal
+						observation.Receipt = &receipt
+					case "lost":
+						w.WriteHeader(http.StatusNotFound)
+						return
+					case "missing second clock":
+						w.Header()["Date"] = nil
+					case "different identity":
+						observation.ExecutionID += "x"
+					case "reverted":
+						observation.State = devopsbuildv1.ExecutionAssigned
+					}
+				}
+				content, _ := json.Marshal(observation)
+				w.Header().Set("Content-Type", devopsbuildv1.DocumentMediaType)
+				_, _ = w.Write(content)
+			}))
+			defer server.Close()
+			client := AdminClient{origin: server.URL, httpClient: server.Client()}
+			o, err := client.control(context.Background(), request, devopsbuildv1.ControlCancel)
+			switch scenario {
+			case "committed":
+				if err != nil || o.Receipt == nil || *o.Receipt != receipt {
+					t.Fatalf("lost retained receipt: %v", err)
+				}
+			case "missing clock", "early gateway", "pooled":
+				if err != nil || o.State != devopsbuildv1.ExecutionCancellationRequested {
+					t.Fatalf("settled an ineligible execution: %v", err)
+				}
+			default:
+				if err != port.ErrBuildOutcomeUnknown {
+					t.Fatalf("settled an unconfirmed outcome: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestAdminListenerRejectsWrongIdentityTLSVersionAndBearerAuthority(t *testing.T) {
 	spool := gatewaySpool(t)
 	pki := newGatewayTestPKI(t)
