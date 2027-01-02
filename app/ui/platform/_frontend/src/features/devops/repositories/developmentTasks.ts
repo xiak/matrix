@@ -15,10 +15,21 @@ type Attention = {
   { state: "BLOCKED"; reason: typeof blocks[number]; issue?: never });
 const instanceID = /^instance-[a-f0-9]{64}$/;
 const mrStates = ["DRAFT", "OPEN", "DRAFT_UNKNOWN", "CLOSED", "MERGED", "HEAD_CHANGED"] as const;
+const mrBlockers = ["CONFLICT", "REBASE", "APPROVAL", "CHANGES_REQUESTED", "DISCUSSIONS", "CI_RUNNING",
+  "CI_REQUIRED", "STATUS_CHECKS", "SECURITY", "DEPENDENCY", "ISSUE_LINK", "TITLE", "LOCKED", "SCHEDULE", "SOURCE"] as const;
+const mrChecks = [...mrBlockers, "DRAFT", "UNKNOWN", "CHECKING", "NO_BLOCK_REPORTED"] as const;
 type ReviewTarget = Pick<Task, "id" | "bindingId" | "bindingDigest" | "sourceDigest" | "workflowDigest" | "mergeRequest" | "headCommit">;
 type ReviewStatus = ReviewTarget & Pick<TaskPage, "scope" | "projectId" | "ownerId"> & {
-  state: typeof mrStates[number]; checkedAt: string;
+  state: typeof mrStates[number]; mergeCheck?: typeof mrChecks[number]; checkedAt: string;
 };
+function validMergeCheck({ state, mergeCheck }: ReviewStatus) {
+  if (state === "DRAFT_UNKNOWN") return mergeCheck === "UNKNOWN";
+  if (state !== "OPEN" && state !== "DRAFT") return mergeCheck === undefined;
+  if (!mergeCheck || !mrChecks.includes(mergeCheck)) return false;
+  return state === "OPEN" ? mergeCheck !== "DRAFT"
+    : mergeCheck === "DRAFT" || mrBlockers.some(code => code === mergeCheck);
+}
+
 export type WorkflowVerdict = { workflowState: typeof outcomes[number]; instanceId?: string; attention?: Attention };
 
 function checkVerdict({ workflowState, instanceId, attention }: WorkflowVerdict, instances: Set<string>) {
@@ -500,8 +511,8 @@ export function developmentTasks(tenant: string, project: string, owner: string 
         body.id !== row.id || body.bindingId !== row.bindingId || body.bindingDigest !== row.bindingDigest ||
         body.sourceDigest !== row.sourceDigest || body.workflowDigest !== row.workflowDigest ||
         body.mergeRequest !== row.mergeRequest || body.headCommit !== row.headCommit ||
-        !mrStates.includes(body.state) || !isUTCInstant(body.checkedAt)) invalid();
-      return { state: body.state, checkedAt: body.checkedAt };
+        !mrStates.includes(body.state) || !validMergeCheck(body) || !isUTCInstant(body.checkedAt)) invalid();
+      return { state: body.state, mergeCheck: body.mergeCheck, checkedAt: body.checkedAt };
     },
     async read(signal: AbortSignal, id?: string, testing = false) {
       if (id !== undefined && !idPattern.test(id)) invalid();

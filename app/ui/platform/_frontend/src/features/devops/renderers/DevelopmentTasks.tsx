@@ -780,11 +780,14 @@ function TaskMRStatus({ api, task, viewer, onExpired, invalidate }: {
         <Badge status={status.state === "HEAD_CHANGED" ? "warning" : status.state === "OPEN" ? "info" : "neutral"}>
           {t(status.state)}
         </Badge>
-        <small>{t("observed")} <UtcTimestamp value={status.checkedAt} precision="minute" /></small>
+        {status.mergeCheck && <span data-merge-check={status.mergeCheck}>{t(`check.${status.mergeCheck}`)}</span>}
       </> : <small>{t(result ? "unavailable" : "loading")}</small>}
     </span>
-    <Button data-action="refresh-mr" size="small" variant="ghost" title={t("refresh")} aria-label={t("refresh")}
-      disabled={!result} onClick={() => refresh(v => v + 1)}><RefreshCw aria-hidden size={14} /></Button>
+    <span className={styles.observed}>
+      {status && <small>{t("observed")} <UtcTimestamp value={status.checkedAt} precision="minute" /></small>}
+      <Button data-action="refresh-mr" size="small" variant="ghost" title={t("refresh")} aria-label={t("refresh")}
+        disabled={!result} onClick={() => refresh(v => v + 1)}><RefreshCw aria-hidden size={14} /></Button>
+    </span>
   </div>;
 }
 

@@ -208,20 +208,22 @@ func (w TaskWriter) Review(ctx context.Context, c devops.SourceConnection, d dom
 		return zero, taskSourceError(status)
 	}
 	var mr struct {
-		IID          uint64    `json:"iid"`
-		Project      int64     `json:"project_id"`
-		Source       int64     `json:"source_project_id"`
-		Target       int64     `json:"target_project_id"`
-		State        string    `json:"state"`
-		Draft        *bool     `json:"draft"`
-		WIP          *bool     `json:"work_in_progress"`
-		Branch       string    `json:"source_branch"`
-		Into         string    `json:"target_branch"`
-		Head         string    `json:"sha"`
-		Commit       string    `json:"merge_commit_sha"`
-		Squash       *bool     `json:"squash"`
-		SquashCommit string    `json:"squash_commit_sha"`
-		MergedAt     time.Time `json:"merged_at"`
+		IID          uint64          `json:"iid"`
+		Project      int64           `json:"project_id"`
+		Source       int64           `json:"source_project_id"`
+		Target       int64           `json:"target_project_id"`
+		State        string          `json:"state"`
+		Draft        *bool           `json:"draft"`
+		WIP          *bool           `json:"work_in_progress"`
+		Detail       json.RawMessage `json:"detailed_merge_status"`
+		Conflicts    json.RawMessage `json:"has_conflicts"`
+		Branch       string          `json:"source_branch"`
+		Into         string          `json:"target_branch"`
+		Head         string          `json:"sha"`
+		Commit       string          `json:"merge_commit_sha"`
+		Squash       *bool           `json:"squash"`
+		SquashCommit string          `json:"squash_commit_sha"`
+		MergedAt     time.Time       `json:"merged_at"`
 	}
 	status, _ = s.get(ctx, "projects/"+string(d.Repository)+"/merge_requests/"+strconv.FormatUint(d.MR, 10), &mr, 0)
 	if status != domain.SourceReadable {
@@ -247,6 +249,17 @@ func (w TaskWriter) Review(ctx context.Context, c devops.SourceConnection, d dom
 				review.State = "OPEN"
 			}
 		}
+		// These optional fields must never invalidate an actual merge
+		// receipt. In particular, false has_conflicts is not approval.
+		var detail string
+		var conflicts bool
+		if (len(mr.Detail) == 0 || json.Unmarshal(mr.Detail, &detail) == nil) &&
+			(len(mr.Conflicts) == 0 || json.Unmarshal(mr.Conflicts, &conflicts) == nil) {
+			if review.State == "OPEN" && detail == "draft_status" {
+				review.State = "DRAFT_UNKNOWN"
+			}
+			review.MergeCheck = mergeCheck(detail, conflicts)
+		}
 		return review, nil
 	case "closed":
 		review.State = "CLOSED"
@@ -263,4 +276,49 @@ func (w TaskWriter) Review(ctx context.Context, c devops.SourceConnection, d dom
 	}
 	review.Merge = &domain.TaskMerge{MR: mr.IID, Head: mr.Head, Commit: mr.Commit, MergedAt: mr.MergedAt.UTC()}
 	return review, nil
+}
+
+// Never return raw provider messages, approvers, or URLs to the task reader.
+func mergeCheck(detail string, conflicts bool) string {
+	if conflicts {
+		return "CONFLICT"
+	}
+	switch detail {
+	case "conflict":
+		return "CONFLICT"
+	case "need_rebase":
+		return "REBASE"
+	case "not_approved":
+		return "APPROVAL"
+	case "requested_changes":
+		return "CHANGES_REQUESTED"
+	case "discussions_not_resolved":
+		return "DISCUSSIONS"
+	case "ci_still_running":
+		return "CI_RUNNING"
+	case "ci_must_pass":
+		return "CI_REQUIRED"
+	case "status_checks_must_pass":
+		return "STATUS_CHECKS"
+	case "security_policy_violations", "security_policy_pipeline_check":
+		return "SECURITY"
+	case "merge_request_blocked":
+		return "DEPENDENCY"
+	case "jira_association_missing":
+		return "ISSUE_LINK"
+	case "title_regex":
+		return "TITLE"
+	case "locked_paths", "locked_lfs_files":
+		return "LOCKED"
+	case "merge_time":
+		return "SCHEDULE"
+	case "commits_status":
+		return "SOURCE"
+	case "unchecked", "checking", "preparing", "approvals_syncing":
+		return "CHECKING"
+	case "mergeable":
+		return "NO_BLOCK_REPORTED"
+	default:
+		return "UNKNOWN"
+	}
 }

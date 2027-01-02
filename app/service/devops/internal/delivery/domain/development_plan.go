@@ -141,38 +141,59 @@ func (d DevelopmentTask) ConfirmedBy(m TaskMerge) bool {
 type TaskReview struct {
 	MR          uint64
 	Head, State string
+	MergeCheck  string
 	CheckedAt   time.Time
 	Merge       *TaskMerge
 }
 
-func (r TaskReview) StatusFor(d DevelopmentTask) (string, error) {
+func (r TaskReview) StatusFor(d DevelopmentTask) (string, string, error) {
 	if d.State != TaskInReview || !d.Valid() || r.MR != d.MR || !validTip(r.Head) || r.CheckedAt.IsZero() || r.CheckedAt.Location() != time.UTC {
-		return "", ErrFlowConflict
+		return "", "", ErrFlowConflict
 	}
 	switch r.State {
 	case "OPEN", "DRAFT", "DRAFT_UNKNOWN", "CLOSED":
 		if r.Merge != nil {
-			return "", ErrFlowConflict
+			return "", "", ErrFlowConflict
 		}
 	case "MERGED":
 		if r.Merge == nil || r.Merge.MR != r.MR || r.Merge.Head != r.Head {
-			return "", ErrFlowConflict
+			return "", "", ErrFlowConflict
 		}
 	default:
-		return "", ErrFlowConflict
+		return "", "", ErrFlowConflict
 	}
 	if r.Head != d.Head {
-		return "HEAD_CHANGED", nil
+		return "HEAD_CHANGED", "", nil
 	}
 	if r.Merge != nil && !d.ConfirmedBy(*r.Merge) {
-		return "", ErrFlowConflict
+		return "", "", ErrFlowConflict
 	}
-	return r.State, nil
+	// A merge check describes the observed revision only. It cannot
+	// stand in for a merge receipt or approve the frozen workflow.
+	switch r.State {
+	case "CLOSED", "MERGED":
+		return r.State, "", nil
+	case "DRAFT_UNKNOWN":
+		return r.State, "UNKNOWN", nil
+	}
+	switch r.MergeCheck {
+	case "CONFLICT", "REBASE", "APPROVAL", "CHANGES_REQUESTED", "DISCUSSIONS",
+		"CI_RUNNING", "CI_REQUIRED", "STATUS_CHECKS", "SECURITY", "DEPENDENCY",
+		"ISSUE_LINK", "TITLE", "LOCKED", "SCHEDULE", "SOURCE":
+		return r.State, r.MergeCheck, nil
+	}
+	if r.State == "DRAFT" {
+		return r.State, "DRAFT", nil
+	}
+	if r.MergeCheck == "CHECKING" || r.MergeCheck == "NO_BLOCK_REPORTED" {
+		return r.State, r.MergeCheck, nil
+	}
+	return r.State, "UNKNOWN", nil
 }
 
 // A new head is useful to the viewer but cannot advance the frozen task.
 func (r TaskReview) ConfirmedMerge(d DevelopmentTask) (*TaskMerge, error) {
-	state, err := r.StatusFor(d)
+	state, _, err := r.StatusFor(d)
 	if err != nil || state == "HEAD_CHANGED" {
 		return nil, ErrFlowConflict
 	}

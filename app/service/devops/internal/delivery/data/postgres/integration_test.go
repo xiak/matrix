@@ -5123,7 +5123,7 @@ type developmentProvider struct {
 
 func (p *developmentProvider) Review(_ context.Context, _ devopsv1.SourceConnection, d domain.DevelopmentTask) (domain.TaskReview, error) {
 	p.reviews++
-	r := domain.TaskReview{MR: d.MR, Head: d.Head, State: "DRAFT", CheckedAt: time.Now().UTC()}
+	r := domain.TaskReview{MR: d.MR, Head: d.Head, State: "DRAFT", MergeCheck: "CONFLICT", CheckedAt: time.Now().UTC()}
 	if p.merged != nil {
 		r.State, r.Head, r.Merge = "MERGED", p.merged.Head, p.merged
 	}
@@ -5622,10 +5622,10 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 			}
 			return permit(a, k, id)
 		}
-		if res, err := tasks.Review(ctx, project, actor, review.ID, withdrawn); !errors.Is(err, port.ErrPermissionDenied) || res.ID != "" || provider.reviews != before+1 {
+		if res, err := tasks.Review(ctx, project, actor, review.ID, withdrawn); !errors.Is(err, port.ErrPermissionDenied) || res.ID != "" || res.MergeCheck != "" || provider.reviews != before+1 {
 			t.Fatal("observation survived revocation during GitLab read", err)
 		}
-		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.Viewer != actor.Subject.ID || res.ID != review.ID || res.State != "DRAFT" || res.MR != review.MR || res.Head != review.Head || res.SourceDigest != review.SourceDigest || res.BindingDigest != review.BindingDigest || res.WorkflowDigest != review.Digest || res.CheckedAt.IsZero() {
+		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.Viewer != actor.Subject.ID || res.ID != review.ID || res.State != "DRAFT" || res.MergeCheck != "CONFLICT" || res.MR != review.MR || res.Head != review.Head || res.SourceDigest != review.SourceDigest || res.BindingDigest != review.BindingDigest || res.WorkflowDigest != review.Digest || res.CheckedAt.IsZero() {
 			t.Fatal("draft evidence", res, err)
 		}
 		succeed(next.Run)
@@ -5763,11 +5763,11 @@ func testWorkflowRuntime(t *testing.T, ctx context.Context, admin *pgx.Conn, rep
 		if e := tasks.Poll(ctx); !errors.Is(e, domain.ErrFlowConflict) || get().Merge != nil {
 			t.Fatal("accepted other head", e)
 		}
-		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.State != "HEAD_CHANGED" || res.Head != review.Head || get().Merge != nil {
+		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.State != "HEAD_CHANGED" || res.MergeCheck != "" || res.Head != review.Head || get().Merge != nil {
 			t.Fatal("changed head", res, err)
 		}
 		provider.merged.Head = review.Head
-		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.State != "MERGED" || get().Merge != nil {
+		if res, err := tasks.Review(ctx, project, actor, review.ID, permit); err != nil || res.State != "MERGED" || res.MergeCheck != "" || get().Merge != nil {
 			t.Fatal("observation must not record a merge", res, err)
 		}
 		if e := tasks.Poll(ctx); e != nil {

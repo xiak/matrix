@@ -443,6 +443,7 @@ type TaskReviewStatus struct {
 	MR             uint64               `json:"mergeRequest"`
 	Head           string               `json:"headCommit"`
 	State          string               `json:"state"`
+	MergeCheck     string               `json:"mergeCheck,omitempty"`
 	CheckedAt      time.Time            `json:"checkedAt"`
 }
 
@@ -501,13 +502,13 @@ func (s *Development) Review(ctx context.Context, p devops.ResourceID, a port.Au
 		// An unavailable GitLab observation does not revoke Matrix history.
 		return zero, domain.ErrDevelopmentUnavailable
 	}
-	state, err := observed.StatusFor(d)
+	state, check, err := observed.StatusFor(d)
 	if err != nil {
 		return zero, err
 	}
 	return TaskReviewStatus{Scope: c.Metadata.Scope, Project: p, Viewer: a.Subject.ID, ID: d.ID, Binding: d.Binding,
 		BindingDigest: d.BindingDigest, SourceDigest: d.SourceDigest, WorkflowDigest: d.Digest, MR: d.MR, Head: d.Head,
-		State: state, CheckedAt: observed.CheckedAt}, nil
+		State: state, MergeCheck: check, CheckedAt: observed.CheckedAt}, nil
 }
 
 // PageActors resolves only people already visible in the authorized response.

@@ -931,7 +931,7 @@ const site = { repositoryBindingId: "repo", bindingDigest: digest, repositoryPat
 
 const gitLabReview = { scope: page.scope, projectId: "shop", ownerId: "user", id, bindingId: "repo",
   bindingDigest: digest, sourceDigest: digest, workflowDigest: digest, headCommit: mr.headCommit, mergeRequest: 17,
-  checkedAt: "2027-01-02T05:21:00Z", state: "DRAFT" };
+  checkedAt: "2027-01-02T05:21:00Z", state: "DRAFT", mergeCheck: "DRAFT" };
 
 it("separates provider state from the frozen workflow and discards each previous observation on refresh", async () => {
   let answer = () => Response.json(gitLabReview);
@@ -942,11 +942,16 @@ it("separates provider state from the frozen workflow and discards each previous
   const state = () => document.querySelector("[data-task-review]")?.getAttribute("data-task-review");
   await waitFor(() => expect(state()).toBe("DRAFT"));
   expect(read).toHaveBeenCalledTimes(1);
-  for (const value of ["OPEN", "CLOSED", "DRAFT_UNKNOWN", "HEAD_CHANGED", "MERGED"]) {
-    answer = () => Response.json({ ...gitLabReview, state: value });
+  const check = () => document.querySelector<HTMLElement>("[data-merge-check]")?.dataset.mergeCheck;
+  expect(check()).toBe("DRAFT");
+  for (const [value, mergeCheck] of [["OPEN", "APPROVAL"], ["DRAFT", "CONFLICT"], ["OPEN", "CI_RUNNING"],
+    ["OPEN", "NO_BLOCK_REPORTED"], ["DRAFT_UNKNOWN", "UNKNOWN"], ["CLOSED"], ["HEAD_CHANGED"], ["MERGED"]]) {
+    answer = () => Response.json({ ...gitLabReview, state: value, mergeCheck });
     await press("refresh-mr");
     expect(state()).toBe("loading");
+    expect(check()).toBeUndefined();
     await waitFor(() => expect(state()).toBe(value));
+    expect(check()).toBe(mergeCheck);
     expect(document.querySelector("[data-task-merge]")).toBeNull();
     expect(document.querySelector("[data-task-workflow=SUCCEEDED]")).toBeTruthy();
   }
@@ -983,6 +988,37 @@ it("does not expose a late GitLab review after going back or a current status in
   await act(async () => finish(Response.json(gitLabReview)));
   await waitFor(() => expect(document.querySelector("[data-development-task]")).toBeTruthy());
   expect(document.querySelector("[data-task-review]")).toBeNull();
+});
+
+it("rejects raw provider text, missing evidence and merge checks inconsistent with the MR state", async () => {
+  const api = developmentTasks(props.tenant, page.projectId, page.ownerId, props.credential, props.routes);
+  for (const [state, mergeCheck] of [["OPEN", "reviewer@example.test"], ["OPEN", "DRAFT"], ["OPEN"],
+    ["DRAFT", "NO_BLOCK_REPORTED"], ["DRAFT_UNKNOWN", "NO_BLOCK_REPORTED"], ["OPEN", null],
+    ["CLOSED", "CI_RUNNING"], ["HEAD_CHANGED", "APPROVAL"], ["MERGED", "NO_BLOCK_REPORTED"]]) {
+    vi.stubGlobal("fetch", async () => Response.json({ ...gitLabReview, state, mergeCheck }));
+    await expect(api.review(new AbortController().signal, page.ownerId, done)).rejects.toMatchObject({ status: 409 });
+  }
+});
+
+it("only presents the current provider hint and never upgrades it to a merge or a Matrix check", async () => {
+  let mergeCheck = "APPROVAL";
+  vi.stubGlobal("fetch", async (url: string) => url.endsWith("?review=" + id) ?
+    Response.json({ ...gitLabReview, state: "OPEN", mergeCheck }) : Response.json({ ...page, gitLab: site, items: [done] }));
+  render(<LocaleProvider><DevelopmentTasks {...props} resumeTask={id} /></LocaleProvider>);
+  for (const code of ["APPROVAL", "CHANGES_REQUESTED", "DISCUSSIONS", "SECURITY", "CONFLICT", "REBASE", "CI_REQUIRED",
+    "CI_RUNNING", "STATUS_CHECKS", "DEPENDENCY", "ISSUE_LINK", "TITLE", "LOCKED", "SCHEDULE", "SOURCE",
+    "CHECKING", "UNKNOWN", "NO_BLOCK_REPORTED"]) {
+    if (code !== "APPROVAL") {
+      mergeCheck = code;
+      await press("refresh-mr");
+    }
+    await waitFor(() => expect(document.querySelector("[data-merge-check=" + code + "]")).toBeTruthy());
+    const message = document.querySelector("[data-merge-check]")!.textContent!;
+    expect(message).not.toMatch(/DevelopmentTasks|review\.check/);
+    expect(message.length).toBeGreaterThan(5);
+    expect(document.querySelector("[data-task-merge]")).toBeNull();
+    expect(document.querySelector("[data-task-workflow=SUCCEEDED]")).toBeTruthy();
+  }
 });
 
 it("rejects another viewer, source, workflow, task or MR in a review observation", async () => {

@@ -250,24 +250,68 @@ func TestTaskMergeRequiresExactMRAndCheckedHeadAfterSourceDeletion(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if state, err := r.StatusFor(d); err != nil || state != want || r.Merge != nil {
+		if state, _, err := r.StatusFor(d); err != nil || state != want || r.Merge != nil {
 			t.Fatal(flags, state, err)
 		}
 	}
+	for detail, expected := range map[string]string{
+		"conflict": "CONFLICT", "need_rebase": "REBASE", "not_approved": "APPROVAL",
+		"requested_changes": "CHANGES_REQUESTED", "discussions_not_resolved": "DISCUSSIONS",
+		"ci_still_running": "CI_RUNNING", "ci_must_pass": "CI_REQUIRED", "status_checks_must_pass": "STATUS_CHECKS",
+		"security_policy_violations": "SECURITY", "security_policy_pipeline_check": "SECURITY",
+		"merge_request_blocked": "DEPENDENCY", "jira_association_missing": "ISSUE_LINK", "title_regex": "TITLE",
+		"locked_paths": "LOCKED", "locked_lfs_files": "LOCKED", "merge_time": "SCHEDULE", "commits_status": "SOURCE",
+		"unchecked": "CHECKING", "checking": "CHECKING", "preparing": "CHECKING", "approvals_syncing": "CHECKING",
+		"mergeable": "NO_BLOCK_REPORTED", "not_open": "UNKNOWN", "provider-secret": "UNKNOWN",
+	} {
+		response = strings.Replace(opened, "{", fmt.Sprintf(`{"draft":false,"has_conflicts":false,"detailed_merge_status":%q,`, detail), 1)
+		r, err := w.Review(t.Context(), c, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state, check, err := r.StatusFor(d); err != nil || state != "OPEN" || check != expected {
+			t.Fatal(detail, state, check, err)
+		}
+		if m, err := r.ConfirmedMerge(d); err != nil || m != nil {
+			t.Fatal("merge check advanced a task", detail, err)
+		}
+	}
+	for _, row := range []struct{ facts, state, check string }{
+		{`"draft":false,"merge_status":"can_be_merged","has_conflicts":false`, "OPEN", "UNKNOWN"},
+		{`"draft":false,"detailed_merge_status":{"untrusted":1}`, "OPEN", "UNKNOWN"},
+		{`"draft":false,"detailed_merge_status":"mergeable","has_conflicts":"yes"`, "OPEN", "UNKNOWN"},
+		{`"draft":false,"detailed_merge_status":"mergeable","has_conflicts":true`, "OPEN", "CONFLICT"},
+		{`"draft":false,"detailed_merge_status":"draft_status"`, "DRAFT_UNKNOWN", "UNKNOWN"},
+		{`"draft":true,"detailed_merge_status":"mergeable"`, "DRAFT", "DRAFT"},
+		{`"draft":true,"detailed_merge_status":"draft_status","has_conflicts":true`, "DRAFT", "CONFLICT"},
+		{`"draft":true,"detailed_merge_status":"ci_must_pass"`, "DRAFT", "CI_REQUIRED"},
+		{`"work_in_progress":true`, "DRAFT", "DRAFT"},
+		{`"detailed_merge_status":"mergeable"`, "DRAFT_UNKNOWN", "UNKNOWN"},
+	} {
+		response = strings.Replace(opened, "{", "{"+row.facts+",", 1)
+		r, err := w.Review(t.Context(), c, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state, check, err := r.StatusFor(d); err != nil || state != row.state || check != row.check {
+			t.Fatal(row, state, check, err)
+		}
+	}
 	for _, source := range []string{opened, merged, strings.Replace(opened, "opened", "closed", 1)} {
+		source = strings.Replace(source, "{", `{"draft":false,"detailed_merge_status":"mergeable",`, 1)
 		response = strings.Replace(source, tip, strings.Repeat("d", 40), 1)
 		r, err := w.Review(t.Context(), c, d)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if state, err := r.StatusFor(d); err != nil || state != "HEAD_CHANGED" {
+		if state, check, err := r.StatusFor(d); err != nil || state != "HEAD_CHANGED" || check != "" {
 			t.Fatal(state, err)
 		}
 		if m, err := r.ConfirmedMerge(d); err == nil || m != nil {
 			t.Fatal("new tip advanced checked task")
 		}
 	}
-	response = merged
+	response = strings.Replace(merged, "{", `{"detailed_merge_status":{"future":true},`, 1)
 	m, err := merge()
 	if err != nil || m == nil || !d.ConfirmedBy(*m) || m.MergedAt.Hour() != 0 {
 		t.Fatal("valid merge", err)
